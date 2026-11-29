@@ -1,6 +1,6 @@
 import Papa from 'papaparse';
 import type { Person, PersonInput } from '../types/person';
-import { getAllPersons } from '../db/database';
+import { getPersons } from '../db/database';
 import { normalizeText } from '../utils/normalizeText';
 import { parseColonne, parsePanneau, validatePerson } from '../utils/validation';
 import { formatCivilDateFr, normalizeStoredCivilDate } from '../utils/reexpedition';
@@ -76,8 +76,11 @@ function mapHeader(h: string): string {
   return normalizeText(h).replace(/\s+/g, '');
 }
 
-/** Parse un fichier CSV et construit l'aperçu d'import (sans rien écrire). */
-export async function buildImportPreview(file: File): Promise<ImportPreview> {
+/**
+ * Parse un fichier CSV et construit l'aperçu d'import (sans rien écrire).
+ * Les doublons sont recherchés UNIQUEMENT dans la tournée `tourneeId`.
+ */
+export async function buildImportPreview(file: File, tourneeId: string): Promise<ImportPreview> {
   const text = await file.text();
   const parsed = Papa.parse<Record<string, string>>(text, {
     header: true,
@@ -85,7 +88,7 @@ export async function buildImportPreview(file: File): Promise<ImportPreview> {
     transformHeader: mapHeader,
   });
 
-  const existing = await getAllPersons();
+  const existing = await getPersons(tourneeId);
   const seen = new Set<string>(existing.map((p) => dupKey(p.nom, p.prenom, p.adresse)));
 
   const rows: ImportRow[] = [];

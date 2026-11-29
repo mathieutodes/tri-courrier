@@ -6,24 +6,24 @@ vi.mock('./database', () => {
   let db: Person[] = [];
   let seq = 0;
   return {
-    getAllPersons: vi.fn(async () => db.map((p) => ({ ...p }))),
-    addPerson: vi.fn(async (input: PersonInput) => {
+    getPersons: vi.fn(async (_t: string) => db.map((p) => ({ ...p }))),
+    addPerson: vi.fn(async (_t: string, input: PersonInput) => {
       const p: Person = { id: `id${++seq}`, ...input };
       db.push(p);
       return { ...p };
     }),
-    updatePerson: vi.fn(async (person: Person) => {
+    updatePerson: vi.fn(async (_t: string, person: Person) => {
       const i = db.findIndex((x) => x.id === person.id);
       if (i >= 0) db[i] = { ...person };
     }),
-    deletePerson: vi.fn(async (id: string) => {
+    deletePerson: vi.fn(async (_t: string, id: string) => {
       db = db.filter((x) => x.id !== id);
     }),
-    bulkAddPersons: vi.fn(async (inputs: PersonInput[]) => {
+    bulkAddPersons: vi.fn(async (_t: string, inputs: PersonInput[]) => {
       for (const input of inputs) db.push({ id: `id${++seq}`, ...input });
       return inputs.length;
     }),
-    bulkAddPersonsResolvingRues: vi.fn(async (inputs: PersonInput[]) => {
+    bulkAddPersonsResolvingRues: vi.fn(async (_t: string, inputs: PersonInput[]) => {
       // Simule une résolution de rue triviale : toute adresse commençant par
       // un chiffre "crée" une rue (1 nouvelle par valeur distincte de `adresse`
       // dans ce mock simplifié — la vraie déduplication normalisée est testée
@@ -51,6 +51,12 @@ vi.mock('./database', () => {
 
 vi.mock('./rueStore', () => ({
   refreshRues: vi.fn(async () => {}),
+}));
+
+// v3 : une seule tournée fictive « T1 » ; les écritures doivent la viser.
+vi.mock('./tourneeStore', () => ({
+  resoudreTourneeActive: vi.fn(async () => 'T1'),
+  getTourneeActiveSnapshot: () => 'T1',
 }));
 
 import * as database from './database';
@@ -137,7 +143,8 @@ describe('personStore', () => {
 
   it('refreshPersons dédoublonne les appels concurrents', async () => {
     await Promise.all([refreshPersons(), refreshPersons(), refreshPersons()]);
-    expect(database.getAllPersons).toHaveBeenCalledTimes(1);
+    expect(database.getPersons).toHaveBeenCalledTimes(1);
+    expect(database.getPersons).toHaveBeenCalledWith('T1');
   });
 
   describe('deleteAllPersonsSynced', () => {
@@ -150,6 +157,8 @@ describe('personStore', () => {
       await deleteAllPersonsSynced();
 
       expect(database.deleteAllPersons).toHaveBeenCalledTimes(1);
+      // v3 : limité à la tournée chargée.
+      expect(database.deleteAllPersons).toHaveBeenCalledWith('T1');
     });
 
     it('le cache du store est vide immédiatement après la suppression', async () => {

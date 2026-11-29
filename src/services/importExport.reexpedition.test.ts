@@ -4,7 +4,7 @@ import type { Person } from '../types/person';
 let mockExistingPersons: Person[] = [];
 
 vi.mock('../db/database', () => ({
-  getAllPersons: vi.fn(async () => mockExistingPersons),
+  getPersons: vi.fn(async (_t: string) => mockExistingPersons),
 }));
 
 import { buildImportPreview, personsToCSV, personsToJSON } from './importExport';
@@ -41,7 +41,7 @@ describe('Import CSV — dates de réexpédition', () => {
     const csv =
       'nom,prenom,adresse,panneau,colonne,logement,reexpedition,remarque\n' +
       'DUPONT,Jean,12 Rue Victor Hugo,,5,,oui,\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.validCount).toBe(1);
     expect(preview.toImport[0]).toMatchObject({
       reexpedition: true,
@@ -52,13 +52,13 @@ describe('Import CSV — dates de réexpédition', () => {
 
   it('très ancien CSV (nom,prenom,adresse,colonne,panneau) : dates null', async () => {
     const csv = 'nom,prenom,adresse,colonne,panneau\nDUPONT,Jean,12 Rue Victor Hugo,5,1\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0]).toMatchObject({ reexpeditionDebut: null, reexpeditionFin: null });
   });
 
   it('dates au format français JJ/MM/AAAA', async () => {
     const csv = `${HEADER}\nDUPONT,Jean,12 Rue Victor Hugo,5,oui,01/01/2027,30/06/2027\n`;
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.validCount).toBe(1);
     expect(preview.toImport[0]).toMatchObject({
       reexpeditionDebut: '2027-01-01',
@@ -71,7 +71,7 @@ describe('Import CSV — dates de réexpédition', () => {
       `${HEADER}\n` +
       'DUPONT,Jean,12 Rue Victor Hugo,5,oui,2027-01-01,2027-06-30\n' +
       'MARTIN,Sophie,4 Avenue de Paris,2,oui,1/1/2027,1/2/2027\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.validCount).toBe(2);
     expect(preview.toImport[0].reexpeditionDebut).toBe('2027-01-01');
     expect(preview.toImport[1]).toMatchObject({
@@ -84,7 +84,7 @@ describe('Import CSV — dates de réexpédition', () => {
     const csv =
       'nom,adresse,colonne,Réexpédition,Réexpédition début,Réexpédition fin\n' +
       'DUPONT,12 Rue Victor Hugo,5,oui,01/01/2027,30/06/2027\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0]).toMatchObject({
       reexpeditionDebut: '2027-01-01',
       reexpeditionFin: '2027-06-30',
@@ -93,7 +93,7 @@ describe('Import CSV — dates de réexpédition', () => {
 
   it('une seule journée : acceptée', async () => {
     const csv = `${HEADER}\nDUPONT,Jean,12 Rue Victor Hugo,5,oui,15/03/2027,15/03/2027\n`;
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.validCount).toBe(1);
   });
 
@@ -102,7 +102,7 @@ describe('Import CSV — dates de réexpédition', () => {
       `${HEADER}\n` +
       'DUPONT,Jean,12 Rue Victor Hugo,5,oui,29/02/2028,01/03/2028\n' +
       'MARTIN,Sophie,4 Avenue de Paris,2,oui,29/02/2027,01/03/2027\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.rows[0].status).toBe('valid');
     expect(preview.rows[1].status).toBe('invalid');
     expect(preview.rows[1].errors.join(' ')).toMatch(/Début de réexpédition : Date invalide/);
@@ -115,7 +115,7 @@ describe('Import CSV — dates de réexpédition', () => {
       'B,,1 Rue Test,5,oui,30/06/2027,01/01/2027\n' +
       'C,,1 Rue Test,5,oui,01/01/2027,\n' +
       'D,,1 Rue Test,5,oui,n/a,30/06/2027\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.invalidCount).toBe(4);
     expect(preview.toImport).toHaveLength(0);
     expect(preview.rows[1].errors.join(' ')).toMatch(/antérieure à la date de début/);
@@ -124,7 +124,7 @@ describe('Import CSV — dates de réexpédition', () => {
 
   it('l’aperçu conserve les valeurs brutes des cellules', async () => {
     const csv = `${HEADER}\nDUPONT,Jean,12 Rue Victor Hugo,5,oui,01/01/2027,30/06/2027\n`;
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.rows[0].display).toMatchObject({
       reexpeditionDebut: '01/01/2027',
       reexpeditionFin: '30/06/2027',
@@ -155,7 +155,7 @@ describe('Export CSV / JSON — dates de réexpédition', () => {
   });
 
   it('CSV : un export réimporté restitue exactement les mêmes dates (aller-retour)', async () => {
-    const preview = await buildImportPreview(csvFile(personsToCSV(persons)));
+    const preview = await buildImportPreview(csvFile(personsToCSV(persons)), 'T1');
     expect(preview.validCount).toBe(3);
     expect(preview.toImport.map((p) => [p.reexpedition, p.reexpeditionDebut, p.reexpeditionFin])).toEqual([
       [true, '2027-01-01', '2027-06-30'],

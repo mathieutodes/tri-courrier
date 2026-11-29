@@ -1,47 +1,26 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { creerBaseHeritee, reinitialiserIndexedDB, tourneePrincipale } from './testSupport';
+import { getPersons, updatePerson } from './database';
 
 /**
- * Simule IndexedDB (store `persons`) pour vérifier qu'une fiche enregistrée
- * AVANT l'ajout du champ `logement` (et avant que `colonne` devienne
- * facultative) reste parfaitement lisible et modifiable.
+ * Une fiche enregistrée AVANT l'ajout du champ `logement` (et avant que
+ * `colonne` devienne facultative) reste parfaitement lisible et modifiable.
+ * v3 : la fiche est écrite dans une VRAIE base v2 héritée, puis lue après
+ * la migration automatique vers la tournée principale `T`.
  */
-vi.mock('idb', () => {
-  const stores: Record<'persons' | 'rues', Map<string, Record<string, unknown>>> = {
-    persons: new Map(),
-    rues: new Map(),
-  };
-  const fakeDb = {
-    async getAll(name: 'persons' | 'rues') {
-      return [...stores[name].values()];
-    },
-    async put(name: 'persons' | 'rues', value: { id: string }) {
-      stores[name].set(value.id, value);
-    },
-    async delete(name: 'persons' | 'rues', id: string) {
-      stores[name].delete(id);
-    },
-    async clear(name: 'persons' | 'rues') {
-      stores[name].clear();
-    },
-  };
-  return { openDB: vi.fn(async () => fakeDb), __stores: stores };
-});
-
-import * as idb from 'idb';
-import { getAllPersons, updatePerson } from './database';
-
-type FakeStores = Record<'persons' | 'rues', Map<string, Record<string, unknown>>>;
-const stores = () => (idb as unknown as { __stores: FakeStores }).__stores;
 
 beforeEach(() => {
-  stores().persons.clear();
-  stores().rues.clear();
+  reinitialiserIndexedDB();
 });
+
+async function seedLegacy(record: Record<string, unknown>) {
+  await creerBaseHeritee(2, { persons: [record] });
+}
 
 describe('Compatibilité ascendante — fiches enregistrées avant le champ logement', () => {
   it('9. une fiche sans numeroRue / rueId / logement reste lisible, colonne intacte, logement -> null', async () => {
     // Forme de stockage d'origine : aucune trace de numeroRue, rueId ou logement.
-    stores().persons.set('legacy-1', {
+    await seedLegacy({
       id: 'legacy-1',
       nom: 'LEGACY',
       prenom: 'Ancien',
@@ -51,10 +30,11 @@ describe('Compatibilité ascendante — fiches enregistrées avant le champ loge
       nomNormalise: 'legacy',
     });
 
-    const persons = await getAllPersons();
+    const persons = await getPersons(await tourneePrincipale());
     expect(persons).toEqual([
       {
         id: 'legacy-1',
+        tourneeId: await tourneePrincipale(),
         nom: 'LEGACY',
         prenom: 'Ancien',
         adresse: '99 Vieille Rue',
@@ -72,7 +52,7 @@ describe('Compatibilité ascendante — fiches enregistrées avant le champ loge
   });
 
   it('une fiche ancienne sans champ remarque est lue avec remarque = null', async () => {
-    stores().persons.set('legacy-remarque', {
+    await seedLegacy({
       id: 'legacy-remarque',
       nom: 'SANSREMARQUE',
       prenom: null,
@@ -83,12 +63,12 @@ describe('Compatibilité ascendante — fiches enregistrées avant le champ loge
       // Pas de champ `remarque` du tout dans l'objet stocké.
     });
 
-    const [person] = await getAllPersons();
+    const [person] = await getPersons(await tourneePrincipale());
     expect(person.remarque).toBeNull();
   });
 
   it('sauvegarde une remarque, puis modification, puis suppression -> null', async () => {
-    stores().persons.set('legacy-4', {
+    await seedLegacy({
       id: 'legacy-4',
       nom: 'QUATRIEME',
       prenom: null,
@@ -98,24 +78,24 @@ describe('Compatibilité ascendante — fiches enregistrées avant le champ loge
       nomNormalise: 'quatrieme',
     });
 
-    const [before] = await getAllPersons();
+    const [before] = await getPersons(await tourneePrincipale());
     expect(before.remarque).toBeNull();
 
-    await updatePerson({ ...before, remarque: 'Boîte au nom de MARTIN' });
-    const [withRemarque] = await getAllPersons();
+    await updatePerson(await tourneePrincipale(), { ...before, remarque: 'Boîte au nom de MARTIN' });
+    const [withRemarque] = await getPersons(await tourneePrincipale());
     expect(withRemarque.remarque).toBe('Boîte au nom de MARTIN');
 
-    await updatePerson({ ...withRemarque, remarque: 'BAL derrière la porte' });
-    const [modified] = await getAllPersons();
+    await updatePerson(await tourneePrincipale(), { ...withRemarque, remarque: 'BAL derrière la porte' });
+    const [modified] = await getPersons(await tourneePrincipale());
     expect(modified.remarque).toBe('BAL derrière la porte');
 
-    await updatePerson({ ...modified, remarque: null });
-    const [cleared] = await getAllPersons();
+    await updatePerson(await tourneePrincipale(), { ...modified, remarque: null });
+    const [cleared] = await getPersons(await tourneePrincipale());
     expect(cleared.remarque).toBeNull();
   });
 
   it('une fiche ancienne sans champ reexpedition est lue avec reexpedition = false', async () => {
-    stores().persons.set('legacy-reexp', {
+    await seedLegacy({
       id: 'legacy-reexp',
       nom: 'SANSCHAMP',
       prenom: null,
@@ -127,12 +107,12 @@ describe('Compatibilité ascendante — fiches enregistrées avant le champ loge
       // fiche enregistrée avant l'ajout de ce champ.
     });
 
-    const [person] = await getAllPersons();
+    const [person] = await getPersons(await tourneePrincipale());
     expect(person.reexpedition).toBe(false);
   });
 
   it('sauvegarde avec reexpedition = true, puis modification true -> false', async () => {
-    stores().persons.set('legacy-3', {
+    await seedLegacy({
       id: 'legacy-3',
       nom: 'TROISIEME',
       prenom: null,
@@ -142,18 +122,18 @@ describe('Compatibilité ascendante — fiches enregistrées avant le champ loge
       nomNormalise: 'troisieme',
     });
 
-    const [before] = await getAllPersons();
-    await updatePerson({ ...before, reexpedition: true });
-    const [afterTrue] = await getAllPersons();
+    const [before] = await getPersons(await tourneePrincipale());
+    await updatePerson(await tourneePrincipale(), { ...before, reexpedition: true });
+    const [afterTrue] = await getPersons(await tourneePrincipale());
     expect(afterTrue.reexpedition).toBe(true);
 
-    await updatePerson({ ...afterTrue, reexpedition: false });
-    const [afterFalse] = await getAllPersons();
+    await updatePerson(await tourneePrincipale(), { ...afterTrue, reexpedition: false });
+    const [afterFalse] = await getPersons(await tourneePrincipale());
     expect(afterFalse.reexpedition).toBe(false);
   });
 
   it('une fiche ancienne reste modifiable (ex. bascule vers panneau + logement) sans rien perdre d’autre', async () => {
-    stores().persons.set('legacy-2', {
+    await seedLegacy({
       id: 'legacy-2',
       nom: 'ANCIEN2',
       prenom: null,
@@ -163,13 +143,13 @@ describe('Compatibilité ascendante — fiches enregistrées avant le champ loge
       nomNormalise: 'ancien2',
     });
 
-    const [before] = await getAllPersons();
+    const [before] = await getPersons(await tourneePrincipale());
     expect(before.logement).toBeNull();
     expect(before.colonne).toBe(9);
 
-    await updatePerson({ ...before, colonne: null, panneau: 2, logement: '12B' });
+    await updatePerson(await tourneePrincipale(), { ...before, colonne: null, panneau: 2, logement: '12B' });
 
-    const [after] = await getAllPersons();
+    const [after] = await getPersons(await tourneePrincipale());
     expect(after).toMatchObject({
       id: 'legacy-2',
       nom: 'ANCIEN2',

@@ -1,71 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { reinitialiserIndexedDB, seedPersonV3, seedRueV3, tourneePrincipale } from './testSupport';
 
 /**
- * Simule IndexedDB au niveau du module `idb` (stores `persons` + `rues`,
- * transactions mono ou multi-store) afin de tester `bulkAddPersonsResolvingRues()`
- * avec le VRAI code de `database.ts`.
+ * `bulkAddPersonsResolvingRues()` avec le VRAI code de `database.ts` sur un
+ * IndexedDB simulé réaliste (fake-indexeddb). v3 : tout se passe dans la
+ * tournée principale `T`.
  */
-vi.mock('idb', () => {
-  const stores: Record<'persons' | 'rues', Map<string, Record<string, unknown>>> = {
-    persons: new Map(),
-    rues: new Map(),
-  };
 
-  function objectStore(name: 'persons' | 'rues') {
-    return {
-      getAll: async () => [...stores[name].values()],
-      put: async (value: { id: string }) => {
-        stores[name].set(value.id, value);
-      },
-      delete: async (id: string) => {
-        stores[name].delete(id);
-      },
-    };
-  }
-
-  const fakeDb = {
-    async getAll(name: 'persons' | 'rues') {
-      return [...stores[name].values()];
-    },
-    async put(name: 'persons' | 'rues', value: { id: string }) {
-      stores[name].set(value.id, value);
-    },
-    async delete(name: 'persons' | 'rues', id: string) {
-      stores[name].delete(id);
-    },
-    async clear(name: 'persons' | 'rues') {
-      stores[name].clear();
-    },
-    transaction(names: 'persons' | 'rues' | Array<'persons' | 'rues'>) {
-      if (Array.isArray(names)) {
-        return {
-          objectStore: (name: 'persons' | 'rues') => objectStore(name),
-          done: Promise.resolve(),
-        };
-      }
-      return {
-        store: objectStore(names),
-        done: Promise.resolve(),
-      };
-    },
-  };
-
-  return {
-    openDB: vi.fn(async () => fakeDb),
-    __stores: stores,
-  };
-});
-
-import * as idb from 'idb';
-import { bulkAddPersonsResolvingRues, getAllPersons, getAllRues } from './database';
-import { normalizeText } from '../utils/normalizeText';
+import { bulkAddPersonsResolvingRues, getPersons, getRues } from './database';
 import type { PersonInput } from '../types/person';
 
-type FakeStores = Record<'persons' | 'rues', Map<string, Record<string, unknown>>>;
-const stores = () => (idb as unknown as { __stores: FakeStores }).__stores;
+let T = '';
 
-function seedRue(id: string, nom: string) {
-  stores().rues.set(id, { id, nom, nomNormalise: normalizeText(nom) });
+async function seedRue(id: string, nom: string) {
+  await seedRueV3(T, id, nom);
 }
 
 function csvInput(nom: string, adresse: string, colonne = 1): PersonInput {
@@ -83,20 +31,20 @@ function csvInput(nom: string, adresse: string, colonne = 1): PersonInput {
   };
 }
 
-beforeEach(() => {
-  stores().persons.clear();
-  stores().rues.clear();
+beforeEach(async () => {
+  reinitialiserIndexedDB();
+  T = await tourneePrincipale();
 });
 
 describe('bulkAddPersonsResolvingRues', () => {
   it('1. catalogue vide : "35 Rue Claude Kogan" crée la rue "Rue Claude Kogan"', async () => {
-    const { count, ruesCreated } = await bulkAddPersonsResolvingRues([
+    const { count, ruesCreated } = await bulkAddPersonsResolvingRues(T, [
       csvInput('DUPONT', '35 Rue Claude Kogan'),
     ]);
     expect(count).toBe(1);
     expect(ruesCreated).toBe(1);
 
-    const rues = await getAllRues();
+    const rues = await getRues(T);
     expect(rues.map((r) => r.nom)).toEqual(['Rue Claude Kogan']);
   });
 
@@ -105,41 +53,41 @@ describe('bulkAddPersonsResolvingRues', () => {
       csvInput(`PERSONNE${i}`, '35 Rue Claude Kogan'),
     );
 
-    const { count, ruesCreated } = await bulkAddPersonsResolvingRues(inputs);
+    const { count, ruesCreated } = await bulkAddPersonsResolvingRues(T, inputs);
 
     expect(count).toBe(100);
     expect(ruesCreated).toBe(1);
-    expect(await getAllRues()).toHaveLength(1);
-    expect(await getAllPersons()).toHaveLength(100);
+    expect(await getRues(T)).toHaveLength(1);
+    expect(await getPersons(T)).toHaveLength(100);
   });
 
   it('3. un import ultérieur sur la même rue ("37 Rue Claude Kogan") ne recrée rien', async () => {
-    await bulkAddPersonsResolvingRues([csvInput('DUPONT', '35 Rue Claude Kogan')]);
+    await bulkAddPersonsResolvingRues(T, [csvInput('DUPONT', '35 Rue Claude Kogan')]);
 
-    const { ruesCreated } = await bulkAddPersonsResolvingRues([
+    const { ruesCreated } = await bulkAddPersonsResolvingRues(T, [
       csvInput('MARTIN', '37 Rue Claude Kogan'),
     ]);
 
     expect(ruesCreated).toBe(0);
-    const rues = await getAllRues();
+    const rues = await getRues(T);
     expect(rues).toHaveLength(1);
     expect(rues[0].nom).toBe('Rue Claude Kogan');
   });
 
   it('4. majuscules / minuscules / espaces différents : jamais de doublon', async () => {
-    await bulkAddPersonsResolvingRues([
+    await bulkAddPersonsResolvingRues(T, [
       csvInput('A', '1 Rue Claude Kogan'),
       csvInput('B', '2 RUE CLAUDE KOGAN'),
       csvInput('C', '3 rue claude kogan'),
       csvInput('D', '4   Rue   Claude   Kogan  '),
     ]);
 
-    const rues = await getAllRues();
+    const rues = await getRues(T);
     expect(rues).toHaveLength(1);
   });
 
   it('5. plusieurs rues différentes (dont un doublon interne au lot) : chacune créée une seule fois', async () => {
-    const { ruesCreated } = await bulkAddPersonsResolvingRues([
+    const { ruesCreated } = await bulkAddPersonsResolvingRues(T, [
       csvInput('A', '35 Rue Claude Kogan'),
       csvInput('B', '12 Avenue de Constantine'),
       csvInput('C', '8 Rue Victor Hugo'),
@@ -147,55 +95,55 @@ describe('bulkAddPersonsResolvingRues', () => {
     ]);
 
     expect(ruesCreated).toBe(3);
-    const noms = (await getAllRues()).map((r) => r.nom).sort();
+    const noms = (await getRues(T)).map((r) => r.nom).sort();
     expect(noms).toEqual(['Avenue de Constantine', 'Rue Claude Kogan', 'Rue Victor Hugo']);
   });
 
   it('6. numeroRue et rueId sont correctement renseignés sur la personne importée', async () => {
-    await bulkAddPersonsResolvingRues([csvInput('DUPONT', '35 Rue Claude Kogan')]);
+    await bulkAddPersonsResolvingRues(T, [csvInput('DUPONT', '35 Rue Claude Kogan')]);
 
-    const [person] = await getAllPersons();
-    const [rue] = await getAllRues();
+    const [person] = await getPersons(T);
+    const [rue] = await getRues(T);
     expect(person.numeroRue).toBe(35);
     expect(person.rueId).toBe(rue.id);
     expect(person.adresse).toBe('35 Rue Claude Kogan'); // compatibilité conservée
   });
 
   it('7. adresse non décomposable : la personne est importée, aucune rue invalide créée', async () => {
-    const { count, ruesCreated } = await bulkAddPersonsResolvingRues([
+    const { count, ruesCreated } = await bulkAddPersonsResolvingRues(T, [
       csvInput('DUPONT', 'Chez le gardien, bâtiment C'),
     ]);
 
     expect(count).toBe(1);
     expect(ruesCreated).toBe(0);
 
-    const [person] = await getAllPersons();
+    const [person] = await getPersons(T);
     expect(person.adresse).toBe('Chez le gardien, bâtiment C');
     expect(person.numeroRue).toBeNull();
     expect(person.rueId).toBeNull();
-    expect(await getAllRues()).toHaveLength(0);
+    expect(await getRues(T)).toHaveLength(0);
   });
 
   it('8. les rues déjà enregistrées avant l’import restent intactes (même id)', async () => {
-    seedRue('r1', 'Rue Pasteur');
+    await seedRue('r1', 'Rue Pasteur');
 
-    await bulkAddPersonsResolvingRues([csvInput('DUPONT', '35 Rue Claude Kogan')]);
+    await bulkAddPersonsResolvingRues(T, [csvInput('DUPONT', '35 Rue Claude Kogan')]);
 
-    const rues = await getAllRues();
+    const rues = await getRues(T);
     expect(rues.map((r) => r.nom).sort()).toEqual(['Rue Claude Kogan', 'Rue Pasteur']);
     expect(rues.find((r) => r.nom === 'Rue Pasteur')?.id).toBe('r1');
   });
 
   it('réutilise une rue déjà enregistrée (comparaison normalisée) au lieu d’en recréer une', async () => {
-    seedRue('r1', 'Rue Claude Kogan');
+    await seedRue('r1', 'Rue Claude Kogan');
 
-    const { ruesCreated } = await bulkAddPersonsResolvingRues([
+    const { ruesCreated } = await bulkAddPersonsResolvingRues(T, [
       csvInput('DUPONT', '35 rue   CLAUDE kogan'),
     ]);
 
     expect(ruesCreated).toBe(0);
-    expect(await getAllRues()).toHaveLength(1);
-    const [person] = await getAllPersons();
+    expect(await getRues(T)).toHaveLength(1);
+    const [person] = await getPersons(T);
     expect(person.rueId).toBe('r1');
   });
 
@@ -227,15 +175,15 @@ describe('bulkAddPersonsResolvingRues', () => {
       },
     ];
 
-    const { count, ruesCreated } = await bulkAddPersonsResolvingRues(inputs);
+    const { count, ruesCreated } = await bulkAddPersonsResolvingRues(T, inputs);
 
     expect(count).toBe(2);
     expect(ruesCreated).toBe(1); // une seule rue malgré 2 fiches logement différentes
 
-    const rues = await getAllRues();
+    const rues = await getRues(T);
     expect(rues.map((r) => r.nom)).toEqual(['Rue des Tilleuls']);
 
-    const persons = await getAllPersons();
+    const persons = await getPersons(T);
     expect(persons.every((p) => p.rueId === rues[0].id)).toBe(true);
     expect(persons.every((p) => p.colonne === null)).toBe(true);
     expect(persons.find((p) => p.logement === '314')?.numeroRue).toBe(3);
@@ -243,7 +191,7 @@ describe('bulkAddPersonsResolvingRues', () => {
   });
 
   it('ne touche jamais aux personnes déjà enregistrées', async () => {
-    stores().persons.set('p0', {
+    await seedPersonV3(T, {
       id: 'p0',
       nom: 'EXISTANT',
       prenom: null,
@@ -255,9 +203,9 @@ describe('bulkAddPersonsResolvingRues', () => {
       nomNormalise: 'existant',
     });
 
-    await bulkAddPersonsResolvingRues([csvInput('DUPONT', '35 Rue Claude Kogan')]);
+    await bulkAddPersonsResolvingRues(T, [csvInput('DUPONT', '35 Rue Claude Kogan')]);
 
-    const persons = await getAllPersons();
+    const persons = await getPersons(T);
     expect(persons.map((p) => p.nom).sort()).toEqual(['DUPONT', 'EXISTANT']);
   });
 });

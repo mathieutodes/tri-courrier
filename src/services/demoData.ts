@@ -19,6 +19,7 @@ export const DEMO_PERSONS: PersonInput[] = [
   { nom: 'LEROY', prenom: 'Camille', adresse: '3 Rue des Tilleuls', numeroRue: null, rueId: null, colonne: null, panneau: 4, logement: '8407', reexpedition: true, remarque: 'Nom effacé sur la boîte' },
 ];
 
-export async function loadDemoData(): Promise<number> {
-  return bulkAddPersons(DEMO_PERSONS);
+/** v3 : la tournée de destination est obligatoire. */
+export async function loadDemoData(tourneeId: string): Promise<number> {
+  return bulkAddPersons(tourneeId, DEMO_PERSONS);
 }

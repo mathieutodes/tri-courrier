@@ -1,31 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  creerBaseHeritee,
+  lireBrut,
+  reinitialiserIndexedDB,
+  tourneePrincipale,
+} from './testSupport';
+import { getPersons, updatePerson } from './database';
 
 /**
- * IndexedDB simulé (même principe que legacyCompatibility.test.ts) : vérifie
- * que les fiches enregistrées AVANT les dates de réexpédition restent
- * lisibles à l'identique, sans migration ni réécriture.
+ * Fiches enregistrées AVANT les dates de réexpédition : lisibles à
+ * l'identique après la migration v3 (VRAIE base v2 héritée, fake-indexeddb).
  */
-vi.mock('idb', () => {
-  const stores: Record<'persons' | 'rues', Map<string, Record<string, unknown>>> = {
-    persons: new Map(),
-    rues: new Map(),
-  };
-  const fakeDb = {
-    async getAll(name: 'persons' | 'rues') {
-      return [...stores[name].values()];
-    },
-    async put(name: 'persons' | 'rues', value: { id: string }) {
-      stores[name].set(value.id, value);
-    },
-  };
-  return { openDB: vi.fn(async () => fakeDb), __stores: stores };
-});
-
-import * as idb from 'idb';
-import { getAllPersons, updatePerson } from './database';
-
-type FakeStores = Record<'persons' | 'rues', Map<string, Record<string, unknown>>>;
-const stores = () => (idb as unknown as { __stores: FakeStores }).__stores;
 
 const LEGACY = {
   id: 'legacy-r',
@@ -43,25 +28,28 @@ const LEGACY = {
 };
 
 beforeEach(() => {
-  stores().persons.clear();
+  reinitialiserIndexedDB();
 });
 
 describe('Compatibilité — fiches antérieures aux dates de réexpédition', () => {
   it('une fiche en réexpédition sans dates se lit avec des dates null, sans être réécrite', async () => {
-    stores().persons.set(LEGACY.id, { ...LEGACY });
-    const [p] = await getAllPersons();
+    await creerBaseHeritee(2, { persons: [{ ...LEGACY }] });
+    const T = await tourneePrincipale();
+    const [p] = await getPersons(T);
     expect(p.reexpedition).toBe(true);
     expect(p.reexpeditionDebut).toBeNull();
     expect(p.reexpeditionFin).toBeNull();
-    // Lecture seule : l'objet stocké est strictement inchangé.
-    expect(stores().persons.get(LEGACY.id)).toEqual(LEGACY);
+    // Seul `tourneeId` a été ajouté par la migration ; aucun autre champ ne change.
+    const [brut] = await lireBrut('persons');
+    expect(brut).toEqual({ ...LEGACY, tourneeId: T });
   });
 
   it('les dates enregistrées sont relues à l’identique (aller-retour IndexedDB)', async () => {
-    stores().persons.set(LEGACY.id, { ...LEGACY });
-    const [p] = await getAllPersons();
-    await updatePerson({ ...p, reexpeditionDebut: '2027-01-01', reexpeditionFin: '2027-06-30' });
-    const [relu] = await getAllPersons();
+    await creerBaseHeritee(2, { persons: [{ ...LEGACY }] });
+    const T = await tourneePrincipale();
+    const [p] = await getPersons(T);
+    await updatePerson(T, { ...p, reexpeditionDebut: '2027-01-01', reexpeditionFin: '2027-06-30' });
+    const [relu] = await getPersons(T);
     expect(relu).toMatchObject({
       reexpedition: true,
       reexpeditionDebut: '2027-01-01',
@@ -72,10 +60,12 @@ describe('Compatibilité — fiches antérieures aux dates de réexpédition', (
   });
 
   it('une valeur de date corrompue est lue comme null, sans planter ni être effacée', async () => {
-    stores().persons.set(LEGACY.id, { ...LEGACY, reexpeditionDebut: 'abc', reexpeditionFin: 42 });
-    const [p] = await getAllPersons();
+    await creerBaseHeritee(2, { persons: [{ ...LEGACY, reexpeditionDebut: 'abc', reexpeditionFin: 42 }] });
+    const T = await tourneePrincipale();
+    const [p] = await getPersons(T);
     expect(p.reexpeditionDebut).toBeNull();
     expect(p.reexpeditionFin).toBeNull();
-    expect(stores().persons.get(LEGACY.id)?.reexpeditionDebut).toBe('abc');
+    const [brut] = await lireBrut('persons');
+    expect(brut.reexpeditionDebut).toBe('abc');
   });
 });

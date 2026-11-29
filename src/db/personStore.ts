@@ -6,10 +6,12 @@ import {
   bulkAddPersonsResolvingRues,
   deleteAllPersons,
   deletePerson,
-  getAllPersons,
+  getPersons,
+  searchByNom,
   updatePerson,
 } from './database';
 import { refreshRues } from './rueStore';
+import { getTourneeActiveSnapshot, resoudreTourneeActive } from './tourneeStore';
 
 /**
  * Store en mémoire au-dessus d'IndexedDB.
@@ -21,9 +23,14 @@ import { refreshRues } from './rueStore';
  * est rechargé depuis IndexedDB puis tous les abonnés (SearchPage, DatabasePage)
  * sont notifiés — la recherche voit donc la nouvelle base immédiatement, sans
  * rechargement de page, sans timer et sans polling.
+ *
+ * v3 : le cache ne contient QUE la tournée active (`cacheTourneeId`). Les
+ * écritures visent cette même tournée, celle dont les données sont
+ * affichées ; la couche de données revérifie tout dans sa transaction.
  */
 
 let cache: Person[] = [];
+let cacheTourneeId: string | null = null;
 let loaded = false;
 let inFlight: Promise<void> | null = null;
 const listeners = new Set<() => void>();
@@ -33,9 +40,29 @@ function emit(): void {
 }
 
 async function reloadFromDB(): Promise<void> {
-  cache = await getAllPersons();
+  const tourneeId = await resoudreTourneeActive();
+  const persons = await getPersons(tourneeId);
+  // Changement de tournée pendant le chargement : résultat obsolète, on
+  // recharge plutôt que d'afficher les données de la mauvaise tournée.
+  if (getTourneeActiveSnapshot() !== tourneeId) return reloadFromDB();
+  cache = persons;
+  cacheTourneeId = tourneeId;
   loaded = true;
   emit();
+}
+
+/** Tournée dont les données sont actuellement chargées (`null` avant chargement). */
+export function getCurrentTourneeId(): string | null {
+  return cacheTourneeId;
+}
+
+/**
+ * Tournée visée par une écriture : celle dont les données sont chargées ;
+ * avant tout chargement, la tournée active résolue (sans notifier les
+ * abonnés — le rechargement qui suit l'écriture s'en charge).
+ */
+async function tourneeCourante(): Promise<string> {
+  return cacheTourneeId ?? (await resoudreTourneeActive());
 }
 
 /** Recharge le cache depuis IndexedDB (dédoublonne les appels concurrents). */
@@ -75,24 +102,29 @@ export function usePersons(): Person[] {
 
 // ---- Écritures : IndexedDB d'abord, puis resynchronisation du cache ----
 
+/** Recherche principale dans la tournée chargée. */
+export async function searchPersonsByNom(query: string): Promise<Person[]> {
+  return searchByNom(await tourneeCourante(), query);
+}
+
 export async function addPersonSynced(input: PersonInput): Promise<Person> {
-  const person = await addPerson(input);
+  const person = await addPerson(await tourneeCourante(), input);
   await refreshPersons();
   return person;
 }
 
 export async function updatePersonSynced(person: Person): Promise<void> {
-  await updatePerson(person);
+  await updatePerson(await tourneeCourante(), person);
   await refreshPersons();
 }
 
 export async function deletePersonSynced(id: string): Promise<void> {
-  await deletePerson(id);
+  await deletePerson(await tourneeCourante(), id);
   await refreshPersons();
 }
 
 export async function bulkAddPersonsSynced(inputs: PersonInput[]): Promise<number> {
-  const count = await bulkAddPersons(inputs);
+  const count = await bulkAddPersons(await tourneeCourante(), inputs);
   await refreshPersons();
   return count;
 }
@@ -108,23 +140,24 @@ export async function bulkAddPersonsSynced(inputs: PersonInput[]): Promise<numbe
 export async function bulkImportPersonsSynced(
   inputs: PersonInput[],
 ): Promise<{ count: number; ruesCreated: number }> {
-  const result = await bulkAddPersonsResolvingRues(inputs);
+  const result = await bulkAddPersonsResolvingRues(await tourneeCourante(), inputs);
   await Promise.all([refreshPersons(), refreshRues()]);
   return result;
 }
 
 /**
- * Supprime TOUTES les personnes (store `persons` uniquement — les rues ne
- * sont jamais touchées), puis resynchronise le cache et notifie les abonnés.
+ * Supprime TOUTES les personnes de la tournée chargée UNIQUEMENT (jamais les
+ * rues, jamais une autre tournée), puis resynchronise le cache.
  */
 export async function deleteAllPersonsSynced(): Promise<void> {
-  await deleteAllPersons();
+  await deleteAllPersons(await tourneeCourante());
   await refreshPersons();
 }
 
 /** Réinitialise l'état du store (tests uniquement). */
 export function __resetPersonStoreForTests(): void {
   cache = [];
+  cacheTourneeId = null;
   loaded = false;
   inFlight = null;
   listeners.clear();

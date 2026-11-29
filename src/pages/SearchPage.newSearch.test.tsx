@@ -27,7 +27,6 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../db/database', () => ({
-  searchByNom: mocks.searchByNom,
   filterByNomPrefix: (persons: Person[], q: string) =>
     persons.filter((p) => p.nom.startsWith(q.trim().toUpperCase())),
 }));
@@ -36,6 +35,8 @@ vi.mock('../db/personStore', () => ({
   usePersons: () => [DUPONT],
   ensurePersonsLoaded: () => {},
   refreshPersons: async () => {},
+  // v3 : la recherche passe par le store (tournée chargée).
+  searchPersonsByNom: mocks.searchByNom,
   deletePersonSynced: mocks.deletePersonSynced,
 }));
 

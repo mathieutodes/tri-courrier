@@ -6,19 +6,19 @@ vi.mock('./database', () => {
   let db: Rue[] = [];
   let seq = 0;
   return {
-    getAllRues: vi.fn(async () =>
+    getRues: vi.fn(async (_t: string) =>
       db.map((r) => ({ ...r })).sort((a, b) => a.nom.localeCompare(b.nom, 'fr')),
     ),
-    addRue: vi.fn(async (nom: string) => {
+    addRue: vi.fn(async (_t: string, nom: string) => {
       const r: Rue = { id: `r${++seq}`, nom };
       db.push(r);
       return { ...r };
     }),
-    updateRue: vi.fn(async (rue: Rue) => {
+    updateRue: vi.fn(async (_t: string, rue: Rue) => {
       const i = db.findIndex((x) => x.id === rue.id);
       if (i >= 0) db[i] = { ...rue };
     }),
-    deleteRue: vi.fn(async (id: string) => {
+    deleteRue: vi.fn(async (_t: string, id: string) => {
       db = db.filter((x) => x.id !== id);
     }),
     __clear: () => {
@@ -27,6 +27,11 @@ vi.mock('./database', () => {
     },
   };
 });
+
+vi.mock('./tourneeStore', () => ({
+  resoudreTourneeActive: vi.fn(async () => 'T1'),
+  getTourneeActiveSnapshot: () => 'T1',
+}));
 
 import * as database from './database';
 import {
@@ -80,6 +85,6 @@ describe('rueStore', () => {
 
   it('refreshRues dédoublonne les appels concurrents', async () => {
     await Promise.all([refreshRues(), refreshRues(), refreshRues()]);
-    expect(database.getAllRues).toHaveBeenCalledTimes(1);
+    expect(database.getRues).toHaveBeenCalledTimes(1);
   });
 });

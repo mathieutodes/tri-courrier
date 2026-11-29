@@ -4,7 +4,7 @@ import type { Person } from '../types/person';
 let mockExistingPersons: Person[] = [];
 
 vi.mock('../db/database', () => ({
-  getAllPersons: vi.fn(async () => mockExistingPersons),
+  getPersons: vi.fn(async (_t: string) => mockExistingPersons),
 }));
 
 import { CSV_HEADER, buildImportPreview, personsToCSV, personsToJSON } from './importExport';
@@ -20,7 +20,7 @@ beforeEach(() => {
 describe('buildImportPreview — compatibilité avec l’ancien format CSV', () => {
   it('6. importe un ancien CSV sans colonne "logement" exactement comme avant', async () => {
     const csv = 'nom,prenom,adresse,colonne,panneau\nDUPONT,Jean,12 Rue Victor Hugo,5,1\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
 
     expect(preview.validCount).toBe(1);
     expect(preview.invalidCount).toBe(0);
@@ -32,7 +32,7 @@ describe('buildImportPreview — compatibilité avec l’ancien format CSV', () 
 
   it('accepte aussi l’ancien ordre historique nom,prenom,adresse,panneau,colonne', async () => {
     const csv = 'nom,prenom,adresse,panneau,colonne\nMARTIN,Sophie,4 Avenue de Paris,,2\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
 
     expect(preview.validCount).toBe(1);
     expect(preview.toImport[0]).toMatchObject({ colonne: 2, panneau: null, logement: null });
@@ -43,7 +43,7 @@ describe('buildImportPreview — nouveau format avec logement', () => {
   it('7. "panneau,colonne,logement" avec colonne vide -> panneau + logement', async () => {
     const csv =
       'nom,prenom,adresse,panneau,colonne,logement\nDUPONT,Jean,35 Rue Claude Kogan,2,,314\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
 
     expect(preview.validCount).toBe(1);
     const [row] = preview.toImport;
@@ -55,7 +55,7 @@ describe('buildImportPreview — nouveau format avec logement', () => {
   it('rejette une ligne avec logement renseigné mais sans panneau', async () => {
     const csv =
       'nom,prenom,adresse,panneau,colonne,logement\nDUPONT,Jean,35 Rue Claude Kogan,,,314\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
 
     expect(preview.invalidCount).toBe(1);
     expect(preview.validCount).toBe(0);
@@ -63,7 +63,7 @@ describe('buildImportPreview — nouveau format avec logement', () => {
 
   it('rejette une ligne sans colonne ET sans logement', async () => {
     const csv = 'nom,prenom,adresse,panneau,colonne,logement\nDUPONT,Jean,35 Rue X,2,,\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
 
     expect(preview.invalidCount).toBe(1);
   });
@@ -71,7 +71,7 @@ describe('buildImportPreview — nouveau format avec logement', () => {
   it('l’ordre des colonnes du fichier est indifférent (lecture par nom d’en-tête)', async () => {
     const csv =
       'logement,nom,colonne,adresse,prenom,panneau\n314,DUPONT,,35 Rue Claude Kogan,Jean,2\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
 
     expect(preview.validCount).toBe(1);
     expect(preview.toImport[0].logement).toBe('314');
@@ -82,7 +82,7 @@ describe('buildImportPreview — nouveau format avec logement', () => {
 describe('buildImportPreview — colonne reexpedition', () => {
   it('ancien CSV sans colonne "reexpedition" -> false', async () => {
     const csv = 'nom,prenom,adresse,colonne,panneau\nDUPONT,Jean,12 Rue Victor Hugo,5,1\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
 
     expect(preview.validCount).toBe(1);
     expect(preview.toImport[0].reexpedition).toBe(false);
@@ -91,35 +91,35 @@ describe('buildImportPreview — colonne reexpedition', () => {
   it('cellule vide -> false', async () => {
     const csv =
       'nom,prenom,adresse,colonne,panneau,reexpedition\nDUPONT,Jean,12 Rue Victor Hugo,5,1,\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0].reexpedition).toBe(false);
   });
 
   it('"oui" -> true', async () => {
     const csv =
       'nom,prenom,adresse,colonne,panneau,reexpedition\nDUPONT,Jean,12 Rue Victor Hugo,5,1,oui\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0].reexpedition).toBe(true);
   });
 
   it('"true" -> true', async () => {
     const csv =
       'nom,prenom,adresse,colonne,panneau,reexpedition\nDUPONT,Jean,12 Rue Victor Hugo,5,1,true\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0].reexpedition).toBe(true);
   });
 
   it('"1" -> true', async () => {
     const csv =
       'nom,prenom,adresse,colonne,panneau,reexpedition\nDUPONT,Jean,12 Rue Victor Hugo,5,1,1\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0].reexpedition).toBe(true);
   });
 
   it('insensible à la casse et aux espaces ("  OUI  ")', async () => {
     const csv =
       'nom,prenom,adresse,colonne,panneau,reexpedition\nDUPONT,Jean,12 Rue Victor Hugo,5,1,  OUI  \n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0].reexpedition).toBe(true);
   });
 });
@@ -197,14 +197,14 @@ describe('personsToJSON — export', () => {
 describe('remarque — CSV import/export (échappement correct, pas de split naïf)', () => {
   it('ancien CSV sans colonne "remarque" -> null', async () => {
     const csv = 'nom,prenom,adresse,colonne,panneau\nDUPONT,Jean,12 Rue Victor Hugo,5,1\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0].remarque).toBeNull();
   });
 
   it('cellule remarque vide -> null', async () => {
     const csv =
       'nom,prenom,adresse,colonne,panneau,remarque\nDUPONT,Jean,12 Rue Victor Hugo,5,1,\n';
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0].remarque).toBeNull();
   });
 
@@ -225,7 +225,7 @@ describe('remarque — CSV import/export (échappement correct, pas de split na�
       },
     ];
     const csv = personsToCSV(persons);
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0].remarque).toBe('Boîte au nom de MARTIN');
   });
 
@@ -249,7 +249,7 @@ describe('remarque — CSV import/export (échappement correct, pas de split na�
     // La cellule contenant une virgule doit être entourée de guillemets.
     expect(csv).toContain('"BAL au fond, à droite"');
 
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0].remarque).toBe('BAL au fond, à droite');
   });
 
@@ -273,7 +273,7 @@ describe('remarque — CSV import/export (échappement correct, pas de split na�
     // Guillemets internes doublés, cellule entourée de guillemets.
     expect(csv).toContain('"Boîte marquée ""DUPONT"""');
 
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0].remarque).toBe('Boîte marquée "DUPONT"');
   });
 
@@ -296,7 +296,7 @@ describe('remarque — CSV import/export (échappement correct, pas de split na�
     const csv = personsToCSV(persons);
     expect(csv).toContain('"BAL derrière la porte\nSonner deux fois"');
 
-    const preview = await buildImportPreview(csvFile(csv));
+    const preview = await buildImportPreview(csvFile(csv), 'T1');
     expect(preview.toImport[0].remarque).toBe('BAL derrière la porte\nSonner deux fois');
   });
 });

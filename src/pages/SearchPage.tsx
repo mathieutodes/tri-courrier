@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { navigate } from '../App';
-import { filterByNomPrefix, searchByNom } from '../db/database';
-import { ensurePersonsLoaded, refreshPersons, usePersons } from '../db/personStore';
+import { filterByNomPrefix } from '../db/database';
+import {
+  ensurePersonsLoaded,
+  refreshPersons,
+  searchPersonsByNom,
+  usePersons,
+} from '../db/personStore';
 import type { Person } from '../types/person';
 import { normalizeText } from '../utils/normalizeText';
 import SearchResultView from '../components/SearchResultView';
@@ -57,7 +62,7 @@ export default function SearchPage() {
     }
     setBusy(true);
     try {
-      const results = await searchByNom(q);
+      const results = await searchPersonsByNom(q);
       if (results.length === 0) setPhase({ kind: 'none' });
       else if (results.length === 1) setPhase({ kind: 'one', person: results[0] });
       else setPhase({ kind: 'list', results });

@@ -8,6 +8,7 @@ import {
   deleteAllPersonsSynced,
   deletePersonSynced,
   ensurePersonsLoaded,
+  getCurrentTourneeId,
   refreshPersons,
   updatePersonSynced,
   usePersons,
@@ -230,7 +231,10 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
     if (!file) return;
     setImportBusy(true);
     try {
-      const preview = await buildImportPreview(file);
+      // v3 : doublons recherchés dans la tournée chargée uniquement.
+      const tourneeId = getCurrentTourneeId();
+      if (!tourneeId) throw new Error('Tournée non chargée');
+      const preview = await buildImportPreview(file, tourneeId);
       setView({ kind: 'import', preview });
     } catch {
       flash('Impossible de lire ce fichier CSV.');

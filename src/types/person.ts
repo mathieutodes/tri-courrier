@@ -1,5 +1,13 @@
 export interface Person {
   id: string;
+  /**
+   * Tournée de rattachement (v3). Toujours renseignée sur un objet lu depuis
+   * IndexedDB. Facultative dans le type pour les objets construits par
+   * l'application : à l'écriture, c'est TOUJOURS le paramètre `tourneeId`
+   * explicite des fonctions de `src/db/database.ts` qui fait foi (et il doit
+   * correspondre s'il est présent ici).
+   */
+  tourneeId?: string;
   nom: string;
   prenom: string | null;
   /**

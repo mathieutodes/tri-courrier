@@ -1,114 +1,66 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  personneBrute,
+  reinitialiserIndexedDB,
+  seedPersonV3,
+  seedRueV3,
+  tourneePrincipale,
+} from './testSupport';
+import { createTournee, deleteAllPersons, getPersons, getRues } from './database';
 
-/**
- * Simule IndexedDB au niveau du module `idb` (deux stores : persons / rues)
- * afin de tester `deleteAllPersons()` avec le VRAI code de `database.ts`,
- * et vérifier précisément qu'il ne touche qu'au store `persons`.
- */
-vi.mock('idb', () => {
-  const stores: Record<'persons' | 'rues', Map<string, Record<string, unknown>>> = {
-    persons: new Map(),
-    rues: new Map(),
-  };
+let T = '';
 
-  const fakeDb = {
-    async getAll(name: 'persons' | 'rues') {
-      return [...stores[name].values()];
-    },
-    async put(name: 'persons' | 'rues', value: { id: string }) {
-      stores[name].set(value.id, value);
-    },
-    async delete(name: 'persons' | 'rues', id: string) {
-      stores[name].delete(id);
-    },
-    clear: vi.fn(async (name: 'persons' | 'rues') => {
-      stores[name].clear();
-    }),
-    transaction(name: 'persons' | 'rues') {
-      return {
-        store: {
-          put: async (value: { id: string }) => {
-            stores[name].set(value.id, value);
-          },
-        },
-        done: Promise.resolve(),
-      };
-    },
-  };
-
-  return {
-    openDB: vi.fn(async () => fakeDb),
-    __stores: stores,
-    __clearMock: fakeDb.clear,
-  };
+beforeEach(async () => {
+  reinitialiserIndexedDB();
+  T = await tourneePrincipale();
 });
 
-import * as idb from 'idb';
-import { deleteAllPersons, getAllPersons, getAllRues } from './database';
-
-type FakeStores = Record<'persons' | 'rues', Map<string, Record<string, unknown>>>;
-const stores = () => (idb as unknown as { __stores: FakeStores }).__stores;
-const clearMock = () => (idb as unknown as { __clearMock: ReturnType<typeof vi.fn> }).__clearMock;
-
-function seedPerson(id: string, nom: string) {
-  stores().persons.set(id, {
-    id,
-    nom,
-    prenom: null,
-    adresse: `${nom} adresse`,
-    numeroRue: null,
-    rueId: null,
-    colonne: 1,
-    panneau: null,
-    logement: null,
-    nomNormalise: nom.toLowerCase(),
-  });
-}
-
-function seedRue(id: string, nom: string) {
-  stores().rues.set(id, { id, nom, nomNormalise: nom.toLowerCase() });
-}
-
-beforeEach(() => {
-  stores().persons.clear();
-  stores().rues.clear();
-  clearMock().mockClear();
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
-describe('deleteAllPersons', () => {
-  it('supprime toutes les personnes', async () => {
-    seedPerson('p1', 'DUPONT');
-    seedPerson('p2', 'MARTIN');
-    expect(await getAllPersons()).toHaveLength(2);
+describe('deleteAllPersons (v3 : une seule tournée)', () => {
+  it('supprime toutes les personnes de la tournée et renvoie leur nombre', async () => {
+    await seedPersonV3(T, personneBrute('p1', 'DUPONT'));
+    await seedPersonV3(T, personneBrute('p2', 'MARTIN'));
+    expect(await getPersons(T)).toHaveLength(2);
 
-    await deleteAllPersons();
+    expect(await deleteAllPersons(T)).toBe(2);
 
-    expect(await getAllPersons()).toEqual([]);
+    expect(await getPersons(T)).toEqual([]);
   });
 
   it('ne touche jamais au store des rues', async () => {
-    seedPerson('p1', 'DUPONT');
-    seedRue('r1', 'Rue Victor Hugo');
-    seedRue('r2', 'Rue Pasteur');
+    await seedPersonV3(T, personneBrute('p1', 'DUPONT'));
+    await seedRueV3(T, 'r1', 'Rue Victor Hugo');
+    await seedRueV3(T, 'r2', 'Rue Pasteur');
 
-    await deleteAllPersons();
+    await deleteAllPersons(T);
 
-    const rues = await getAllRues();
+    const rues = await getRues(T);
     expect(rues.map((r) => r.nom).sort()).toEqual(['Rue Pasteur', 'Rue Victor Hugo']);
   });
 
-  it("n'appelle clear() que sur le store `persons`", async () => {
-    seedPerson('p1', 'DUPONT');
-    seedRue('r1', 'Rue Victor Hugo');
-
-    await deleteAllPersons();
-
-    expect(clearMock()).toHaveBeenCalledTimes(1);
-    expect(clearMock()).toHaveBeenCalledWith('persons');
+  it('n’appelle JAMAIS clear() (aucun store vidé globalement)', async () => {
+    const clear = vi.spyOn(IDBObjectStore.prototype, 'clear');
+    await seedPersonV3(T, personneBrute('p1', 'DUPONT'));
+    await deleteAllPersons(T);
+    expect(clear).not.toHaveBeenCalled();
   });
 
-  it('fonctionne aussi quand la base est déjà vide', async () => {
-    await expect(deleteAllPersons()).resolves.toBeUndefined();
-    expect(await getAllPersons()).toEqual([]);
+  it('ne supprime rien dans une autre tournée', async () => {
+    const autre = await createTournee('Tournée 22');
+    await seedPersonV3(T, personneBrute('p1', 'DUPONT'));
+    await seedPersonV3(autre.id, personneBrute('p2', 'MARTIN'));
+
+    await deleteAllPersons(T);
+
+    expect(await getPersons(T)).toEqual([]);
+    expect((await getPersons(autre.id)).map((p) => p.id)).toEqual(['p2']);
+  });
+
+  it('fonctionne aussi quand la tournée est déjà vide', async () => {
+    await expect(deleteAllPersons(T)).resolves.toBe(0);
+    expect(await getPersons(T)).toEqual([]);
   });
 });
