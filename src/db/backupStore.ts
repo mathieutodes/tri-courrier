@@ -37,14 +37,14 @@ export interface SauvegardeMigration extends InstantaneDonnees {
  */
 export interface CopieSecurite {
   id: string;
-  type: 'avant-suppression';
+  type: 'avant-suppression' | 'avant-synchronisation';
   creeLe: string;
   /** Contenu exact du fichier de sauvegarde complète (JSON). */
   json: string;
   /** Empreinte des données sauvegardées (voir db/empreintes.ts). */
   empreinte: string;
   /** Contexte lisible (ex. tournée dont la suppression est préparée). */
-  contexte: { tourneeId: string; nomTournee: string } | null;
+  contexte: { tourneeId: string; nomTournee: string } | { raison: string } | null;
   resume: { tournees: number; destinataires: number; rues: number };
 }
 

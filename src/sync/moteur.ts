@@ -1,0 +1,662 @@
+import { canonicalJSON } from '../db/integrity';
+import {
+  changementsNonVides,
+  changementsVides,
+  ErreurServeur,
+  type ChangementsLocaux,
+  type ConflitLocal,
+  type DepotLocal,
+  type EtatPersistant,
+  type MetaSync,
+  type Operation,
+  type ServeurSync,
+} from './contrats';
+import {
+  cle,
+  destinataireDepuisLigne,
+  donneesSync,
+  egal,
+  groupesModifies,
+  lignesLocales,
+  rebaser,
+  rueDepuisLigne,
+  tourneeDepuisLigne,
+  valeursGroupe,
+  type Ligne,
+  type TableSync,
+} from './modele';
+
+/**
+ * MOTEUR DE SYNCHRONISATION (hors connexion d'abord).
+ *
+ * L'application lit et écrit TOUJOURS dans sa base locale ; ce moteur la
+ * rapproche du serveur, par cycles :
+ *  1. REPRISE : un lot préparé mais dont la réponse n'est jamais arrivée
+ *     (réseau coupé, application tuée) est renvoyé TEL QUEL (mêmes
+ *     identifiants d'opération : le serveur ne l'applique pas deux fois).
+ *  2. RÉCEPTION : changements du serveur depuis le CURSEUR SERVEUR (séquence,
+ *     jamais l'horloge du téléphone). Un enregistrement modifié localement et
+ *     non encore envoyé n'est jamais écrasé : sa fusion est faite par le
+ *     serveur à l'envoi.
+ *  3. ENVOI : les modifications locales sont DÉTECTÉES par comparaison avec
+ *     la dernière version connue du serveur (aucune écriture de l'application
+ *     n'a besoin de « prévenir » le moteur, rien ne peut être oublié), puis
+ *     envoyées en un lot persistant AVANT l'envoi.
+ *  4. Historique des conflits.
+ *
+ * Ordre des écritures pour résister à un arrêt brutal : d'abord les données
+ * locales, ENSUITE l'état de synchronisation. Rejouer une étape interrompue
+ * ne fait jamais perdre ni écraser une donnée.
+ */
+
+export type StatutSync =
+  | 'non-relie'
+  | 'en-cours'
+  | 'synchronise'
+  | 'en-attente'
+  | 'hors-connexion'
+  | 'erreur'
+  | 'conflit'
+  | 'acces-requis'
+  | 'confirmation-requise';
+
+export interface EtatSync {
+  statut: StatutSync;
+  /** Modifications locales pas encore acceptées par le serveur. */
+  enAttente: number;
+  derniereSynchro: string | null;
+  erreur: string | null;
+  conflitsNonLus: number;
+  /** Tournées dont des suppressions massives attendent une confirmation (tournée -> nombre). */
+  confirmations: Record<string, number>;
+}
+
+export interface SeuilsSuppression {
+  suppressions: number;
+  pourcentage: number;
+  minimumPourcentage: number;
+}
+
+export interface OptionsMoteur {
+  serveur: ServeurSync;
+  depot: DepotLocal;
+  meta: MetaSync;
+  genererId?: () => string;
+  horloge?: () => Date;
+  taillePage?: number;
+  tailleLot?: number;
+  seuils?: SeuilsSuppression;
+}
+
+const SEUILS_PAR_DEFAUT: SeuilsSuppression = { suppressions: 20, pourcentage: 10, minimumPourcentage: 5 };
+const ORDRE_CREATION: TableSync[] = ['tournees', 'rues', 'destinataires'];
+const ORDRE_SUPPRESSION: TableSync[] = ['destinataires', 'rues', 'tournees'];
+const MAX_CONFLITS_CONSERVES = 500;
+
+function tourneeDe(table: TableSync, ligne: Record<string, unknown>): string {
+  return table === 'tournees' ? String(ligne.id) : String(ligne.tournee_id);
+}
+
+function ecrire(ch: ChangementsLocaux, table: TableSync, ligne: Record<string, unknown>): void {
+  if (table === 'tournees') ch.tournees.ecrire.push(tourneeDepuisLigne(ligne));
+  else if (table === 'rues') ch.rues.ecrire.push(rueDepuisLigne(ligne));
+  else ch.destinataires.ecrire.push(destinataireDepuisLigne(ligne));
+}
+
+function supprimerLocal(ch: ChangementsLocaux, table: TableSync, id: string): void {
+  ch[table].supprimer.push(id);
+}
+
+export class MoteurSync {
+  private readonly o: Required<Omit<OptionsMoteur, 'seuils'>> & { seuils: SeuilsSuppression };
+  private enCours: Promise<void> | null = null;
+  private relancer = false;
+  private ecouteurs = new Set<() => void>();
+  private etatCourant: EtatSync = {
+    statut: 'non-relie',
+    enAttente: 0,
+    derniereSynchro: null,
+    erreur: null,
+    conflitsNonLus: 0,
+    confirmations: {},
+  };
+
+  constructor(options: OptionsMoteur) {
+    this.o = {
+      genererId: () => crypto.randomUUID(),
+      horloge: () => new Date(),
+      taillePage: 500,
+      tailleLot: 500,
+      ...options,
+      seuils: options.seuils ?? SEUILS_PAR_DEFAUT,
+    };
+  }
+
+  // ---------- État observable ----------
+
+  get etat(): EtatSync {
+    return this.etatCourant;
+  }
+
+  abonner(e: () => void): () => void {
+    this.ecouteurs.add(e);
+    return () => {
+      this.ecouteurs.delete(e);
+    };
+  }
+
+  private maj(partiel: Partial<EtatSync>): void {
+    this.etatCourant = { ...this.etatCourant, ...partiel };
+    for (const e of this.ecouteurs) e();
+  }
+
+  // ---------- API ----------
+
+  /**
+   * Lance un cycle (ou rejoint celui en cours, en demandant un nouveau cycle
+   * à la fin : une modification faite PENDANT une synchronisation n'attend pas).
+   */
+  synchroniser(): Promise<void> {
+    if (this.enCours) {
+      this.relancer = true;
+      return this.enCours;
+    }
+    this.enCours = (async () => {
+      try {
+        do {
+          this.relancer = false;
+          await this.cycleProtege();
+        } while (this.relancer);
+      } finally {
+        this.enCours = null;
+      }
+    })();
+    return this.enCours;
+  }
+
+  /** Une écriture locale a eu lieu (le planificateur regroupe les rafales). */
+  signalerModificationLocale(): void {
+    if (this.enCours) this.relancer = true;
+  }
+
+  /**
+   * L'utilisateur confirme des suppressions massives pour une tournée :
+   * copie de sécurité locale, autorisation serveur (jeton à usage unique),
+   * puis synchronisation.
+   */
+  async confirmerSuppressionMassive(tourneeId: string): Promise<void> {
+    const e = await this.o.meta.charger();
+    if (!e.confirmations[tourneeId]) return;
+    const nombre = await this.suppressionsEnAttente(e, tourneeId);
+    await this.o.depot.copieDeSecurite(`Avant suppression massive (${nombre} fiche(s))`);
+    const { jeton } = await this.o.serveur.autoriserSuppressionMassive(tourneeId, Math.max(nombre, 1));
+    e.jetons[tourneeId] = jeton;
+    delete e.confirmations[tourneeId];
+    await this.o.meta.enregistrer(e);
+    await this.synchroniser();
+  }
+
+  async marquerConflitsLus(): Promise<void> {
+    const e = await this.o.meta.charger();
+    e.conflitsNonLus = 0;
+    await this.o.meta.enregistrer(e);
+    this.maj({ conflitsNonLus: 0, statut: this.statutApres(e, this.etatCourant.enAttente) });
+  }
+
+  async historiqueConflits(): Promise<ConflitLocal[]> {
+    return (await this.o.meta.charger()).conflits;
+  }
+
+  // ---------- Cycle ----------
+
+  private async cycleProtege(): Promise<void> {
+    this.maj({ statut: 'en-cours', erreur: null });
+    try {
+      const e = await this.cycle();
+      const enAttente = await this.compterEnAttente(e);
+      this.maj({
+        statut: this.statutApres(e, enAttente),
+        enAttente,
+        derniereSynchro: this.o.horloge().toISOString(),
+        conflitsNonLus: e.conflitsNonLus,
+        confirmations: { ...e.confirmations },
+      });
+    } catch (err) {
+      const e = await this.o.meta.charger().catch(() => null);
+      const enAttente = e ? await this.compterEnAttente(e).catch(() => this.etatCourant.enAttente) : this.etatCourant.enAttente;
+      const code = err instanceof ErreurServeur ? err.code : 'autre';
+      this.maj({
+        statut:
+          code === 'reseau'
+            ? 'hors-connexion'
+            : code === 'acces-refuse' || code === 'session-requise'
+              ? 'acces-requis'
+              : 'erreur',
+        enAttente,
+        erreur: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private statutApres(e: EtatPersistant, enAttente: number): StatutSync {
+    if (Object.keys(e.confirmations).length > 0) return 'confirmation-requise';
+    if (e.conflitsNonLus > 0) return 'conflit';
+    return enAttente > 0 ? 'en-attente' : 'synchronise';
+  }
+
+  private async cycle(): Promise<EtatPersistant> {
+    let e = await this.o.meta.charger();
+    if (e.curseur === null) {
+      // PREMIÈRE LIAISON : rien n'est envoyé ni fusionné automatiquement ;
+      // les tournées déjà présentes restent locales (choix ultérieur).
+      const local = await this.o.depot.lire();
+      e.tourneesNonPartagees = local.tournees.map((t) => t.id);
+      e.curseur = 0;
+      await this.o.meta.enregistrer(e);
+    }
+    if (e.lot) e = await this.envoyerLot(e);
+    e = await this.recevoir(e);
+    e = await this.preparerEtEnvoyer(e);
+    e = await this.recupererConflits(e);
+    return e;
+  }
+
+  // ---------- Réception ----------
+
+  private async recevoir(e: EtatPersistant): Promise<EtatPersistant> {
+    for (;;) {
+      const page = await this.o.serveur.changementsDepuis(e.curseur ?? 0, this.o.taillePage);
+      if (page.changements.length > 0) {
+        const lignes = lignesLocales(await this.o.depot.lire());
+        const ch = changementsVides();
+        const suppressions = new Map<string, number>();
+        const actifs = this.actifsParTournee(e);
+        const tourneesSupprimees = new Set<string>();
+
+        for (const { table, ligne } of page.changements) {
+          const k = cle(table, ligne.id);
+          const L = lignes.get(k)?.ligne;
+          const B = e.base[k];
+          if (ligne.supprime) {
+            if (L) {
+              if (B && !egal(table, L, B.ligne)) {
+                this.noterConflit(e, {
+                  origine: 'local',
+                  table,
+                  enregistrementId: ligne.id,
+                  tourneeId: tourneeDe(table, L),
+                  type: 'modification-sur-supprime',
+                  groupe: null,
+                  valeurRetenue: null,
+                  valeurEcartee: donneesSync(table, L),
+                  message: 'Fiche supprimée sur un autre téléphone : vos modifications non envoyées sont conservées ici.',
+                });
+              }
+              supprimerLocal(ch, table, ligne.id);
+              lignes.delete(k);
+              if (table === 'tournees') tourneesSupprimees.add(ligne.id);
+              if (table === 'destinataires') {
+                const t = tourneeDe(table, L);
+                suppressions.set(t, (suppressions.get(t) ?? 0) + 1);
+              }
+            }
+            delete e.base[k];
+            delete e.refuses[k];
+            continue;
+          }
+          const S = donneesSync(table, ligne);
+          const version = Number(ligne.version ?? 0);
+          if (!L) {
+            // Nouvelle fiche, ou suppression locale en attente (elle gagnera à l'envoi).
+            if (!B) ecrire(ch, table, ligne);
+            e.base[k] = { table, ligne: S, version };
+          } else if (!B || egal(table, L, B.ligne)) {
+            if (!egal(table, L, S)) ecrire(ch, table, ligne);
+            e.base[k] = { table, ligne: S, version };
+          }
+          // Sinon : modification locale non envoyée -> ni la saisie ni la base
+          // ne changent ; le serveur fusionnera à l'envoi (aucun écrasement).
+        }
+
+        // Tournée supprimée ailleurs : ses fiches locales JAMAIS envoyées ou
+        // modifiées sans être envoyées disparaissent avec elle (cascade) —
+        // leurs valeurs sont conservées dans l'historique.
+        if (tourneesSupprimees.size > 0) {
+          for (const [k, { table, ligne: L }] of lignes) {
+            if (table === 'tournees' || !tourneesSupprimees.has(tourneeDe(table, L))) continue;
+            const B = e.base[k];
+            if (!B || !egal(table, L, B.ligne)) {
+              this.noterConflit(e, {
+                origine: 'local',
+                table,
+                enregistrementId: L.id,
+                tourneeId: tourneeDe(table, L),
+                type: 'modification-sur-supprime',
+                groupe: null,
+                valeurRetenue: null,
+                valeurEcartee: donneesSync(table, L),
+                message: 'Tournée supprimée sur un autre téléphone : cette fiche non envoyée est conservée ici.',
+              });
+            }
+            if (table === 'destinataires') {
+              const t = tourneeDe(table, L);
+              suppressions.set(t, (suppressions.get(t) ?? 0) + 1);
+            }
+            delete e.base[k];
+          }
+        }
+
+        // Suppressions massives reçues : copie de sécurité locale AVANT.
+        for (const [t, n] of suppressions) {
+          if (this.estMassif(n, actifs.get(t) ?? n)) {
+            await this.o.depot.copieDeSecurite(`Avant application de ${n} suppression(s) reçue(s) du serveur`);
+            break;
+          }
+        }
+        this.garderAuMoinsUneTournee(e, lignes, ch);
+        if (changementsNonVides(ch)) await this.o.depot.appliquer(ch);
+      }
+      e.curseur = page.curseur;
+      await this.o.meta.enregistrer(e);
+      if (page.termine) return e;
+    }
+  }
+
+  // ---------- Envoi ----------
+
+  private async preparerEtEnvoyer(e: EtatPersistant): Promise<EtatPersistant> {
+    const ops = await this.calculerOperations(e);
+    if (ops.operations.length === 0) {
+      if (ops.confirmationsModifiees) await this.o.meta.enregistrer(e);
+      return e;
+    }
+    const operations = ops.operations.slice(0, this.o.tailleLot);
+    if (ops.operations.length > this.o.tailleLot) this.relancer = true;
+    const preparation: Record<string, Ligne | null> = {};
+    for (const op of operations) preparation[cle(op.table, op.id)] = ops.lignes.get(cle(op.table, op.id)) ?? null;
+    const tourneesConcernees = new Set(
+      operations.filter((op) => op.type === 'supprimer').map((op) => ops.tourneeOp.get(op.op_id) as string),
+    );
+    e.lot = {
+      operations,
+      preparation,
+      jetons: [...tourneesConcernees].map((t) => e.jetons[t]).filter((j): j is string => !!j),
+    };
+    await this.o.meta.enregistrer(e); // persistant AVANT l'envoi (idempotence)
+    return this.envoyerLot(e);
+  }
+
+  private async calculerOperations(e: EtatPersistant): Promise<{
+    operations: Operation[];
+    lignes: Map<string, Ligne>;
+    tourneeOp: Map<string, string>;
+    confirmationsModifiees: boolean;
+  }> {
+    const locales = lignesLocales(await this.o.depot.lire());
+    const nonPartagees = new Set(e.tourneesNonPartagees);
+    const lignes = new Map<string, Ligne>();
+    const tourneeOp = new Map<string, string>();
+    const creations: Record<TableSync, Operation[]> = { tournees: [], rues: [], destinataires: [] };
+    const modifications: Operation[] = [];
+    const suppressions: Record<TableSync, Operation[]> = { tournees: [], rues: [], destinataires: [] };
+    const nouvelOp = (op: Operation, tournee: string) => {
+      tourneeOp.set(op.op_id, tournee);
+      return op;
+    };
+
+    for (const [k, { table, ligne }] of locales) {
+      const t = tourneeDe(table, ligne);
+      if (nonPartagees.has(t)) continue;
+      const donnees = donneesSync(table, ligne);
+      lignes.set(k, donnees);
+      if (e.refuses[k] === canonicalJSON(donnees)) continue;
+      const B = e.base[k];
+      if (!B) {
+        creations[table].push(
+          nouvelOp({ op_id: this.o.genererId(), type: 'creer', table, id: ligne.id, valeurs: donnees }, t),
+        );
+      } else if (!egal(table, donnees, B.ligne)) {
+        const avant: Record<string, unknown> = {};
+        const apres: Record<string, unknown> = {};
+        for (const champs of groupesModifies(table, donnees, B.ligne)) {
+          Object.assign(avant, valeursGroupe(B.ligne, champs));
+          Object.assign(apres, valeursGroupe(donnees, champs));
+        }
+        modifications.push(
+          nouvelOp({ op_id: this.o.genererId(), type: 'modifier', table, id: ligne.id, avant, apres }, t),
+        );
+      }
+    }
+
+    const tourneesSupprimees = new Set(
+      Object.entries(e.base)
+        .filter(([k, b]) => b.table === 'tournees' && !locales.has(k))
+        .map(([, b]) => b.ligne.id),
+    );
+    for (const [k, b] of Object.entries(e.base)) {
+      if (locales.has(k)) continue;
+      const t = tourneeDe(b.table, b.ligne);
+      if (nonPartagees.has(t)) continue;
+      if (b.table !== 'tournees' && tourneesSupprimees.has(t)) continue; // supprimés en cascade
+      suppressions[b.table].push(nouvelOp({ op_id: this.o.genererId(), type: 'supprimer', table: b.table, id: b.ligne.id }, t));
+    }
+
+    // Garde-fou client (le serveur l'impose aussi, avec le cumul).
+    const actifs = this.actifsParTournee(e);
+    const parTournee = new Map<string, number>();
+    for (const op of suppressions.destinataires) {
+      const t = tourneeOp.get(op.op_id) as string;
+      parTournee.set(t, (parTournee.get(t) ?? 0) + 1);
+    }
+    for (const op of suppressions.tournees) {
+      parTournee.set(op.id, (parTournee.get(op.id) ?? 0) + (actifs.get(op.id) ?? 0));
+    }
+    let confirmationsModifiees = false;
+    const retenues = new Set<string>();
+    for (const [t, n] of parTournee) {
+      const exigeConfirmation = e.confirmations[t] !== undefined || this.estMassif(n, actifs.get(t) ?? n);
+      if (exigeConfirmation && !e.jetons[t]) {
+        retenues.add(t);
+        if (e.confirmations[t] !== n) {
+          e.confirmations[t] = n;
+          confirmationsModifiees = true;
+        }
+      }
+    }
+    const garder = (op: Operation) => !retenues.has(tourneeOp.get(op.op_id) as string);
+
+    return {
+      operations: [
+        ...ORDRE_CREATION.flatMap((t) => creations[t]),
+        ...modifications,
+        ...ORDRE_SUPPRESSION.flatMap((t) => suppressions[t].filter(garder)),
+      ],
+      lignes,
+      tourneeOp,
+      confirmationsModifiees,
+    };
+  }
+
+  private async envoyerLot(e: EtatPersistant): Promise<EtatPersistant> {
+    const lot = e.lot!;
+    let resultats;
+    try {
+      resultats = await this.o.serveur.appliquerOperations({
+        operations: lot.operations,
+        jetons_suppression: lot.jetons,
+      });
+    } catch (err) {
+      if (err instanceof ErreurServeur && err.code === 'suppression-massive') {
+        // Cumul atteint côté serveur : les suppressions de cette tournée
+        // attendent une confirmation ; le reste repartira au cycle suivant.
+        const t = String(err.detail?.tournee_id ?? '');
+        if (t) {
+          e.confirmations[t] = Number(err.detail?.nombre ?? 1) + Number(err.detail?.cumul ?? 0);
+          delete e.jetons[t];
+        }
+        e.lot = null;
+        await this.o.meta.enregistrer(e);
+        this.relancer = true;
+        return e;
+      }
+      throw err; // réseau, accès : le lot reste persistant et sera renvoyé tel quel
+    }
+
+    const lignes = lignesLocales(await this.o.depot.lire());
+    const ch = changementsVides();
+    for (const r of resultats) {
+      const op = lot.operations.find((o) => o.op_id === r.op_id);
+      if (!op) continue;
+      const k = cle(op.table, op.id);
+      const L = lignes.get(k)?.ligne;
+      const P = lot.preparation[k] ?? null;
+      const S = r.ligne && !r.ligne.supprime ? donneesSync(op.table, r.ligne) : null;
+
+      if (r.statut === 'applique' || r.statut === 'deja-applique' || r.statut === 'conflit-resolu') {
+        if (!S) {
+          delete e.base[k];
+          if (L && op.type !== 'supprimer') supprimerLocal(ch, op.table, op.id);
+          if (op.table === 'tournees') {
+            // Rues et destinataires supprimés en cascade par le serveur.
+            for (const [kb, b] of Object.entries(e.base)) {
+              if (b.table !== 'tournees' && String(b.ligne.tournee_id) === op.id) delete e.base[kb];
+            }
+          }
+        } else {
+          e.base[k] = { table: op.table, ligne: S, version: Number(r.ligne?.version ?? 0) };
+          delete e.refuses[k];
+          if (L) {
+            const fusion = rebaser(op.table, L, P, S);
+            if (!egal(op.table, fusion, L) || op.table === 'tournees') {
+              ecrire(ch, op.table, { ...r.ligne, ...fusion });
+            }
+          }
+        }
+      } else if (r.statut === 'refuse-supprime') {
+        delete e.base[k];
+        delete e.refuses[k];
+        if (L) {
+          this.noterConflit(e, {
+            origine: 'local',
+            table: op.table,
+            enregistrementId: op.id,
+            tourneeId: tourneeDe(op.table, L),
+            type: 'modification-sur-supprime',
+            groupe: null,
+            valeurRetenue: null,
+            valeurEcartee: donneesSync(op.table, L),
+            message: 'Fiche supprimée entre-temps : vos modifications sont conservées ici.',
+          });
+          supprimerLocal(ch, op.table, op.id);
+        }
+      } else {
+        // Refus (contrainte, cloisonnement…) : la saisie locale est CONSERVÉE
+        // et n'est plus renvoyée tant qu'elle ne change pas.
+        if (S) e.base[k] = { table: op.table, ligne: S, version: Number(r.ligne?.version ?? 0) };
+        if (L) {
+          e.refuses[k] = canonicalJSON(donneesSync(op.table, L));
+          this.noterConflit(e, {
+            origine: 'local',
+            table: op.table,
+            enregistrementId: op.id,
+            tourneeId: tourneeDe(op.table, L),
+            type: 'refus',
+            groupe: null,
+            valeurRetenue: S,
+            valeurEcartee: donneesSync(op.table, L),
+            message: r.message ?? 'Modification refusée par le serveur.',
+          });
+        }
+      }
+    }
+    for (const j of lot.jetons) {
+      for (const [t, jt] of Object.entries(e.jetons)) if (jt === j) delete e.jetons[t];
+    }
+    if (changementsNonVides(ch)) await this.o.depot.appliquer(ch); // données d'abord…
+    e.lot = null;
+    await this.o.meta.enregistrer(e); // … puis l'état
+    return e;
+  }
+
+  /**
+   * L'application exige au moins une tournée. Si les données reçues
+   * suppriment la DERNIÈRE tournée du téléphone, une tournée vide, locale et
+   * non partagée, est créée dans la MÊME écriture atomique.
+   */
+  private garderAuMoinsUneTournee(
+    e: EtatPersistant,
+    lignes: Map<string, { table: TableSync; ligne: Ligne }>,
+    ch: ChangementsLocaux,
+  ): void {
+    const restantes = [...lignes.values()].filter((x) => x.table === 'tournees').length;
+    if (restantes + ch.tournees.ecrire.length > 0) return;
+    const id = this.o.genererId();
+    ch.tournees.ecrire.push({ id, nom: 'Tournée principale', creeLe: this.o.horloge().toISOString() });
+    e.tourneesNonPartagees = [...e.tourneesNonPartagees, id];
+  }
+
+  // ---------- Conflits ----------
+
+  private async recupererConflits(e: EtatPersistant): Promise<EtatPersistant> {
+    const liste = await this.o.serveur.conflitsDepuis(e.dernierConflitServeur);
+    if (liste.length === 0) return e;
+    for (const c of liste) {
+      this.noterConflit(e, {
+        origine: 'serveur',
+        table: c.table_nom,
+        enregistrementId: c.enregistrement_id,
+        tourneeId: c.tournee_id,
+        type: c.type,
+        groupe: c.groupe,
+        valeurRetenue: c.valeur_retenue,
+        valeurEcartee: c.valeur_ecartee,
+        message: c.message,
+        le: c.le,
+      });
+    }
+    e.dernierConflitServeur = Math.max(...liste.map((c) => c.id));
+    await this.o.meta.enregistrer(e);
+    return e;
+  }
+
+  private noterConflit(e: EtatPersistant, c: Omit<ConflitLocal, 'le'> & { le?: string }): void {
+    e.conflits = [...e.conflits, { ...c, le: c.le ?? this.o.horloge().toISOString() }].slice(-MAX_CONFLITS_CONSERVES);
+    e.conflitsNonLus++;
+  }
+
+  // ---------- Outils ----------
+
+  private estMassif(n: number, actifs: number): boolean {
+    const s = this.o.seuils;
+    return n >= s.suppressions || (n >= s.minimumPourcentage && n * 100 >= s.pourcentage * actifs);
+  }
+
+  /** Nombre de destinataires connus du serveur, par tournée. */
+  private actifsParTournee(e: EtatPersistant): Map<string, number> {
+    const m = new Map<string, number>();
+    for (const b of Object.values(e.base)) {
+      if (b.table !== 'destinataires') continue;
+      const t = String(b.ligne.tournee_id);
+      m.set(t, (m.get(t) ?? 0) + 1);
+    }
+    return m;
+  }
+
+  private async suppressionsEnAttente(e: EtatPersistant, tourneeId: string): Promise<number> {
+    const { operations, tourneeOp } = await this.calculerOperations({ ...e, confirmations: {}, jetons: { [tourneeId]: 'x' } });
+    const actifs = this.actifsParTournee(e);
+    return operations
+      .filter((op) => op.type === 'supprimer' && tourneeOp.get(op.op_id) === tourneeId)
+      .reduce((n, op) => n + (op.table === 'tournees' ? (actifs.get(op.id) ?? 0) : op.table === 'destinataires' ? 1 : 0), 0);
+  }
+
+  /** Modifications locales non encore acceptées (lot en cours compris). */
+  async compterEnAttente(e?: EtatPersistant): Promise<number> {
+    const etat = e ?? (await this.o.meta.charger());
+    if (etat.curseur === null) return 0;
+    const { operations } = await this.calculerOperations({ ...etat, confirmations: {}, jetons: {} });
+    const enLot = new Set((etat.lot?.operations ?? []).map((op) => cle(op.table, op.id)));
+    const cles = new Set([...operations.map((op) => cle(op.table, op.id)), ...enLot]);
+    return cles.size;
+  }
+}

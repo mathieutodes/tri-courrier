@@ -1,0 +1,78 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { appliquerChangementsSynchronises, lireToutesLesDonnees } from '../db/database';
+import { enregistrerCopieSecuriteVerifiee } from '../db/backupStore';
+import { refreshPersons } from '../db/personStore';
+import { refreshRues } from '../db/rueStore';
+import { chargerTournees } from '../db/tourneeStore';
+import { genererSauvegardeComplete } from '../services/sauvegardeComplete';
+import { etatInitial, type ChangementsLocaux, type DepotLocal, type EtatPersistant, type MetaSync } from './contrats';
+
+/**
+ * Adaptateurs RÉELS du moteur de synchronisation :
+ *  - dépôt local = base IndexedDB de l'application (couche de données v3,
+ *    avec ses contrôles de cloisonnement et d'intégrité) ;
+ *  - état de synchronisation = base IndexedDB SÉPARÉE `tri-courrier-sync`
+ *    (la base des destinataires, son schéma et sa version ne sont jamais
+ *    touchés par la synchronisation).
+ */
+
+export const depotIndexedDB: DepotLocal = {
+  lire: lireToutesLesDonnees,
+
+  async appliquer(c: ChangementsLocaux): Promise<void> {
+    await appliquerChangementsSynchronises(c);
+    // Les écrans affichent immédiatement les données reçues.
+    await chargerTournees().catch(() => {});
+    await Promise.all([refreshPersons().catch(() => {}), refreshRues().catch(() => {})]);
+  },
+
+  /** Copie complète VÉRIFIÉE dans le stockage séparé (récupérable, jamais effacée). */
+  async copieDeSecurite(raison: string): Promise<void> {
+    const s = await genererSauvegardeComplete();
+    await enregistrerCopieSecuriteVerifiee({
+      type: 'avant-synchronisation',
+      json: s.json,
+      empreinte: s.empreinte,
+      contexte: { raison },
+      resume: {
+        tournees: s.resume.tournees.length,
+        destinataires: s.resume.totalDestinataires,
+        rues: s.resume.totalRues,
+      },
+    });
+  },
+};
+
+export const SYNC_DB_NAME = 'tri-courrier-sync';
+
+interface SyncDB extends DBSchema {
+  etat: { key: string; value: EtatPersistant };
+}
+
+function ouvrir(): Promise<IDBPDatabase<SyncDB>> {
+  return openDB<SyncDB>(SYNC_DB_NAME, 1, {
+    upgrade(db) {
+      if (!db.objectStoreNames.contains('etat')) db.createObjectStore('etat');
+    },
+  });
+}
+
+/** État persistant : un seul enregistrement, écrit en une transaction. */
+export const metaIndexedDB: MetaSync = {
+  async charger(): Promise<EtatPersistant> {
+    const db = await ouvrir();
+    try {
+      return { ...etatInitial(), ...((await db.get('etat', 'courant')) ?? {}) };
+    } finally {
+      db.close();
+    }
+  },
+  async enregistrer(etat: EtatPersistant): Promise<void> {
+    const db = await ouvrir();
+    try {
+      await db.put('etat', etat, 'courant');
+    } finally {
+      db.close();
+    }
+  },
+};

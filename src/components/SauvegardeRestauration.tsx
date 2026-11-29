@@ -210,7 +210,11 @@ export default function SauvegardeRestauration({ onBack, onRestaure }: Props) {
                   <div className="card-main">
                     <span className="card-title">Copie du {dateHeure(c.creeLe)}</span>
                     <span className="card-sub">
-                      {c.contexte ? `Avant suppression de « ${c.contexte.nomTournee} » · ` : ''}
+                      {c.contexte && 'nomTournee' in c.contexte
+                        ? `Avant suppression de « ${c.contexte.nomTournee} » · `
+                        : c.contexte && 'raison' in c.contexte
+                          ? `${c.contexte.raison} · `
+                          : ''}
                       {pluriel(c.resume.tournees, 'tournée')}, {pluriel(c.resume.destinataires, 'destinataire')},{' '}
                       {pluriel(c.resume.rues, 'rue')}
                     </span>

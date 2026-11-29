@@ -1,0 +1,861 @@
+-- =============================================================================
+-- Tri Courrier — schéma serveur (Supabase / PostgreSQL), migration 0001.
+--
+-- Modèle d'accès : AUCUN compte individuel. Chaque téléphone ouvre une
+-- session ANONYME Supabase (invisible pour l'utilisateur) puis saisit le CODE
+-- COMMUN de l'équipe, vérifié ici côté serveur. Renouveler le code
+-- (`tri.definir_code`) invalide immédiatement toutes les sessions.
+--
+-- Principe de REFUS PAR DÉFAUT :
+--  - toutes les données sont dans le schéma privé `tri`, NON exposé par l'API
+--    Supabase, RLS activé SANS aucune règle, aucun droit accordé ;
+--  - les seules entrées possibles sont les fonctions `public.*` ci-dessous
+--    (SECURITY DEFINER), réservées au rôle `authenticated`, qui vérifient
+--    l'autorisation de l'appareil À CHAQUE APPEL ;
+--  - métadonnées (version, séquence, horodatages) générées par le serveur ;
+--  - contrôles de version, de suppression massive et d'intégrité imposés
+--    ici : une requête directe ne peut pas les contourner.
+-- =============================================================================
+
+create extension if not exists pgcrypto with schema extensions;
+
+create schema if not exists tri;
+revoke all on schema tri from public;
+-- Aucune fonction du schéma privé n'est exécutable par défaut.
+alter default privileges in schema tri revoke execute on functions from public;
+
+-- -----------------------------------------------------------------------------
+-- Configuration (une seule ligne). Modifiable uniquement depuis l'éditeur SQL
+-- de Supabase (aucun droit pour les clients). Exemple :
+--   update tri.config set corbeille_jours = 60;
+-- -----------------------------------------------------------------------------
+create table tri.config (
+  id boolean primary key default true check (id),
+  code_hash text,
+  generation integer not null default 0,
+  corbeille_jours integer not null default 30 check (corbeille_jours between 1 and 3650),
+  seuil_suppressions integer not null default 20 check (seuil_suppressions >= 1),
+  seuil_pourcentage numeric not null default 10 check (seuil_pourcentage > 0 and seuil_pourcentage <= 100),
+  -- La règle des 10 % ne s'applique qu'à partir de ce nombre de suppressions
+  -- (sinon, dans une petite tournée, chaque suppression serait « massive »).
+  seuil_pourcentage_minimum integer not null default 5 check (seuil_pourcentage_minimum >= 1),
+  fenetre_suppressions interval not null default '24 hours',
+  max_echecs_appareil integer not null default 5,
+  fenetre_echecs interval not null default '15 minutes',
+  max_echecs_global integer not null default 100,
+  fenetre_echecs_global interval not null default '1 hour',
+  validite_jeton_suppression interval not null default '10 minutes',
+  -- Un appareil qui n'a pas contacté le serveur depuis cette durée perd son
+  -- autorisation (téléphone perdu ou abandonné) : le code sera redemandé.
+  duree_inactivite_max interval not null default '90 days'
+);
+insert into tri.config default values;
+
+-- Appareils autorisés (session anonyme Supabase + génération du code).
+create table tri.appareils (
+  user_id uuid primary key,
+  generation integer not null,
+  autorise_le timestamptz not null default now(),
+  dernier_acces timestamptz not null default now()
+);
+
+-- Échecs de saisie du code (limitation des tentatives).
+create table tri.tentatives (
+  id bigserial primary key,
+  user_id uuid not null,
+  le timestamptz not null default now()
+);
+create index tentatives_le on tri.tentatives (le);
+create index tentatives_user on tri.tentatives (user_id, le);
+
+-- Séquence serveur : curseur de synchronisation FIABLE (indépendant de
+-- l'horloge des téléphones). Les écritures sont sérialisées (verrou), donc
+-- les numéros sont validés dans l'ordre.
+create sequence tri.seq_modifications;
+
+-- -----------------------------------------------------------------------------
+-- Données
+-- -----------------------------------------------------------------------------
+create table tri.tournees (
+  id uuid primary key,
+  nom text not null check (length(btrim(nom)) between 1 and 60),
+  nom_normalise text not null,
+  cree_le timestamptz not null default now(),
+  version bigint not null default 1,
+  seq bigint not null,
+  modifie_le timestamptz not null default now(),
+  supprime_le timestamptz
+);
+create unique index tournees_nom_actif on tri.tournees (nom_normalise) where supprime_le is null;
+create index tournees_seq on tri.tournees (seq);
+
+create table tri.rues (
+  id uuid primary key,
+  tournee_id uuid not null references tri.tournees (id),
+  nom text not null check (length(btrim(nom)) between 1 and 200),
+  cree_le timestamptz not null default now(),
+  version bigint not null default 1,
+  seq bigint not null,
+  modifie_le timestamptz not null default now(),
+  supprime_le timestamptz,
+  -- Cible de la clé étrangère composée des destinataires (cloisonnement).
+  unique (id, tournee_id)
+);
+create index rues_seq on tri.rues (seq);
+create index rues_tournee on tri.rues (tournee_id);
+
+create table tri.destinataires (
+  id uuid primary key,
+  tournee_id uuid not null references tri.tournees (id),
+  nom text not null check (length(btrim(nom)) between 1 and 200),
+  prenom text check (prenom is null or length(prenom) <= 200),
+  adresse text not null check (length(btrim(adresse)) between 1 and 300),
+  numero_rue integer check (numero_rue is null or numero_rue >= 1),
+  rue_id uuid,
+  colonne integer check (colonne is null or colonne between 1 and 16),
+  panneau integer check (panneau is null or panneau >= 1),
+  logement text check (logement is null or length(logement) <= 50),
+  reexpedition boolean not null default false,
+  reexpedition_debut date,
+  reexpedition_fin date,
+  remarque text check (remarque is null or length(remarque) <= 2000),
+  cree_le timestamptz not null default now(),
+  version bigint not null default 1,
+  seq bigint not null,
+  modifie_le timestamptz not null default now(),
+  supprime_le timestamptz,
+  -- CLOISONNEMENT imposé par la base : la rue d'un destinataire appartient
+  -- obligatoirement à SA tournée.
+  foreign key (rue_id, tournee_id) references tri.rues (id, tournee_id),
+  -- Période de réexpédition : deux dates ou aucune, fin >= début.
+  check ((reexpedition_debut is null) = (reexpedition_fin is null)),
+  check (reexpedition_fin is null or reexpedition_fin >= reexpedition_debut)
+);
+create index destinataires_seq on tri.destinataires (seq);
+create index destinataires_tournee on tri.destinataires (tournee_id) where supprime_le is null;
+
+-- Suppressions définitives (après la corbeille) : seul l'identifiant est
+-- conservé, pour qu'un téléphone resté longtemps hors connexion ne fasse
+-- jamais réapparaître une fiche.
+create table tri.pierres_tombales (
+  table_nom text not null check (table_nom in ('tournees', 'rues', 'destinataires')),
+  id uuid not null,
+  tournee_id uuid,
+  seq bigint not null,
+  supprime_le timestamptz not null,
+  primary key (table_nom, id)
+);
+create index pierres_tombales_seq on tri.pierres_tombales (seq);
+
+-- Historique des conflits et refus (valeurs conservées, consultables).
+create table tri.conflits (
+  id bigserial primary key,
+  le timestamptz not null default now(),
+  table_nom text not null,
+  enregistrement_id uuid not null,
+  tournee_id uuid,
+  type text not null check (type in ('meme-champ', 'modification-sur-supprime', 'refus')),
+  groupe text,
+  valeur_retenue jsonb,
+  valeur_ecartee jsonb,
+  message text,
+  op_id uuid
+);
+
+-- Idempotence : chaque opération (identifiant généré par le téléphone) n'est
+-- appliquée qu'une fois ; un renvoi retourne le résultat déjà obtenu.
+create table tri.operations (
+  op_id uuid primary key,
+  recu_le timestamptz not null default now(),
+  resultat jsonb not null
+);
+
+-- Suppressions de destinataires (garde-fou cumulatif sur plusieurs lots).
+create table tri.suppressions (
+  id bigserial primary key,
+  tournee_id uuid not null,
+  nombre integer not null,
+  autorisee boolean not null,
+  le timestamptz not null default now()
+);
+create index suppressions_tournee on tri.suppressions (tournee_id, le);
+
+-- Autorisations ponctuelles de suppression massive (usage unique, courte durée).
+create table tri.autorisations_suppression (
+  jeton uuid primary key default gen_random_uuid(),
+  tournee_id uuid not null,
+  nombre integer not null check (nombre >= 1),
+  cree_le timestamptz not null default now(),
+  expire_le timestamptz not null,
+  utilise_le timestamptz
+);
+
+-- Refus par défaut : RLS activé partout, AUCUNE règle, AUCUN droit.
+alter table tri.config enable row level security;
+alter table tri.appareils enable row level security;
+alter table tri.tentatives enable row level security;
+alter table tri.tournees enable row level security;
+alter table tri.rues enable row level security;
+alter table tri.destinataires enable row level security;
+alter table tri.pierres_tombales enable row level security;
+alter table tri.conflits enable row level security;
+alter table tri.operations enable row level security;
+alter table tri.suppressions enable row level security;
+alter table tri.autorisations_suppression enable row level security;
+
+-- -----------------------------------------------------------------------------
+-- Métadonnées générées par le serveur (jamais celles envoyées par un client)
+-- -----------------------------------------------------------------------------
+create function tri.normaliser(p text) returns text
+language sql immutable set search_path = '' as $$
+  select regexp_replace(
+    btrim(
+      replace(replace(
+        translate(
+          lower(coalesce(p, '')),
+          'àâäáãåçéèêëîïíìôöóòõùûüúÿñ’‘‛ʼ`',
+          'aaaaaaceeeeiiiiooooouuuuyn'''''''''''
+        ), 'œ', 'oe'), 'æ', 'ae')
+    ), '\s+', ' ', 'g')
+$$;
+
+create function tri.horodater() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  new.seq := nextval('tri.seq_modifications');
+  new.modifie_le := now();
+  if tg_op = 'INSERT' then
+    new.version := 1;
+    new.cree_le := now();
+  else
+    new.version := old.version + 1;
+    new.cree_le := old.cree_le;
+  end if;
+  return new;
+end $$;
+
+create function tri.normaliser_nom_tournee() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  new.nom := btrim(regexp_replace(new.nom, '\s+', ' ', 'g'));
+  new.nom_normalise := tri.normaliser(new.nom);
+  return new;
+end $$;
+
+create function tri.tournee_immuable() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if new.tournee_id is distinct from old.tournee_id then
+    raise exception 'changement-de-tournee-interdit';
+  end if;
+  return new;
+end $$;
+
+create trigger tournees_normaliser before insert or update on tri.tournees
+  for each row execute function tri.normaliser_nom_tournee();
+create trigger tournees_horodater before insert or update on tri.tournees
+  for each row execute function tri.horodater();
+create trigger rues_horodater before insert or update on tri.rues
+  for each row execute function tri.horodater();
+create trigger rues_tournee before update on tri.rues
+  for each row execute function tri.tournee_immuable();
+create trigger destinataires_horodater before insert or update on tri.destinataires
+  for each row execute function tri.horodater();
+create trigger destinataires_tournee before update on tri.destinataires
+  for each row execute function tri.tournee_immuable();
+
+-- -----------------------------------------------------------------------------
+-- Accès
+-- -----------------------------------------------------------------------------
+create function tri.config() returns tri.config
+language sql stable security definer set search_path = '' as $$
+  select * from tri.config
+$$;
+
+create function tri.est_autorise() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select auth.uid() is not null and exists (
+    select 1
+    from tri.appareils a, tri.config c
+    where a.user_id = auth.uid() and a.generation = c.generation and c.code_hash is not null
+      and a.dernier_acces > now() - c.duree_inactivite_max
+  )
+$$;
+
+create function tri.exiger_acces() returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then
+    raise exception 'session-requise' using errcode = '28000';
+  end if;
+  if not tri.est_autorise() then
+    raise exception 'acces-refuse' using errcode = '42501';
+  end if;
+  update tri.appareils set dernier_acces = now()
+  where user_id = auth.uid() and dernier_acces < now() - interval '1 hour';
+end $$;
+
+-- Saisie du code commun. Ne lève jamais d'erreur pour un code faux (sinon
+-- l'échec ne serait pas enregistré) : renvoie un résultat.
+create function public.valider_code(p_code text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := auth.uid();
+  v_cfg tri.config;
+  v_echecs integer;
+  v_global integer;
+begin
+  if v_uid is null then
+    raise exception 'session-requise' using errcode = '28000';
+  end if;
+  select * into v_cfg from tri.config;
+  if v_cfg.code_hash is null then
+    return jsonb_build_object('ok', false, 'raison', 'code-non-configure');
+  end if;
+  select count(*) into v_echecs from tri.tentatives
+    where user_id = v_uid and le > now() - v_cfg.fenetre_echecs;
+  if v_echecs >= v_cfg.max_echecs_appareil then
+    return jsonb_build_object('ok', false, 'raison', 'trop-de-tentatives');
+  end if;
+  select count(*) into v_global from tri.tentatives
+    where le > now() - v_cfg.fenetre_echecs_global;
+  if v_global >= v_cfg.max_echecs_global then
+    return jsonb_build_object('ok', false, 'raison', 'verrouillage-temporaire');
+  end if;
+  if p_code is not null and length(p_code) <= 200
+     and extensions.crypt(p_code, v_cfg.code_hash) = v_cfg.code_hash then
+    insert into tri.appareils (user_id, generation) values (v_uid, v_cfg.generation)
+      on conflict (user_id) do update
+      set generation = excluded.generation, autorise_le = now(), dernier_acces = now();
+    delete from tri.tentatives where user_id = v_uid;
+    return jsonb_build_object('ok', true);
+  end if;
+  insert into tri.tentatives (user_id) values (v_uid);
+  return jsonb_build_object(
+    'ok', false,
+    'raison', 'code-invalide',
+    'essais_restants', greatest(v_cfg.max_echecs_appareil - v_echecs - 1, 0)
+  );
+end $$;
+
+create function public.etat_acces() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('session', auth.uid() is not null, 'autorise', tri.est_autorise())
+$$;
+
+-- ADMINISTRATION (éditeur SQL Supabase uniquement, aucun droit client) :
+--   select tri.definir_code('nouveau code commun');
+-- Renouvelle le code : TOUS les téléphones devront saisir le nouveau code.
+create function tri.definir_code(p_nouveau text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if p_nouveau is null or length(p_nouveau) < 12 or length(p_nouveau) > 200 then
+    raise exception 'Le code doit contenir entre 12 et 200 caractères.';
+  end if;
+  update tri.config set
+    code_hash = extensions.crypt(p_nouveau, extensions.gen_salt('bf', 10)),
+    generation = generation + 1;
+  delete from tri.appareils;
+  delete from tri.tentatives;
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Représentation des lignes
+-- -----------------------------------------------------------------------------
+-- Groupes de champs traités ATOMIQUEMENT (fusion / conflit par groupe).
+create function tri.groupes(p_table text) returns jsonb
+language sql immutable set search_path = '' as $$
+  select case p_table
+    when 'tournees' then '{"nom": ["nom"]}'::jsonb
+    when 'rues' then '{"nom": ["nom"]}'::jsonb
+    when 'destinataires' then '{
+      "nom": ["nom"],
+      "prenom": ["prenom"],
+      "adresse": ["adresse", "numero_rue", "rue_id"],
+      "localisation": ["colonne", "panneau", "logement"],
+      "reexpedition": ["reexpedition", "reexpedition_debut", "reexpedition_fin"],
+      "remarque": ["remarque"]
+    }'::jsonb
+  end
+$$;
+
+create function tri.sous_ensemble(p_ligne jsonb, p_champs jsonb) returns jsonb
+language sql immutable set search_path = '' as $$
+  select coalesce(jsonb_object_agg(c, p_ligne -> c), '{}'::jsonb)
+  from jsonb_array_elements_text(p_champs) c
+$$;
+
+-- Ligne telle que transmise aux téléphones. Une ligne supprimée ne transporte
+-- plus aucune donnée personnelle (identifiant, tournée, version seulement).
+create function tri.ligne(p_table text, p_id uuid) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  v jsonb;
+begin
+  if p_table = 'tournees' then
+    select to_jsonb(t) - 'nom_normalise' into v from tri.tournees t where id = p_id;
+  elsif p_table = 'rues' then
+    select to_jsonb(r) into v from tri.rues r where id = p_id;
+  elsif p_table = 'destinataires' then
+    select to_jsonb(d) into v from tri.destinataires d where id = p_id;
+  else
+    raise exception 'table-inconnue';
+  end if;
+  if v is null then
+    select jsonb_build_object('id', id, 'tournee_id', tournee_id, 'seq', seq, 'supprime', true, 'definitif', true)
+      into v from tri.pierres_tombales where table_nom = p_table and id = p_id;
+    return v;
+  end if;
+  if v ->> 'supprime_le' is not null then
+    return jsonb_build_object(
+      'id', v -> 'id', 'tournee_id', coalesce(v -> 'tournee_id', v -> 'id'),
+      'version', v -> 'version', 'seq', v -> 'seq', 'supprime', true
+    );
+  end if;
+  return (v - 'supprime_le') || jsonb_build_object('supprime', false);
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Lecture incrémentale (curseur serveur)
+-- -----------------------------------------------------------------------------
+create function public.changements_depuis(p_curseur bigint, p_limite integer default 500) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  v_limite integer := least(greatest(coalesce(p_limite, 500), 1), 1000);
+  v_lignes jsonb;
+  v_n integer;
+  v_curseur bigint;
+begin
+  perform tri.exiger_acces();
+  with ch as (
+    select 'tournees' as t, id, seq from tri.tournees where seq > p_curseur
+    union all select 'rues', id, seq from tri.rues where seq > p_curseur
+    union all select 'destinataires', id, seq from tri.destinataires where seq > p_curseur
+    union all select table_nom, id, seq from tri.pierres_tombales where seq > p_curseur
+  ), page as (
+    select * from ch order by seq limit v_limite
+  )
+  select coalesce(jsonb_agg(jsonb_build_object('table', t, 'ligne', tri.ligne(t, id)) order by seq), '[]'::jsonb),
+         count(*), max(seq)
+    into v_lignes, v_n, v_curseur
+  from page;
+  return jsonb_build_object(
+    'changements', v_lignes,
+    'curseur', coalesce(v_curseur, p_curseur),
+    'termine', v_n < v_limite
+  );
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Garde-fou contre les suppressions massives (imposé par le serveur)
+-- -----------------------------------------------------------------------------
+create function public.autoriser_suppression_massive(p_tournee uuid, p_nombre integer) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_cfg tri.config := tri.config();
+  v_jeton uuid;
+  v_expire timestamptz := now() + v_cfg.validite_jeton_suppression;
+begin
+  perform tri.exiger_acces();
+  if p_nombre is null or p_nombre < 1 then
+    raise exception 'nombre-invalide';
+  end if;
+  if not exists (select 1 from tri.tournees where id = p_tournee and supprime_le is null) then
+    raise exception 'tournee-introuvable';
+  end if;
+  insert into tri.autorisations_suppression (tournee_id, nombre, expire_le)
+    values (p_tournee, p_nombre, v_expire) returning jeton into v_jeton;
+  return jsonb_build_object('jeton', v_jeton, 'expire_le', v_expire);
+end $$;
+
+-- Lève 'suppression-massive' (détail JSON) si le lot, cumulé aux suppressions
+-- récentes de la tournée, atteint le seuil sans autorisation valide.
+create function tri.controler_suppressions(p_ops jsonb, p_jetons jsonb) returns void
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_cfg tri.config := tri.config();
+  v_par_tournee jsonb := '{}'::jsonb;
+  v_op jsonb;
+  v_tournee uuid;
+  v_n integer;
+  k text;
+  v_cumul integer;
+  v_actifs integer;
+  v_total integer;
+  v_depuis timestamptz;
+  v_jeton uuid;
+begin
+  for v_op in select * from jsonb_array_elements(p_ops) loop
+    continue when v_op ->> 'type' <> 'supprimer';
+    continue when exists (select 1 from tri.operations where op_id = (v_op ->> 'op_id')::uuid);
+    if v_op ->> 'table' = 'destinataires' then
+      select tournee_id into v_tournee from tri.destinataires
+        where id = (v_op ->> 'id')::uuid and supprime_le is null;
+      v_n := case when v_tournee is null then 0 else 1 end;
+    elsif v_op ->> 'table' = 'tournees' then
+      v_tournee := (v_op ->> 'id')::uuid;
+      select count(*) into v_n from tri.destinataires where tournee_id = v_tournee and supprime_le is null;
+    else
+      continue;
+    end if;
+    continue when v_tournee is null or v_n = 0;
+    v_par_tournee := jsonb_set(
+      v_par_tournee, array[v_tournee::text],
+      to_jsonb(coalesce((v_par_tournee ->> v_tournee::text)::integer, 0) + v_n)
+    );
+  end loop;
+
+  for k, v_n in select key, value::integer from jsonb_each_text(v_par_tournee) loop
+    v_tournee := k::uuid;
+    select max(utilise_le) into v_depuis from tri.autorisations_suppression
+      where tournee_id = v_tournee and utilise_le is not null;
+    v_depuis := greatest(now() - v_cfg.fenetre_suppressions, coalesce(v_depuis, '-infinity'));
+    select coalesce(sum(nombre), 0) into v_cumul from tri.suppressions
+      where tournee_id = v_tournee and le > v_depuis;
+    select count(*) into v_actifs from tri.destinataires where tournee_id = v_tournee and supprime_le is null;
+    v_total := v_cumul + v_n;
+    if v_total >= v_cfg.seuil_suppressions
+       or (v_total >= v_cfg.seuil_pourcentage_minimum
+           and v_total * 100.0 >= v_cfg.seuil_pourcentage * (v_actifs + v_cumul)) then
+      select a.jeton into v_jeton from tri.autorisations_suppression a
+        where a.tournee_id = v_tournee and a.utilise_le is null and a.expire_le > now()
+          and a.nombre >= v_n
+          and a.jeton in (select (j #>> '{}')::uuid from jsonb_array_elements(coalesce(p_jetons, '[]'::jsonb)) j)
+        limit 1;
+      if v_jeton is null then
+        raise exception 'suppression-massive'
+          using detail = jsonb_build_object('tournee_id', v_tournee, 'nombre', v_n, 'cumul', v_cumul)::text;
+      end if;
+      update tri.autorisations_suppression set utilise_le = now() where jeton = v_jeton;
+      insert into tri.suppressions (tournee_id, nombre, autorisee) values (v_tournee, v_n, true);
+    else
+      insert into tri.suppressions (tournee_id, nombre, autorisee) values (v_tournee, v_n, false);
+    end if;
+  end loop;
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Application d'une opération (création, modification, suppression)
+-- -----------------------------------------------------------------------------
+create function tri.appliquer_operation(p_op jsonb) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_table text := p_op ->> 'table';
+  v_type text := p_op ->> 'type';
+  v_id uuid := (p_op ->> 'id')::uuid;
+  v_op_id uuid := (p_op ->> 'op_id')::uuid;
+  v_actuel jsonb;
+  v_groupes jsonb := tri.groupes(v_table);
+  v_apres jsonb := coalesce(p_op -> 'apres', '{}'::jsonb);
+  v_avant jsonb := coalesce(p_op -> 'avant', '{}'::jsonb);
+  v_valeurs jsonb := coalesce(p_op -> 'valeurs', '{}'::jsonb);
+  v_patch jsonb := '{}'::jsonb;
+  v_conflits jsonb := '[]'::jsonb;
+  v_groupe text;
+  v_champs jsonb;
+  v_cur jsonb;
+  v_av jsonb;
+  v_ap jsonb;
+  v_tournee uuid;
+  v_maintenant timestamptz := now();
+begin
+  if v_groupes is null or v_type not in ('creer', 'modifier', 'supprimer') or v_id is null or v_op_id is null then
+    raise exception 'operation-invalide';
+  end if;
+
+  if v_table = 'tournees' then
+    select to_jsonb(t) into v_actuel from tri.tournees t where id = v_id for update;
+  elsif v_table = 'rues' then
+    select to_jsonb(r) into v_actuel from tri.rues r where id = v_id for update;
+  else
+    select to_jsonb(d) into v_actuel from tri.destinataires d where id = v_id for update;
+  end if;
+  v_tournee := coalesce((v_actuel ->> 'tournee_id')::uuid, (v_valeurs ->> 'tournee_id')::uuid, v_id);
+
+  -- ---- Création (idempotente ; jamais de réapparition) ----
+  if v_type = 'creer' then
+    if exists (select 1 from tri.pierres_tombales where table_nom = v_table and id = v_id) then
+      raise exception 'supprime-definitivement';
+    end if;
+    if v_actuel is not null then
+      if v_actuel ->> 'supprime_le' is not null then
+        insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
+          values (v_table, v_id, v_tournee, 'modification-sur-supprime', v_valeurs, 'Création d’une fiche déjà supprimée', v_op_id);
+        return jsonb_build_object('statut', 'refuse-supprime');
+      end if;
+      return jsonb_build_object('statut', 'deja-applique');
+    end if;
+    if v_table <> 'tournees' and not exists (
+      select 1 from tri.tournees where id = (v_valeurs ->> 'tournee_id')::uuid and supprime_le is null
+    ) then
+      raise exception 'tournee-introuvable-ou-supprimee';
+    end if;
+    if v_table = 'tournees' then
+      insert into tri.tournees (id, nom, nom_normalise, seq) values (v_id, v_valeurs ->> 'nom', '', 0);
+    elsif v_table = 'rues' then
+      insert into tri.rues (id, tournee_id, nom, seq)
+        values (v_id, (v_valeurs ->> 'tournee_id')::uuid, v_valeurs ->> 'nom', 0);
+    else
+      insert into tri.destinataires (
+        id, tournee_id, nom, prenom, adresse, numero_rue, rue_id, colonne, panneau, logement,
+        reexpedition, reexpedition_debut, reexpedition_fin, remarque, seq
+      )
+      select v_id, r.tournee_id, r.nom, r.prenom, r.adresse, r.numero_rue, r.rue_id, r.colonne, r.panneau,
+             r.logement, coalesce(r.reexpedition, false), r.reexpedition_debut, r.reexpedition_fin, r.remarque, 0
+      from jsonb_populate_record(null::tri.destinataires, v_valeurs) r;
+    end if;
+    return jsonb_build_object('statut', 'applique');
+  end if;
+
+  -- ---- Suppression (logique, cascade pour une tournée) ----
+  if v_type = 'supprimer' then
+    if v_actuel is null then
+      if exists (select 1 from tri.pierres_tombales where table_nom = v_table and id = v_id) then
+        return jsonb_build_object('statut', 'deja-applique');
+      end if;
+      raise exception 'introuvable';
+    end if;
+    if v_actuel ->> 'supprime_le' is not null then
+      return jsonb_build_object('statut', 'deja-applique');
+    end if;
+    if v_table = 'tournees' then
+      update tri.destinataires set supprime_le = v_maintenant where tournee_id = v_id and supprime_le is null;
+      update tri.rues set supprime_le = v_maintenant where tournee_id = v_id and supprime_le is null;
+      update tri.tournees set supprime_le = v_maintenant where id = v_id;
+    elsif v_table = 'rues' then
+      update tri.rues set supprime_le = v_maintenant where id = v_id;
+    else
+      update tri.destinataires set supprime_le = v_maintenant where id = v_id;
+    end if;
+    return jsonb_build_object('statut', 'applique');
+  end if;
+
+  -- ---- Modification : fusion par groupe de champs ----
+  if v_actuel is null then
+    raise exception 'introuvable';
+  end if;
+  if v_actuel ->> 'supprime_le' is not null then
+    -- La suppression gagne : la modification n'est pas appliquée, mais ses
+    -- valeurs sont conservées dans l'historique (aucune perte silencieuse).
+    insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
+      values (v_table, v_id, v_tournee, 'modification-sur-supprime', v_apres, 'Modification d’une fiche supprimée entre-temps', v_op_id);
+    return jsonb_build_object('statut', 'refuse-supprime');
+  end if;
+  if v_apres ? 'tournee_id' and (v_apres ->> 'tournee_id')::uuid is distinct from v_tournee then
+    raise exception 'changement-de-tournee-interdit';
+  end if;
+
+  for v_groupe, v_champs in select key, value from jsonb_each(v_groupes) loop
+    continue when not exists (select 1 from jsonb_array_elements_text(v_champs) c where v_apres ? c);
+    v_cur := tri.sous_ensemble(v_actuel, v_champs);
+    -- Valeurs normalisées par le type réel des colonnes (ex. dates).
+    if v_table = 'destinataires' then
+      v_ap := tri.sous_ensemble(to_jsonb(jsonb_populate_record(null::tri.destinataires, v_actuel || v_apres)), v_champs);
+      v_av := tri.sous_ensemble(to_jsonb(jsonb_populate_record(null::tri.destinataires, v_actuel || v_avant)), v_champs);
+    else
+      v_ap := tri.sous_ensemble(v_actuel || v_apres, v_champs);
+      v_av := tri.sous_ensemble(v_actuel || v_avant, v_champs);
+    end if;
+    continue when v_cur = v_ap;            -- déjà la bonne valeur
+    if v_cur <> v_av then
+      -- Même groupe modifié des deux côtés : règle déterministe, la dernière
+      -- modification REÇUE PAR LE SERVEUR gagne ; l'autre est conservée.
+      insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, groupe, valeur_retenue, valeur_ecartee, op_id)
+        values (v_table, v_id, v_tournee, 'meme-champ', v_groupe, v_ap, v_cur, v_op_id);
+      v_conflits := v_conflits || jsonb_build_array(jsonb_build_object('groupe', v_groupe, 'retenue', v_ap, 'ecartee', v_cur));
+    end if;
+    v_patch := v_patch || v_ap;
+  end loop;
+
+  if v_patch <> '{}'::jsonb then
+    if v_table = 'tournees' then
+      update tri.tournees set nom = v_patch ->> 'nom' where id = v_id;
+    elsif v_table = 'rues' then
+      update tri.rues set nom = v_patch ->> 'nom' where id = v_id;
+    else
+      update tri.destinataires d set
+        nom = r.nom, prenom = r.prenom, adresse = r.adresse, numero_rue = r.numero_rue, rue_id = r.rue_id,
+        colonne = r.colonne, panneau = r.panneau, logement = r.logement, reexpedition = r.reexpedition,
+        reexpedition_debut = r.reexpedition_debut, reexpedition_fin = r.reexpedition_fin, remarque = r.remarque
+      from jsonb_populate_record(null::tri.destinataires, v_actuel || v_patch) r
+      where d.id = v_id;
+    end if;
+  end if;
+  return jsonb_build_object(
+    'statut', case when jsonb_array_length(v_conflits) > 0 then 'conflit-resolu' else 'applique' end,
+    'conflits', v_conflits
+  );
+end $$;
+
+-- Lot d'opérations : UNE transaction, écritures sérialisées (curseur fiable),
+-- garde-fou de suppression massive, idempotence par opération.
+create function public.appliquer_operations(p_lot jsonb) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_ops jsonb := coalesce(p_lot -> 'operations', '[]'::jsonb);
+  v_op jsonb;
+  v_res jsonb;
+  v_resultats jsonb := '[]'::jsonb;
+  v_op_id uuid;
+begin
+  perform tri.exiger_acces();
+  if jsonb_typeof(v_ops) <> 'array' or jsonb_array_length(v_ops) > 500 then
+    raise exception 'lot-invalide';
+  end if;
+  perform pg_advisory_xact_lock(424242);
+  perform tri.controler_suppressions(v_ops, p_lot -> 'jetons_suppression');
+
+  for v_op in select * from jsonb_array_elements(v_ops) loop
+    v_op_id := (v_op ->> 'op_id')::uuid;
+    select resultat into v_res from tri.operations where op_id = v_op_id;
+    if found then
+      v_resultats := v_resultats || jsonb_build_array(
+        v_res || jsonb_build_object('rejoue', true, 'ligne', tri.ligne(v_op ->> 'table', (v_op ->> 'id')::uuid))
+      );
+      continue;
+    end if;
+    begin
+      v_res := tri.appliquer_operation(v_op);
+    exception when others then
+      -- Opération refusée (contrainte, cloisonnement…) : rien n'est appliqué
+      -- pour elle, ses valeurs sont conservées dans l'historique.
+      v_res := jsonb_build_object('statut', 'refuse', 'message', sqlerrm);
+      insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
+        values (coalesce(v_op ->> 'table', '?'), coalesce((v_op ->> 'id')::uuid, gen_random_uuid()),
+                (v_op -> 'valeurs' ->> 'tournee_id')::uuid, 'refus', v_op, sqlerrm, v_op_id);
+    end;
+    v_res := v_res || jsonb_build_object('op_id', v_op_id);
+    insert into tri.operations (op_id, resultat) values (v_op_id, v_res);
+    v_resultats := v_resultats || jsonb_build_array(
+      v_res || jsonb_build_object('ligne', tri.ligne(v_op ->> 'table', (v_op ->> 'id')::uuid))
+    );
+  end loop;
+  return jsonb_build_object('resultats', v_resultats);
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Historique des conflits, corbeille, restauration
+-- -----------------------------------------------------------------------------
+create function public.conflits_depuis(p_id bigint) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  perform tri.exiger_acces();
+  return coalesce((
+    select jsonb_agg(to_jsonb(c) order by c.id) from (
+      select * from tri.conflits where id > coalesce(p_id, 0) order by id limit 500
+    ) c
+  ), '[]'::jsonb);
+end $$;
+
+create function public.corbeille(p_tournee uuid) returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  perform tri.exiger_acces();
+  return coalesce((
+    select jsonb_agg(to_jsonb(d) order by d.supprime_le desc)
+    from tri.destinataires d
+    where d.tournee_id = p_tournee and d.supprime_le is not null
+  ), '[]'::jsonb);
+end $$;
+
+create function public.restaurer(p_table text, p_id uuid) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_supprime timestamptz;
+begin
+  perform tri.exiger_acces();
+  perform pg_advisory_xact_lock(424242);
+  if p_table = 'destinataires' then
+    select supprime_le into v_supprime from tri.destinataires where id = p_id;
+    if v_supprime is null then raise exception 'non-supprime'; end if;
+    if exists (select 1 from tri.destinataires d join tri.tournees t on t.id = d.tournee_id
+               where d.id = p_id and t.supprime_le is not null) then
+      raise exception 'tournee-supprimee';
+    end if;
+    update tri.destinataires set supprime_le = null where id = p_id;
+  elsif p_table = 'rues' then
+    select supprime_le into v_supprime from tri.rues where id = p_id;
+    if v_supprime is null then raise exception 'non-supprime'; end if;
+    update tri.rues set supprime_le = null where id = p_id;
+  elsif p_table = 'tournees' then
+    select supprime_le into v_supprime from tri.tournees where id = p_id;
+    if v_supprime is null then raise exception 'non-supprime'; end if;
+    update tri.tournees set supprime_le = null where id = p_id;   -- échoue si le nom est repris
+    -- Restaure ce qui a été supprimé AVEC la tournée (même instant).
+    update tri.rues set supprime_le = null where tournee_id = p_id and supprime_le = v_supprime;
+    update tri.destinataires set supprime_le = null where tournee_id = p_id and supprime_le = v_supprime;
+  else
+    raise exception 'table-inconnue';
+  end if;
+  return tri.ligne(p_table, p_id);
+end $$;
+
+-- Purge de la corbeille (planifiée, voir 0002) : au-delà de la durée de
+-- conservation, la fiche est effacée et seule une pierre tombale subsiste.
+create function tri.purger() returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_cfg tri.config := tri.config();
+  v_limite timestamptz := now() - make_interval(days => v_cfg.corbeille_jours);
+  v_d integer;
+  v_r integer;
+  v_t integer;
+begin
+  perform pg_advisory_xact_lock(424242);
+  insert into tri.pierres_tombales (table_nom, id, tournee_id, seq, supprime_le)
+    select 'destinataires', id, tournee_id, seq, supprime_le from tri.destinataires
+    where supprime_le < v_limite on conflict do nothing;
+  delete from tri.destinataires where supprime_le < v_limite;
+  get diagnostics v_d = row_count;
+  insert into tri.pierres_tombales (table_nom, id, tournee_id, seq, supprime_le)
+    select 'rues', r.id, r.tournee_id, r.seq, r.supprime_le from tri.rues r
+    where r.supprime_le < v_limite and not exists (select 1 from tri.destinataires d where d.rue_id = r.id)
+    on conflict do nothing;
+  delete from tri.rues r where r.supprime_le < v_limite and not exists (select 1 from tri.destinataires d where d.rue_id = r.id);
+  get diagnostics v_r = row_count;
+  insert into tri.pierres_tombales (table_nom, id, tournee_id, seq, supprime_le)
+    select 'tournees', t.id, t.id, t.seq, t.supprime_le from tri.tournees t
+    where t.supprime_le < v_limite
+      and not exists (select 1 from tri.rues r where r.tournee_id = t.id)
+      and not exists (select 1 from tri.destinataires d where d.tournee_id = t.id)
+    on conflict do nothing;
+  delete from tri.tournees t where t.supprime_le < v_limite
+    and not exists (select 1 from tri.rues r where r.tournee_id = t.id)
+    and not exists (select 1 from tri.destinataires d where d.tournee_id = t.id);
+  get diagnostics v_t = row_count;
+  delete from tri.conflits where le < v_limite;
+  delete from tri.operations where recu_le < v_limite;
+  delete from tri.suppressions where le < now() - v_cfg.fenetre_suppressions * 2;
+  delete from tri.autorisations_suppression where expire_le < now() - interval '1 day';
+  delete from tri.tentatives where le < now() - interval '1 day';
+  delete from tri.appareils a using tri.config c where a.generation <> c.generation;
+  return jsonb_build_object('destinataires', v_d, 'rues', v_r, 'tournees', v_t);
+end $$;
+
+-- -----------------------------------------------------------------------------
+-- Droits : uniquement les fonctions publiques ci-dessous, uniquement pour le
+-- rôle `authenticated` (sessions anonymes Supabase comprises). Supabase
+-- accorde par défaut l'exécution des nouvelles fonctions à `anon` : retiré.
+-- -----------------------------------------------------------------------------
+revoke all on all tables in schema tri from public;
+revoke all on all sequences in schema tri from public;
+revoke execute on all functions in schema tri from public;
+
+do $$
+declare
+  f text;
+begin
+  foreach f in array array[
+    'public.valider_code(text)',
+    'public.etat_acces()',
+    'public.changements_depuis(bigint, integer)',
+    'public.autoriser_suppression_massive(uuid, integer)',
+    'public.appliquer_operations(jsonb)',
+    'public.conflits_depuis(bigint)',
+    'public.corbeille(uuid)',
+    'public.restaurer(text, uuid)'
+  ] loop
+    execute format('revoke execute on function %s from public, anon', f);
+    execute format('grant execute on function %s to authenticated', f);
+  end loop;
+end $$;

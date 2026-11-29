@@ -1,0 +1,185 @@
+import type { DonneesCompletes } from '../db/empreintes';
+import type { Person } from '../types/person';
+import type { Rue } from '../types/rue';
+import type { Tournee } from '../types/tournee';
+import type { Ligne, TableSync } from './modele';
+
+// ---------------------------------------------------------------------------
+// Serveur (fonctions publiques de supabase/migrations/0001_tri_courrier.sql)
+// ---------------------------------------------------------------------------
+
+export interface ChangementServeur {
+  table: TableSync;
+  /** Ligne complète, ou `{ id, tournee_id, supprime: true }` pour une suppression. */
+  ligne: Ligne & { supprime?: boolean; definitif?: boolean; version?: number; cree_le?: string };
+}
+
+export interface PageChangements {
+  changements: ChangementServeur[];
+  curseur: number;
+  termine: boolean;
+}
+
+export type Operation =
+  | { op_id: string; type: 'creer'; table: TableSync; id: string; valeurs: Ligne }
+  | {
+      op_id: string;
+      type: 'modifier';
+      table: TableSync;
+      id: string;
+      avant: Record<string, unknown>;
+      apres: Record<string, unknown>;
+    }
+  | { op_id: string; type: 'supprimer'; table: TableSync; id: string };
+
+export type StatutOperation = 'applique' | 'deja-applique' | 'conflit-resolu' | 'refuse-supprime' | 'refuse';
+
+export interface ResultatOperation {
+  op_id: string;
+  statut: StatutOperation;
+  ligne: ChangementServeur['ligne'] | null;
+  message?: string;
+  rejoue?: boolean;
+}
+
+export interface ConflitServeur {
+  id: number;
+  le: string;
+  table_nom: string;
+  enregistrement_id: string;
+  tournee_id: string | null;
+  type: 'meme-champ' | 'modification-sur-supprime' | 'refus';
+  groupe: string | null;
+  valeur_retenue: unknown;
+  valeur_ecartee: unknown;
+  message: string | null;
+}
+
+export interface ServeurSync {
+  validerCode(code: string): Promise<{ ok: boolean; raison?: string; essais_restants?: number }>;
+  changementsDepuis(curseur: number, limite: number): Promise<PageChangements>;
+  appliquerOperations(lot: { operations: Operation[]; jetons_suppression: string[] }): Promise<ResultatOperation[]>;
+  autoriserSuppressionMassive(tourneeId: string, nombre: number): Promise<{ jeton: string }>;
+  conflitsDepuis(id: number): Promise<ConflitServeur[]>;
+}
+
+export type CodeErreurServeur =
+  | 'reseau'
+  | 'session-requise'
+  | 'acces-refuse'
+  | 'suppression-massive'
+  | 'autre';
+
+/** Erreur renvoyée par un transport (réseau coupé, accès refusé…). */
+export class ErreurServeur extends Error {
+  readonly code: CodeErreurServeur;
+  readonly detail: Record<string, unknown> | null;
+  constructor(code: CodeErreurServeur, message: string, detail: Record<string, unknown> | null = null) {
+    super(message);
+    this.name = 'ErreurServeur';
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Dépôt local (IndexedDB de l'application, ou mémoire pour les simulations)
+// ---------------------------------------------------------------------------
+
+export interface ChangementsLocaux {
+  tournees: { ecrire: Tournee[]; supprimer: string[] };
+  rues: { ecrire: (Rue & { tourneeId: string })[]; supprimer: string[] };
+  destinataires: { ecrire: (Person & { tourneeId: string })[]; supprimer: string[] };
+}
+
+export function changementsVides(): ChangementsLocaux {
+  return {
+    tournees: { ecrire: [], supprimer: [] },
+    rues: { ecrire: [], supprimer: [] },
+    destinataires: { ecrire: [], supprimer: [] },
+  };
+}
+
+export function changementsNonVides(c: ChangementsLocaux): boolean {
+  return Object.values(c).some((t) => t.ecrire.length > 0 || t.supprimer.length > 0);
+}
+
+export interface DepotLocal {
+  lire(): Promise<DonneesCompletes>;
+  /** Applique ATOMIQUEMENT des données venant du serveur (contrôles d'intégrité compris). */
+  appliquer(changements: ChangementsLocaux): Promise<void>;
+  /** Copie de sécurité locale vérifiée (avant une opération massive). */
+  copieDeSecurite(raison: string): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// État de synchronisation persistant (survit à un arrêt brutal)
+// ---------------------------------------------------------------------------
+
+export interface EntreeBase {
+  table: TableSync;
+  /** Dernière version connue du SERVEUR (données synchronisées). */
+  ligne: Ligne;
+  version: number;
+}
+
+export interface LotEnAttente {
+  operations: Operation[];
+  /** Valeur locale de chaque enregistrement au moment de la préparation. */
+  preparation: Record<string, Ligne | null>;
+  jetons: string[];
+}
+
+export interface ConflitLocal {
+  le: string;
+  origine: 'serveur' | 'local';
+  table: string;
+  enregistrementId: string;
+  tourneeId: string | null;
+  type: string;
+  groupe: string | null;
+  valeurRetenue: unknown;
+  valeurEcartee: unknown;
+  message: string | null;
+}
+
+export interface EtatPersistant {
+  /** `null` : téléphone jamais relié au serveur. */
+  curseur: number | null;
+  base: Record<string, EntreeBase>;
+  lot: LotEnAttente | null;
+  /**
+   * Tournées présentes sur le téléphone AVANT sa première liaison : jamais
+   * envoyées automatiquement ni fusionnées (décision ultérieure de l'utilisateur).
+   */
+  tourneesNonPartagees: string[];
+  /** Enregistrements refusés par le serveur : non renvoyés tant qu'ils n'ont pas changé. */
+  refuses: Record<string, string>;
+  /** Tournées dont des suppressions massives attendent une confirmation. */
+  confirmations: Record<string, number>;
+  /** Jetons d'autorisation obtenus, par tournée. */
+  jetons: Record<string, string>;
+  conflits: ConflitLocal[];
+  conflitsNonLus: number;
+  dernierConflitServeur: number;
+}
+
+export function etatInitial(): EtatPersistant {
+  return {
+    curseur: null,
+    base: {},
+    lot: null,
+    tourneesNonPartagees: [],
+    refuses: {},
+    confirmations: {},
+    jetons: {},
+    conflits: [],
+    conflitsNonLus: 0,
+    dernierConflitServeur: 0,
+  };
+}
+
+export interface MetaSync {
+  charger(): Promise<EtatPersistant>;
+  enregistrer(etat: EtatPersistant): Promise<void>;
+}

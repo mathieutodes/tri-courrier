@@ -1,0 +1,368 @@
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { CODE_TEST, serveurDeTest, type ServeurPglite } from './test/serveurPglite';
+import { Telephone, uuid } from './test/simulation';
+
+/**
+ * Scénarios MULTI-TÉLÉPHONES : moteur de synchronisation réel, serveur = vrai
+ * schéma SQL (PostgreSQL en mémoire). Données fictives uniquement.
+ */
+
+let s: ServeurPglite;
+let A: Telephone;
+let B: Telephone;
+let T1 = '';
+let R1 = '';
+
+async function nouveauTelephone(): Promise<Telephone> {
+  const t = new Telephone(s, uuid('a'));
+  expect(await t.reseau.validerCode(CODE_TEST)).toEqual({ ok: true });
+  return t;
+}
+
+async function serveurCompte(sql: string, params: unknown[] = []): Promise<number> {
+  const [r] = await s.admin(`select count(*)::int as n from ${sql}`, params);
+  return r.n as number;
+}
+
+beforeAll(async () => {
+  s = await serveurDeTest();
+});
+
+beforeEach(async () => {
+  await s.reinitialiser();
+  A = await nouveauTelephone();
+  B = await nouveauTelephone();
+  // Liaison des deux téléphones (vierges), puis A crée une tournée partagée.
+  await A.sync();
+  await B.sync();
+  T1 = uuid('b');
+  R1 = uuid('c');
+  A.depot.ajouterTournee(T1, 'Tournée 21');
+  A.depot.ajouterRue(R1, T1, 'Rue des Essais');
+  A.depot.ajouter('d0000000-0000-4000-8000-000000000001', T1, { nom: 'DUPONT', rueId: R1, adresse: '3 Rue des Essais', remarque: 'Origine' });
+  await A.sync();
+  await B.sync();
+});
+
+const D1 = 'd0000000-0000-4000-8000-000000000001';
+
+describe('Synchronisation de base', () => {
+  it('les données créées sur A arrivent sur B à l’identique (identifiants et relations)', async () => {
+    expect(B.depot.donnees.tournees.map((t) => t.nom)).toEqual(['Tournée 21']);
+    expect(B.depot.destinataire(D1)).toMatchObject({ nom: 'DUPONT', rueId: R1, tourneeId: T1, remarque: 'Origine' });
+    expect(A.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0 });
+    expect(B.moteur.etat.statut).toBe('synchronise');
+  });
+
+  it('modification et suppression se propagent ; la suppression est logique sur le serveur', async () => {
+    A.depot.modifier(D1, { colonne: 9 });
+    await A.sync();
+    await B.sync();
+    expect(B.depot.destinataire(D1)?.colonne).toBe(9);
+    B.depot.supprimer(D1);
+    await B.sync();
+    await A.sync();
+    expect(A.depot.destinataire(D1)).toBeUndefined();
+    expect(await serveurCompte('tri.destinataires where supprime_le is not null')).toBe(1);
+  });
+});
+
+describe('Modifications simultanées et conflits', () => {
+  it('champs différents : fusion automatique, aucun conflit', async () => {
+    A.depot.modifier(D1, { remarque: 'Remarque de A' });
+    B.depot.modifier(D1, { colonne: 12 });
+    await A.sync();
+    await B.sync();
+    await A.sync();
+    for (const t of [A, B]) {
+      expect(t.depot.destinataire(D1)).toMatchObject({ remarque: 'Remarque de A', colonne: 12 });
+      expect(t.moteur.etat.conflitsNonLus).toBe(0);
+    }
+  });
+
+  it('même champ : résolution déterministe (dernier reçu par le serveur), valeur écartée dans l’historique', async () => {
+    A.depot.modifier(D1, { remarque: 'Version A' });
+    B.depot.modifier(D1, { remarque: 'Version B' });
+    await A.sync();
+    await B.sync();
+    await A.sync();
+    expect(A.depot.destinataire(D1)?.remarque).toBe('Version B');
+    expect(B.depot.destinataire(D1)?.remarque).toBe('Version B');
+    expect(A.moteur.etat.statut).toBe('conflit');
+    const historique = await A.moteur.historiqueConflits();
+    expect(historique).toContainEqual(
+      expect.objectContaining({ type: 'meme-champ', groupe: 'remarque', valeurEcartee: { remarque: 'Version A' }, valeurRetenue: { remarque: 'Version B' } }),
+    );
+    await A.moteur.marquerConflitsLus();
+    expect(A.moteur.etat.statut).toBe('synchronise');
+  });
+
+  it('réexpédition : les deux dates viennent toujours du même téléphone', async () => {
+    A.depot.modifier(D1, { reexpedition: true, reexpeditionDebut: '2027-01-01', reexpeditionFin: '2027-06-30' });
+    B.depot.modifier(D1, { reexpedition: true, reexpeditionDebut: '2027-03-01', reexpeditionFin: '2027-03-31' });
+    await A.sync();
+    await B.sync();
+    await A.sync();
+    for (const t of [A, B]) {
+      expect(t.depot.destinataire(D1)).toMatchObject({ reexpeditionDebut: '2027-03-01', reexpeditionFin: '2027-03-31' });
+    }
+  });
+
+  it('saisie PENDANT une synchronisation : conservée, puis envoyée', async () => {
+    A.depot.modifier(D1, { remarque: 'Avant envoi' });
+    A.reseau.pendantEnvoi = () => A.depot.modifier(D1, { colonne: 7 });
+    await A.sync();
+    expect(A.depot.destinataire(D1)).toMatchObject({ remarque: 'Avant envoi', colonne: 7 });
+    await A.sync();
+    await B.sync();
+    expect(B.depot.destinataire(D1)).toMatchObject({ remarque: 'Avant envoi', colonne: 7 });
+  });
+});
+
+describe('Pertes de réseau, réponses perdues, redémarrages', () => {
+  it('hors connexion : tout fonctionne localement, modifications en attente, envoi au retour du réseau', async () => {
+    A.reseau.horsLigne = true;
+    A.depot.ajouter(uuid('d'), T1, { nom: 'HORSLIGNE' });
+    A.depot.modifier(D1, { remarque: 'Hors ligne' });
+    await A.sync();
+    expect(A.moteur.etat).toMatchObject({ statut: 'hors-connexion', enAttente: 2 });
+    A.reseau.horsLigne = false;
+    await A.sync();
+    expect(A.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0 });
+    await B.sync();
+    expect(B.depot.donnees.destinataires.map((p) => p.nom).sort()).toEqual(['DUPONT', 'HORSLIGNE']);
+  });
+
+  it('réponse perdue puis application tuée : le lot est renvoyé à l’identique, rien n’est appliqué deux fois', async () => {
+    const id = uuid('d');
+    A.depot.ajouter(id, T1, { nom: 'UNEFOIS' });
+    A.depot.modifier(D1, { colonne: 4 });
+    A.reseau.prochainePanneEnvoi = 'reponse-perdue';
+    await A.sync();
+    expect(A.moteur.etat.statut).toBe('hors-connexion');
+    const lot = A.meta.lireDirect().lot;
+    expect(lot?.operations).toHaveLength(2); // lot persistant
+
+    A.redemarrer();
+    await A.sync();
+    expect(await serveurCompte(`tri.destinataires where nom = 'UNEFOIS'`)).toBe(1);
+    expect(await s.admin('select version::int as v from tri.destinataires where id = $1', [D1])).toEqual([{ v: 2 }]);
+    expect(A.meta.lireDirect().lot).toBeNull();
+    expect(A.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0 });
+  });
+
+  it('réseau coupé avant l’envoi : renvoi ultérieur, aucune perte', async () => {
+    A.depot.modifier(D1, { remarque: 'Après coupure' });
+    A.reseau.prochainePanneEnvoi = 'reseau-coupe';
+    await A.sync();
+    await A.sync();
+    await B.sync();
+    expect(B.depot.destinataire(D1)?.remarque).toBe('Après coupure');
+  });
+
+  it('arrêt brutal entre l’écriture des données et celle de l’état : aucun écrasement au redémarrage', async () => {
+    B.depot.modifier(D1, { remarque: 'De B' });
+    await B.sync();
+    A.depot.panneApresAppliquer = true; // A reçoit la modification de B puis « meurt »
+    await A.sync();
+    expect(A.moteur.etat.statut).toBe('erreur');
+    A.redemarrer();
+    await A.sync();
+    expect(A.depot.destinataire(D1)?.remarque).toBe('De B');
+    expect(await s.admin('select remarque from tri.destinataires where id = $1', [D1])).toEqual([{ remarque: 'De B' }]);
+    expect(A.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0 });
+  });
+
+  it('état non enregistré après un envoi réussi : le renvoi est reconnu (idempotent)', async () => {
+    A.depot.ajouter(uuid('d'), T1, { nom: 'IDEMPOTENT' });
+    A.meta.panneProchainEnregistrement = false;
+    const appels = A.reseau.appelsEnvoi;
+    // Le lot est enregistré, envoyé, appliqué… puis l'enregistrement final échoue.
+    let compteur = 0;
+    const meta = A.meta;
+    const original = meta.enregistrer.bind(meta);
+    meta.enregistrer = async (e) => {
+      compteur++;
+      if (e.lot === null && compteur > 1 && A.reseau.appelsEnvoi > appels) {
+        meta.enregistrer = original;
+        throw new Error('Arrêt brutal simulé');
+      }
+      return original(e);
+    };
+    await A.sync();
+    A.redemarrer();
+    await A.sync();
+    expect(await serveurCompte(`tri.destinataires where nom = 'IDEMPOTENT'`)).toBe(1);
+    expect(A.moteur.etat.statut).toBe('synchronise');
+  });
+});
+
+describe('Suppressions concurrentes et réapparition', () => {
+  it('A supprime, B modifie hors connexion : la suppression gagne, les valeurs de B sont conservées', async () => {
+    A.depot.supprimer(D1);
+    B.depot.modifier(D1, { remarque: 'Modifiée par B' });
+    await A.sync();
+    await B.sync();
+    expect(B.depot.destinataire(D1)).toBeUndefined();
+    expect(await B.moteur.historiqueConflits()).toContainEqual(
+      expect.objectContaining({ type: 'modification-sur-supprime', valeurEcartee: expect.objectContaining({ remarque: 'Modifiée par B' }) }),
+    );
+    await A.sync();
+    expect(A.depot.destinataire(D1)).toBeUndefined(); // jamais réapparue
+    expect(await serveurCompte('tri.destinataires where supprime_le is null')).toBe(0);
+  });
+
+  it('suppression simultanée sur deux téléphones : sans erreur', async () => {
+    A.depot.supprimer(D1);
+    B.depot.supprimer(D1);
+    await A.sync();
+    await B.sync();
+    expect(A.moteur.etat.statut).toBe('synchronise');
+    expect(B.moteur.etat.statut).toBe('synchronise');
+  });
+
+  it('tournée supprimée sur A pendant que B y ajoute une fiche : la fiche de B est conservée dans l’historique', async () => {
+    const id = uuid('d');
+    B.depot.ajouter(id, T1, { nom: 'ORPHELINE' });
+    A.depot.supprimerTournee(T1);
+    await A.sync(); // 1 destinataire < seuil : accepté
+    expect(A.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0 });
+    await B.sync();
+    // Plus aucune tournée partagée : tournée vide locale non partagée créée.
+    expect(B.depot.donnees.tournees.map((t) => t.nom)).toEqual(['Tournée principale']);
+    expect(B.depot.donnees.tournees[0].id).not.toBe(T1);
+    expect(B.moteur.etat.statut).toBe('conflit');
+    await B.sync();
+    expect(B.reseau.appelsEnvoi).toBe(0); // la tournée locale n'est pas envoyée
+    expect(await B.moteur.historiqueConflits()).toContainEqual(
+      expect.objectContaining({ enregistrementId: id, valeurEcartee: expect.objectContaining({ nom: 'ORPHELINE' }) }),
+    );
+  });
+});
+
+describe('Suppressions massives', () => {
+  const ids: string[] = [];
+  beforeEach(async () => {
+    ids.length = 0;
+    for (let i = 0; i < 29; i++) {
+      const id = uuid('d');
+      ids.push(id);
+      A.depot.ajouter(id, T1, { nom: `FICTIF${i}` });
+    }
+    await A.sync();
+    await B.sync();
+  });
+
+  it('25 suppressions : confirmation exigée, autres modifications envoyées, copie de sécurité avant', async () => {
+    for (const id of ids.slice(0, 25)) A.depot.supprimer(id);
+    A.depot.modifier(D1, { remarque: 'Envoyée malgré tout' });
+    await A.sync();
+    expect(A.moteur.etat).toMatchObject({ statut: 'confirmation-requise', confirmations: { [T1]: 25 } });
+    expect(await serveurCompte('tri.destinataires where supprime_le is not null')).toBe(0);
+    expect(await s.admin('select remarque from tri.destinataires where id = $1', [D1])).toEqual([{ remarque: 'Envoyée malgré tout' }]);
+
+    await A.moteur.confirmerSuppressionMassive(T1);
+    expect(A.depot.copies).toHaveLength(1);
+    expect(await serveurCompte('tri.destinataires where supprime_le is not null')).toBe(25);
+    expect(A.moteur.etat.statut).toBe('synchronise');
+
+    await B.sync(); // B reçoit 25 suppressions : copie de sécurité locale AVANT
+    expect(B.depot.copies).toHaveLength(1);
+    expect(B.depot.copies[0].donnees.destinataires).toHaveLength(30);
+    expect(B.depot.donnees.destinataires).toHaveLength(5);
+  });
+
+  it('cumul sur plusieurs lots : le serveur exige une confirmation', async () => {
+    const C = new Telephone(s, uuid('a'), { suppressions: 1000, pourcentage: 100, minimumPourcentage: 1000 });
+    expect(await C.reseau.validerCode(CODE_TEST)).toEqual({ ok: true });
+    await C.sync();
+    await s.admin('update tri.config set seuil_pourcentage = 100');
+    for (let lot = 0; lot < 5; lot++) {
+      for (const id of ids.slice(lot * 4, lot * 4 + 4)) C.depot.supprimer(id);
+      await C.sync();
+    }
+    expect(C.moteur.etat).toMatchObject({ statut: 'confirmation-requise' });
+    expect(await serveurCompte('tri.destinataires where supprime_le is not null')).toBe(16);
+  });
+
+  it('un téléphone VIERGE ne provoque jamais de suppression sur le serveur', async () => {
+    const C = await nouveauTelephone();
+    await C.sync();
+    expect(C.reseau.appelsEnvoi).toBe(0);
+    expect(C.depot.donnees.destinataires).toHaveLength(30);
+    expect(await serveurCompte('tri.destinataires where supprime_le is null')).toBe(30);
+  });
+});
+
+describe('Première liaison d’un téléphone qui a déjà des données', () => {
+  it('aucun envoi ni fusion automatique ; les nouvelles tournées créées ensuite sont partagées', async () => {
+    const C = await nouveauTelephone();
+    const locale = uuid('b');
+    C.depot.ajouterTournee(locale, 'Tournée 21'); // même nom qu'une tournée du serveur
+    C.depot.ajouter(uuid('d'), locale, { nom: 'LOCAL' });
+    await C.sync();
+    expect(C.reseau.appelsEnvoi).toBe(0);
+    expect(await serveurCompte(`tri.destinataires where nom = 'LOCAL'`)).toBe(0);
+    // Les deux tournées coexistent sur le téléphone, rien n'est fusionné.
+    expect(C.depot.donnees.tournees.map((t) => t.id).sort()).toEqual([locale, T1].sort());
+    expect(C.moteur.etat.enAttente).toBe(0);
+
+    const partagee = uuid('b');
+    C.depot.ajouterTournee(partagee, 'Tournée 30');
+    await C.sync();
+    expect(await serveurCompte(`tri.tournees where nom = 'Tournée 30'`)).toBe(1);
+  });
+});
+
+describe('Cloisonnement des tournées', () => {
+  it('une relation interdite est refusée par le serveur, la saisie locale est conservée et non renvoyée en boucle', async () => {
+    const T2 = uuid('b');
+    A.depot.ajouterTournee(T2, 'Tournée 22');
+    await A.sync();
+    // Fiche de T2 pointant (indûment) vers une rue de T1 : contournement simulé.
+    const id = uuid('d');
+    A.depot.donnees.destinataires.push({ ...A.depot.destinataire(D1)!, id, tourneeId: T2, rueId: R1 });
+    await A.sync();
+    expect(await serveurCompte('tri.destinataires where id = $1', [id])).toBe(0);
+    expect(A.depot.destinataire(id)).toBeDefined();
+    expect(await A.moteur.historiqueConflits()).toContainEqual(expect.objectContaining({ type: 'refus', enregistrementId: id }));
+    const appels = A.reseau.appelsEnvoi;
+    await A.sync();
+    expect(A.reseau.appelsEnvoi).toBe(appels); // pas de renvoi tant que rien ne change
+  });
+
+  it('les données reçues restent dans leur tournée (contrôle d’intégrité local à chaque application)', async () => {
+    const T2 = uuid('b');
+    A.depot.ajouterTournee(T2, 'Tournée 22');
+    A.depot.ajouter(uuid('d'), T2, { nom: 'DE T2' });
+    await A.sync();
+    await B.sync();
+    expect(B.depot.donnees.destinataires.find((p) => p.nom === 'DE T2')?.tourneeId).toBe(T2);
+    expect(B.depot.destinataire(D1)?.tourneeId).toBe(T1);
+  });
+});
+
+describe('Importations', () => {
+  it('600 destinataires importés : envoyés par lots, reçus par pages, sans doublon', async () => {
+    for (let i = 0; i < 600; i++) A.depot.ajouter(uuid('d'), T1, { nom: `IMPORT${i}` });
+    await A.sync();
+    expect(A.reseau.appelsEnvoi).toBeGreaterThanOrEqual(3); // création initiale + 2 lots
+    expect(await serveurCompte('tri.destinataires where supprime_le is null')).toBe(601);
+    await B.sync();
+    expect(B.depot.donnees.destinataires).toHaveLength(601);
+    expect(new Set(B.depot.donnees.destinataires.map((p) => p.id)).size).toBe(601);
+  }, 60000);
+});
+
+describe('Accès révoqué (code renouvelé)', () => {
+  it('synchronisation suspendue, données et modifications locales conservées, reprise avec le nouveau code', async () => {
+    await s.admin(`select tri.definir_code('nouveau-code-fictif-2028')`);
+    A.depot.modifier(D1, { remarque: 'En attente de code' });
+    await A.sync();
+    expect(A.moteur.etat).toMatchObject({ statut: 'acces-requis', enAttente: 1 });
+    expect(A.depot.destinataire(D1)?.remarque).toBe('En attente de code');
+    expect(await A.reseau.validerCode('nouveau-code-fictif-2028')).toEqual({ ok: true });
+    await A.sync();
+    expect(await s.admin('select remarque from tri.destinataires where id = $1', [D1])).toEqual([{ remarque: 'En attente de code' }]);
+  });
+});

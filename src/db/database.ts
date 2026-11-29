@@ -947,6 +947,66 @@ export async function restaurerACote(
   });
 }
 
+// ---------- Synchronisation serveur ----------
+
+export interface ChangementsSynchronises {
+  tournees: { ecrire: Tournee[]; supprimer: string[] };
+  rues: { ecrire: (Rue & { tourneeId: string })[]; supprimer: string[] };
+  destinataires: { ecrire: (Person & { tourneeId: string })[]; supprimer: string[] };
+}
+
+/**
+ * Applique des données reçues du serveur, en UNE transaction : écritures
+ * (identifiants conservés), puis suppressions (une tournée supprimée emporte
+ * ses rues et destinataires). Le cloisonnement est revérifié : une fiche ne
+ * peut référencer qu'une rue de SA tournée. Toute anomalie annule tout.
+ * Utilisé UNIQUEMENT par le moteur de synchronisation (src/sync).
+ */
+export async function appliquerChangementsSynchronises(c: ChangementsSynchronises): Promise<void> {
+  exigerEcrituresAutorisees();
+  await transaction(['tournees', 'persons', 'rues', 'meta'], 'readwrite', async (tx) => {
+    for (const t of c.tournees.ecrire) {
+      exigerIdTournee(t.id);
+      await tx.objectStore('tournees').put({ ...fromStoredTournee({ ...t, nomNormalise: '' }), nomNormalise: normalizeText(t.nom) });
+    }
+    for (const r of c.rues.ecrire) {
+      await exigerTournee(tx, r.tourneeId);
+      const existante = await tx.objectStore('rues').get(r.id);
+      if (existante && existante.tourneeId !== r.tourneeId) {
+        throw new DataLayerError('hors-tournee', 'Une rue ne peut pas changer de tournée.');
+      }
+      await tx.objectStore('rues').put(toStoredRue(r, r.tourneeId));
+    }
+    for (const p of c.destinataires.ecrire) {
+      await exigerTournee(tx, p.tourneeId);
+      const existant = await tx.objectStore('persons').get(p.id);
+      if (existant && existant.tourneeId !== p.tourneeId) {
+        throw new DataLayerError('hors-tournee', 'Un destinataire ne peut pas changer de tournée.');
+      }
+      if (p.rueId) {
+        const rue = await tx.objectStore('rues').get(p.rueId);
+        if (rue && rue.tourneeId !== p.tourneeId) {
+          throw new DataLayerError('relation-inter-tournees', 'Relation entre deux tournées refusée.');
+        }
+      }
+      await tx.objectStore('persons').put(toStored(p, p.tourneeId));
+    }
+    for (const id of c.destinataires.supprimer) await tx.objectStore('persons').delete(id);
+    for (const id of c.rues.supprimer) await tx.objectStore('rues').delete(id);
+    for (const id of c.tournees.supprimer) {
+      await supprimerParTournee(tx, 'persons', id);
+      await supprimerParTournee(tx, 'rues', id);
+      await tx.objectStore('tournees').delete(id);
+      if ((await tx.objectStore('meta').get(META_TOURNEE_ACTIVE)) === id) {
+        await tx.objectStore('meta').delete(META_TOURNEE_ACTIVE);
+      }
+    }
+    if ((await tx.objectStore('tournees').count()) === 0) {
+      throw new DataLayerError('derniere-tournee', 'La synchronisation ne peut pas supprimer la dernière tournée.');
+    }
+  });
+}
+
 // ---------- Recherche ----------
 
 /**
