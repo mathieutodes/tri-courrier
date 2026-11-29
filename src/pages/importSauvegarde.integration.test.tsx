@@ -19,7 +19,13 @@ import {
   getEtatTournees,
   supprimerTournee,
 } from '../db/tourneeStore';
-import { __resetSauvegardeSessionForTests } from '../services/sauvegardeSession';
+import {
+  __resetSauvegardeSessionForTests,
+  creerCopieAvantSuppression,
+  empreintesAttendues,
+} from '../services/sauvegardeSession';
+import { exporterTourneeJSON } from '../services/exports';
+import { listerCopiesSecurite } from '../db/backupStore';
 import DatabasePage from './DatabasePage';
 
 /**
@@ -167,22 +173,27 @@ describe('Suppression d’une tournée', () => {
     return screen.getByRole('dialog', { name: 'Supprimer une tournée' });
   }
 
-  it('sauvegarde vérifiée + export exigés, puis deux confirmations ; seule cette tournée est supprimée', async () => {
+  it('copie locale vérifiée + export confirmé exigés, puis deux confirmations ; seule cette tournée est supprimée', async () => {
     const dialogue = await ouvrirSuppression('Tournée 22');
     expect(await within(dialogue).findByText(/1 destinataire et 1 rue seront supprimés définitivement/)).not.toBeNull();
     const continuer = within(dialogue).getByRole('button', { name: 'CONTINUER' }) as HTMLButtonElement;
     expect(continuer.disabled).toBe(true);
 
-    fireEvent.click(within(dialogue).getByRole('button', { name: 'TÉLÉCHARGER LA SAUVEGARDE COMPLÈTE' }));
-    await within(dialogue).findByText('✓ Sauvegarde complète vérifiée et à jour');
+    fireEvent.click(within(dialogue).getByRole('button', { name: 'CRÉER LA COPIE DE SÉCURITÉ' }));
+    await within(dialogue).findByText(/✓ Copie de sécurité complète conservée sur/);
+    // La copie est réellement dans le stockage séparé, complète et exploitable.
+    const [copie] = await listerCopiesSecurite();
+    expect(copie).toMatchObject({ type: 'avant-suppression', contexte: { tourneeId: B, nomTournee: 'Tournée 22' } });
+    expect(JSON.parse(copie.json).destinataires.map((p: { id: string }) => p.id).sort()).toEqual(['a1', 'b1']);
     expect(continuer.disabled).toBe(true);
+
     fireEvent.click(within(dialogue).getByRole('button', { name: 'EXPORTER CETTE TOURNÉE' }));
     await within(dialogue).findByText(/✓ Export de « Tournée 22 »/);
+    // Le téléchargement seul ne suffit pas : confirmation explicite exigée.
+    expect(continuer.disabled).toBe(true);
+    fireEvent.click(within(dialogue).getByLabelText(/J’ai vérifié que le fichier exporté est bien enregistré/));
     await waitFor(() => expect(continuer.disabled).toBe(false));
-    expect(telecharges.map((t) => t.nom)).toEqual([
-      expect.stringMatching(/^tri-courrier_sauvegarde-complete_/),
-      expect.stringMatching(/^tri-courrier_tournee-22_/),
-    ]);
+    expect(telecharges.map((t) => t.nom)).toEqual([expect.stringMatching(/^tri-courrier_tournee-22_/)]);
 
     fireEvent.click(continuer);
     const saisie = within(dialogue).getByLabelText('Nom exact de la tournée à supprimer');
@@ -199,10 +210,10 @@ describe('Suppression d’une tournée', () => {
     expect((await lireBrut('rues')).map((r) => r.id)).toEqual(['ra']);
   });
 
-  it('données modifiées après la sauvegarde : la sauvegarde n’est plus considérée à jour', async () => {
+  it('données modifiées après la copie : la copie n’est plus considérée à jour', async () => {
     const dialogue = await ouvrirSuppression('Tournée 22');
-    fireEvent.click(await within(dialogue).findByRole('button', { name: 'TÉLÉCHARGER LA SAUVEGARDE COMPLÈTE' }));
-    await within(dialogue).findByText('✓ Sauvegarde complète vérifiée et à jour');
+    fireEvent.click(await within(dialogue).findByRole('button', { name: 'CRÉER LA COPIE DE SÉCURITÉ' }));
+    await within(dialogue).findByText(/✓ Copie de sécurité complète conservée sur/);
     fireEvent.click(within(dialogue).getByRole('button', { name: 'ANNULER' }));
 
     await act(async () => {
@@ -223,16 +234,24 @@ describe('Suppression d’une tournée', () => {
     const ligne = screen.getAllByRole('listitem').find((l) => l.textContent?.includes('Tournée 22'))!;
     fireEvent.click(within(ligne).getByRole('button', { name: 'Supprimer' }));
     const nouveau = screen.getByRole('dialog', { name: 'Supprimer une tournée' });
-    expect(await within(nouveau).findByRole('button', { name: 'TÉLÉCHARGER LA SAUVEGARDE COMPLÈTE' })).not.toBeNull();
-    expect(within(nouveau).getByText('○ Sauvegarde complète vérifiée et à jour')).not.toBeNull();
+    expect(await within(nouveau).findByRole('button', { name: 'CRÉER LA COPIE DE SÉCURITÉ' })).not.toBeNull();
+    expect(within(nouveau).getByText(/○ Copie de sécurité complète conservée sur/)).not.toBeNull();
   });
 
   it('suppression de la tournée active : bascule d’abord sur une autre tournée', async () => {
     await chargerTournees();
     await changerTournee(B);
-    await supprimerTournee(B, 'Tournée 22');
+    const tB = getEtatTournees().tournees.find((t) => t.id === B)!;
+    await creerCopieAvantSuppression(tB);
+    await exporterTourneeJSON(tB);
+    await supprimerTournee(B, 'Tournée 22', empreintesAttendues(B)!);
     expect(getEtatTournees().activeId).toBe(A);
-    await expect(supprimerTournee(A, 'Tournée principale')).rejects.toMatchObject({ code: 'derniere-tournee' });
+    const tA = getEtatTournees().tournees[0];
+    await creerCopieAvantSuppression(tA);
+    await exporterTourneeJSON(tA);
+    await expect(supprimerTournee(A, 'Tournée principale', empreintesAttendues(A)!)).rejects.toMatchObject({
+      code: 'derniere-tournee',
+    });
   });
 });
 
@@ -256,14 +275,28 @@ describe('Sauvegarde et restauration complètes (écran)', () => {
     });
   }
 
-  it('base contenant des données : aperçu complet, restauration NON proposée', async () => {
+  it('base contenant des données : aperçu complet, restauration À CÔTÉ uniquement, existant intact', async () => {
+    const avant = await lireToutesLesDonnees();
     await ouvrirSauvegarde();
     const json = await telechargerSauvegarde();
     choisirSauvegarde(json);
     expect(await screen.findByText(/2 tournées, 2 destinataires, 2 rues\./)).not.toBeNull();
     expect(screen.getByText('Tournée 22 : 1 destinataire, 1 rue')).not.toBeNull();
-    expect(screen.getByText(/Cet appareil contient déjà des destinataires ou des rues/)).not.toBeNull();
+    expect(screen.getByText(/elles ne seront ni remplacées ni modifiées/)).not.toBeNull();
+    expect(screen.getByText(/« Tournée 22 » → « Tournée 22 \(Restaurée le \d{2}\/\d{2}\/\d{4}\) »/)).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'RESTAURER CETTE SAUVEGARDE' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'RESTAURER À CÔTÉ' }));
+    fireEvent.click(screen.getByRole('button', { name: 'RESTAURER' }));
+    expect(await screen.findByText(/Restauration à côté : .*Vos tournées existantes n’ont pas été modifiées/)).not.toBeNull();
+
+    const apres = await lireToutesLesDonnees();
+    expect(apres.tournees).toHaveLength(4);
+    // L'existant est strictement identique.
+    const idsAvant = new Set([...avant.tournees, ...avant.rues, ...avant.destinataires].map((x) => x.id));
+    expect(apres.tournees.filter((t) => idsAvant.has(t.id))).toEqual(avant.tournees);
+    expect(apres.destinataires.filter((p) => idsAvant.has(p.id))).toEqual(avant.destinataires);
+    expect(apres.rues.filter((r) => idsAvant.has(r.id))).toEqual(avant.rues);
   });
 
   it('nouvel appareil vierge : conséquences affichées, restauration identique à l’original', async () => {

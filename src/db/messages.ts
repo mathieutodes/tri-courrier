@@ -33,6 +33,8 @@ export function messageErreur(e: unknown): string {
       case 'nom-tournee-existant':
       case 'derniere-tournee':
       case 'confirmation-invalide':
+      case 'restauration-refusee':
+      case 'donnees-modifiees':
         return e.message;
       default:
         return 'L’opération n’a pas pu aboutir. Vos données n’ont pas été modifiées. Réessayez dans un instant.';

@@ -10,6 +10,7 @@ import { DataLayerError } from './errors';
 import { comparerEnregistrements, verifierRelations } from './integrity';
 import { __migrationTestHooks } from './testHooks';
 import { cleDoublon } from '../utils/doublons';
+import { empreinteDonnees, empreinteTournee, type DonneesCompletes } from './empreintes';
 import {
   META_TOURNEE_ACTIVE,
   newId,
@@ -242,21 +243,86 @@ export async function deleteTournee(
 ): Promise<CompteurEnregistrements> {
   exigerIdTournee(tourneeId);
   exigerEcrituresAutorisees();
+  return transaction(['tournees', 'persons', 'rues', 'meta'], 'readwrite', (tx) =>
+    supprimerTourneeDansTx(tx, tourneeId, confirmationNom),
+  );
+}
+
+async function supprimerTourneeDansTx(
+  tx: Tx<'readwrite'>,
+  tourneeId: string,
+  confirmationNom: string,
+): Promise<CompteurEnregistrements> {
+  const tournee = await exigerTournee(tx, tourneeId);
+  if (confirmationNom !== tournee.nom) {
+    throw new DataLayerError('confirmation-invalide', 'Le nom saisi ne correspond pas à la tournée.');
+  }
+  if ((await tx.objectStore('tournees').count()) <= 1) {
+    throw new DataLayerError('derniere-tournee', 'Impossible de supprimer la dernière tournée.');
+  }
+  const destinataires = await supprimerParTournee(tx, 'persons', tourneeId);
+  const rues = await supprimerParTournee(tx, 'rues', tourneeId);
+  await tx.objectStore('tournees').delete(tourneeId);
+  if ((await tx.objectStore('meta').get(META_TOURNEE_ACTIVE)) === tourneeId) {
+    await tx.objectStore('meta').delete(META_TOURNEE_ACTIVE);
+  }
+  return { destinataires, rues };
+}
+
+/** Empreintes attendues : celles de la copie de sécurité et de l'export. */
+export interface EmpreintesAttendues {
+  /** Empreinte de TOUTE la base dans la copie de sécurité locale vérifiée. */
+  base: string;
+  /** Empreinte de la tournée dans son export. */
+  tournee: string;
+}
+
+/**
+ * Suppression SÉCURISÉE d'une tournée : dans UNE SEULE transaction, les
+ * données actuelles sont relues et leurs empreintes comparées à celles de
+ * la copie de sécurité et de l'export ; la suppression n'a lieu que si
+ * elles sont identiques. Aucune modification concurrente ne peut donc se
+ * glisser entre la vérification et la suppression.
+ */
+export async function deleteTourneeVerifiee(
+  tourneeId: string,
+  confirmationNom: string,
+  attendu: EmpreintesAttendues,
+): Promise<CompteurEnregistrements> {
+  exigerIdTournee(tourneeId);
+  exigerEcrituresAutorisees();
   return transaction(['tournees', 'persons', 'rues', 'meta'], 'readwrite', async (tx) => {
-    const tournee = await exigerTournee(tx, tourneeId);
-    if (confirmationNom !== tournee.nom) {
-      throw new DataLayerError('confirmation-invalide', 'Le nom saisi ne correspond pas à la tournée.');
+    const [tournees, persons, rues] = await Promise.all([
+      tx.objectStore('tournees').getAll(),
+      tx.objectStore('persons').getAll(),
+      tx.objectStore('rues').getAll(),
+    ]);
+    const donnees: DonneesCompletes = {
+      tournees: tournees.map(fromStoredTournee),
+      rues: rues.map((r) => fromStoredRue(r) as Rue & { tourneeId: string }),
+      destinataires: persons.map((p) => fromStored(p) as Person & { tourneeId: string }),
+    };
+    if (empreinteDonnees(donnees) !== attendu.base) {
+      throw new DataLayerError(
+        'donnees-modifiees',
+        'Les données ont changé depuis la copie de sécurité : rien n’a été supprimé. Refaites la copie et l’export.',
+      );
     }
-    if ((await tx.objectStore('tournees').count()) <= 1) {
-      throw new DataLayerError('derniere-tournee', 'Impossible de supprimer la dernière tournée.');
+    const tournee = donnees.tournees.find((t) => t.id === tourneeId);
+    if (
+      !tournee ||
+      empreinteTournee(
+        tournee,
+        donnees.rues.filter((r) => r.tourneeId === tourneeId),
+        donnees.destinataires.filter((p) => p.tourneeId === tourneeId),
+      ) !== attendu.tournee
+    ) {
+      throw new DataLayerError(
+        'donnees-modifiees',
+        'La tournée a changé depuis son export : rien n’a été supprimé. Refaites l’export.',
+      );
     }
-    const destinataires = await supprimerParTournee(tx, 'persons', tourneeId);
-    const rues = await supprimerParTournee(tx, 'rues', tourneeId);
-    await tx.objectStore('tournees').delete(tourneeId);
-    if ((await tx.objectStore('meta').get(META_TOURNEE_ACTIVE)) === tourneeId) {
-      await tx.objectStore('meta').delete(META_TOURNEE_ACTIVE);
-    }
-    return { destinataires, rues };
+    return supprimerTourneeDansTx(tx, tourneeId, confirmationNom);
   });
 }
 
@@ -600,11 +666,7 @@ export async function importerDansTournee(
 
 // ---------- Sauvegarde complète / restauration ----------
 
-export interface DonneesCompletes {
-  tournees: Tournee[];
-  rues: (Rue & { tourneeId: string })[];
-  destinataires: (Person & { tourneeId: string })[];
-}
+export type { DonneesCompletes } from './empreintes';
 
 /** Lecture COHÉRENTE de toute la base (une seule transaction en lecture). */
 export async function lireToutesLesDonnees(): Promise<DonneesCompletes> {
@@ -715,6 +777,173 @@ export async function restaurerSurBaseVierge(donnees: DonneesCompletes): Promise
     }
     // La tournée active mémorisée n'existe plus : repli automatique au chargement.
     await tx.objectStore('meta').delete(META_TOURNEE_ACTIVE);
+  });
+}
+
+/** Suffixe ajouté au nom d'une tournée restaurée « à côté ». */
+export function suffixeRestauration(date: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `Restaurée le ${p(date.getDate())}/${p(date.getMonth() + 1)}/${date.getFullYear()}`;
+}
+
+/**
+ * Noms des tournées restaurées « à côté » : `Nom (Restaurée le JJ/MM/AAAA)`,
+ * raccourci si besoin pour tenir en 60 caractères, et rendu unique (`, 2`,
+ * `, 3`…) face aux tournées existantes ET aux autres tournées restaurées.
+ * Pur : sert à l'aperçu comme à la restauration elle-même.
+ */
+export function nomsRestauration(
+  aRestaurer: Pick<Tournee, 'id' | 'nom'>[],
+  existantes: Pick<Tournee, 'nom'>[],
+  date: Date,
+): Map<string, string> {
+  const pris = new Set(existantes.map((t) => normalizeText(t.nom)));
+  const noms = new Map<string, string>();
+  const suffixe = suffixeRestauration(date);
+  for (const t of aRestaurer) {
+    for (let n = 1; ; n++) {
+      const fin = n === 1 ? ` (${suffixe})` : ` (${suffixe}, ${n})`;
+      const place = LONGUEUR_MAX_NOM_TOURNEE - fin.length;
+      const base = t.nom.length > place ? `${t.nom.slice(0, place - 1).trimEnd()}…` : t.nom;
+      const nom = `${base}${fin}`;
+      if (!pris.has(normalizeText(nom))) {
+        pris.add(normalizeText(nom));
+        noms.set(t.id, nom);
+        break;
+      }
+    }
+  }
+  return noms;
+}
+
+export interface TourneeRestauree {
+  idOrigine: string;
+  nomOrigine: string;
+  id: string;
+  nom: string;
+  destinataires: number;
+  rues: number;
+}
+
+/**
+ * Restauration « À CÔTÉ » (base contenant déjà des données) : chaque
+ * tournée de la sauvegarde devient une NOUVELLE tournée (nom suffixé
+ * « Restaurée le … »), avec de NOUVEAUX identifiants pour tournées, rues et
+ * destinataires ; les relations destinataire -> rue sont reconstruites.
+ * Les tournées existantes ne sont ni lues pour modification, ni modifiées.
+ * UNE transaction : vérification champ par champ des données restaurées et
+ * contrôle que les données existantes sont strictement inchangées ; la
+ * moindre différence annule tout.
+ * Une référence de rue déjà introuvable dans la sauvegarde est retirée
+ * (`rueId: null`), car son ancien identifiant pourrait désigner une rue
+ * d'une autre tournée de cet appareil.
+ */
+export async function restaurerACote(
+  donnees: DonneesCompletes,
+  date = new Date(),
+): Promise<TourneeRestauree[]> {
+  exigerEcrituresAutorisees();
+  return transaction(['tournees', 'persons', 'rues'], 'readwrite', async (tx) => {
+    const lireTout = async (): Promise<DonneesCompletes> => {
+      const [tournees, persons, rues] = await Promise.all([
+        tx.objectStore('tournees').getAll(),
+        tx.objectStore('persons').getAll(),
+        tx.objectStore('rues').getAll(),
+      ]);
+      return {
+        tournees: tournees.map(fromStoredTournee),
+        rues: rues.map((r) => fromStoredRue(r) as Rue & { tourneeId: string }),
+        destinataires: persons.map((p) => fromStored(p) as Person & { tourneeId: string }),
+      };
+    };
+    const avant = await lireTout();
+    const noms = nomsRestauration(donnees.tournees, avant.tournees, date);
+
+    const idTournee = new Map<string, string>();
+    const idRue = new Map<string, string>();
+    const attendu: DonneesCompletes = { tournees: [], rues: [], destinataires: [] };
+    const creeLe = date.toISOString();
+
+    for (const t of donnees.tournees) {
+      const id = newId();
+      idTournee.set(t.id, id);
+      const nouvelle: Tournee = { id, nom: noms.get(t.id) as string, creeLe };
+      attendu.tournees.push(nouvelle);
+      await tx.objectStore('tournees').add({ ...nouvelle, nomNormalise: normalizeText(nouvelle.nom) });
+    }
+    for (const r of donnees.rues) {
+      const id = newId();
+      idRue.set(r.id, id);
+      const nouvelle = { id, nom: r.nom, tourneeId: idTournee.get(r.tourneeId) as string };
+      attendu.rues.push(nouvelle);
+      await tx.objectStore('rues').add(toStoredRue(nouvelle, nouvelle.tourneeId));
+    }
+    for (const p of donnees.destinataires) {
+      const tourneeId = idTournee.get(p.tourneeId) as string;
+      const nouvelle = {
+        ...p,
+        id: newId(),
+        tourneeId,
+        rueId: p.rueId === null ? null : (idRue.get(p.rueId) ?? null),
+      };
+      attendu.destinataires.push(nouvelle);
+      await tx.objectStore('persons').add(toStored(nouvelle, tourneeId));
+    }
+    if (__migrationTestHooks.failDuringRestore) {
+      throw new Error('Panne simulée pendant la restauration');
+    }
+
+    // Vérification : existant inchangé + restauré conforme, champ par champ.
+    const apres = await lireTout();
+    const nouveauxIds = new Set([
+      ...attendu.tournees.map((t) => t.id),
+      ...attendu.rues.map((r) => r.id),
+      ...attendu.destinataires.map((p) => p.id),
+    ]);
+    const anciens = {
+      tournees: apres.tournees.filter((t) => !nouveauxIds.has(t.id)),
+      rues: apres.rues.filter((r) => !nouveauxIds.has(r.id)),
+      destinataires: apres.destinataires.filter((p) => !nouveauxIds.has(p.id)),
+    };
+    const restaures = {
+      tournees: apres.tournees.filter((t) => nouveauxIds.has(t.id)),
+      rues: apres.rues.filter((r) => nouveauxIds.has(r.id)),
+      destinataires: apres.destinataires.filter((p) => nouveauxIds.has(p.id)),
+    };
+    if (empreinteDonnees(anciens) !== empreinteDonnees(avant)) {
+      throw new DataLayerError('restauration-refusee', 'Vérification échouée : des données existantes auraient changé.');
+    }
+    const ecarts = [
+      ...comparerEnregistrements('Tournée', attendu.tournees as never, restaures.tournees as never),
+      ...comparerEnregistrements('Rue', attendu.rues as never, restaures.rues as never),
+      ...comparerEnregistrements('Destinataire', attendu.destinataires as never, restaures.destinataires as never),
+    ];
+    if (ecarts.length > 0) {
+      throw new DataLayerError('restauration-refusee', `Vérification échouée : ${ecarts.slice(0, 5).join(' ; ')}`);
+    }
+    const rapport = verifierRelations({
+      tournees: apres.tournees as unknown as Record<string, unknown>[],
+      persons: apres.destinataires as unknown as Record<string, unknown>[],
+      rues: apres.rues as unknown as Record<string, unknown>[],
+    });
+    if (rapport.erreurs.length > 0) {
+      throw new DataLayerError(
+        'restauration-refusee',
+        `Relations invalides : ${rapport.erreurs.map((e) => e.detail).join(' ; ')}`,
+      );
+    }
+
+    return donnees.tournees.map((t) => {
+      const id = idTournee.get(t.id) as string;
+      return {
+        idOrigine: t.id,
+        nomOrigine: t.nom,
+        id,
+        nom: noms.get(t.id) as string,
+        destinataires: attendu.destinataires.filter((p) => p.tourneeId === id).length,
+        rues: attendu.rues.filter((r) => r.tourneeId === id).length,
+      };
+    });
   });
 }
 

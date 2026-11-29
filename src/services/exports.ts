@@ -2,11 +2,7 @@ import { getPersons, getRues } from '../db/database';
 import type { Tournee } from '../types/tournee';
 import { downloadFile, nomFichierExport, personsToCSV, tourneeToJSON } from './importExport';
 import { genererSauvegardeComplete, type SauvegardeGeneree } from './sauvegardeComplete';
-import {
-  empreinteTournee,
-  enregistrerExportTournee,
-  enregistrerSauvegardeVerifiee,
-} from './sauvegardeSession';
+import { empreinteTournee, enregistrerExportTournee } from './sauvegardeSession';
 
 /**
  * Téléchargements (aucun serveur) : exports d'UNE tournée et sauvegarde
@@ -30,15 +26,13 @@ export async function exporterTourneeJSON(tournee: Tournee, date = new Date()): 
   return nomFichier;
 }
 
-/** Sauvegarde complète générée, VÉRIFIÉE, téléchargée puis enregistrée comme preuve. */
+/**
+ * Sauvegarde complète générée, VÉRIFIÉE puis téléchargée. Un téléchargement
+ * ne prouve pas que le fichier a été conservé : ce n'est donc PAS une
+ * preuve pour la suppression (voir la copie de sécurité locale).
+ */
 export async function telechargerSauvegardeComplete(date = new Date()): Promise<SauvegardeGeneree> {
   const s = await genererSauvegardeComplete(date);
   downloadFile(s.nomFichier, s.json, 'application/json');
-  enregistrerSauvegardeVerifiee({
-    empreinte: s.empreinte,
-    le: date.toISOString(),
-    nomFichier: s.nomFichier,
-    resume: s.resume,
-  });
   return s;
 }

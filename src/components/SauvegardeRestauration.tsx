@@ -1,8 +1,10 @@
-import { useState } from 'react';
-import { estBaseVierge } from '../db/database';
+import { useEffect, useState } from 'react';
+import { estBaseVierge, nomsRestauration } from '../db/database';
+import { listerCopiesSecurite, type CopieSecurite } from '../db/backupStore';
+import { downloadFile, horodatage } from '../services/importExport';
 import type { Tournee } from '../types/tournee';
 import { messageErreur } from '../db/messages';
-import { restaurerSauvegarde } from '../db/tourneeStore';
+import { restaurerACoteSynced, restaurerSauvegarde, useTourneesState } from '../db/tourneeStore';
 import { telechargerSauvegardeComplete } from '../services/exports';
 import { analyserSauvegarde, type AnalyseSauvegarde } from '../services/sauvegardeComplete';
 import { TAILLE_MAX_IMPORT } from '../services/importExport';
@@ -33,7 +35,8 @@ interface Analyse {
 }
 
 /**
- * SAUVEGARDE ET RESTAURATION.
+ * SAUVEGARDE ET RESTAURATION (voir aussi la restauration « à côté » sur une
+ * base non vierge et les copies de sécurité conservées sur l'appareil).
  * - Sauvegarde complète : un fichier JSON unique, vérifié avant téléchargement.
  * - Restauration : fichier vérifié INTÉGRALEMENT, aperçu, problèmes et
  *   conséquences affichés AVANT toute action. Restauration possible
@@ -45,6 +48,16 @@ export default function SauvegardeRestauration({ onBack, onRestaure }: Props) {
   const [erreur, setErreur] = useState<string | null>(null);
   const [analyse, setAnalyse] = useState<Analyse | null>(null);
   const [confirmation, setConfirmation] = useState(false);
+  const [copies, setCopies] = useState<CopieSecurite[] | null>(null);
+  const { tournees } = useTourneesState();
+  // Date figée pour que l'aperçu et la restauration donnent les mêmes noms.
+  const [dateRestauration] = useState(() => new Date());
+
+  useEffect(() => {
+    void listerCopiesSecurite()
+      .then(setCopies)
+      .catch(() => setCopies([]));
+  }, []);
 
   async function sauvegarder() {
     setBusy(true);
@@ -72,11 +85,28 @@ export default function SauvegardeRestauration({ onBack, onRestaure }: Props) {
     setAnalyse(null);
     try {
       if (file.size > TAILLE_MAX_IMPORT) throw new Error('Fichier trop volumineux (10 Mo maximum).');
-      const resultat = analyserSauvegarde(await file.text());
-      const { vierge, tourneesVides } = await estBaseVierge();
-      setAnalyse({ nomFichier: file.name, resultat, vierge, tourneesActuelles: tourneesVides });
+      await analyserTexte(await file.text(), file.name);
     } catch (err) {
       setErreur(err instanceof Error ? err.message : 'Fichier illisible.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function analyserTexte(texte: string, nomFichier: string) {
+    const resultat = analyserSauvegarde(texte);
+    const { vierge, tourneesVides } = await estBaseVierge();
+    setAnalyse({ nomFichier, resultat, vierge, tourneesActuelles: tourneesVides });
+  }
+
+  async function analyserCopie(copie: CopieSecurite) {
+    setBusy(true);
+    setErreur(null);
+    setAnalyse(null);
+    try {
+      await analyserTexte(copie.json, `copie de sécurité du ${dateHeure(copie.creeLe)}`);
+    } catch (err) {
+      setErreur(err instanceof Error ? err.message : 'Copie illisible.');
     } finally {
       setBusy(false);
     }
@@ -87,12 +117,21 @@ export default function SauvegardeRestauration({ onBack, onRestaure }: Props) {
     setBusy(true);
     setErreur(null);
     try {
-      await restaurerSauvegarde(analyse.resultat.donnees);
       const r = analyse.resultat.resume!;
-      onRestaure(
-        `Sauvegarde restaurée : ${pluriel(r.tournees.length, 'tournée')}, ` +
-          `${pluriel(r.totalDestinataires, 'destinataire')}, ${pluriel(r.totalRues, 'rue')}.`,
-      );
+      if (analyse.vierge) {
+        await restaurerSauvegarde(analyse.resultat.donnees);
+        onRestaure(
+          `Sauvegarde restaurée : ${pluriel(r.tournees.length, 'tournée')}, ` +
+            `${pluriel(r.totalDestinataires, 'destinataire')}, ${pluriel(r.totalRues, 'rue')}.`,
+        );
+      } else {
+        const creees = await restaurerACoteSynced(analyse.resultat.donnees, dateRestauration);
+        onRestaure(
+          `Restauration à côté : ${creees.map((t) => `« ${t.nom} »`).join(', ')} ` +
+            `(${pluriel(r.totalDestinataires, 'destinataire')}, ${pluriel(r.totalRues, 'rue')}). ` +
+            'Vos tournées existantes n’ont pas été modifiées.',
+        );
+      }
     } catch (e) {
       setConfirmation(false);
       setErreur(`${messageErreur(e)} La restauration a été annulée : rien n’a été modifié.`);
@@ -102,6 +141,10 @@ export default function SauvegardeRestauration({ onBack, onRestaure }: Props) {
   }
 
   const res = analyse?.resultat;
+  const nomsACote =
+    res?.ok && res.donnees && analyse && !analyse.vierge
+      ? nomsRestauration(res.donnees.tournees, tournees, dateRestauration)
+      : null;
 
   return (
     <div className="screen">
@@ -135,8 +178,9 @@ export default function SauvegardeRestauration({ onBack, onRestaure }: Props) {
           <span className="form-card-title">Restauration</span>
           <p className="etat-base-ligne">
             Le fichier est entièrement vérifié et un aperçu est affiché avant toute restauration.
-            La restauration complète n’est possible que sur une base vierge (aucun destinataire ni
-            rue enregistrés sur cet appareil) : aucune donnée existante n’est jamais remplacée.
+            Sur une base vierge, les données sont restaurées à l’identique ; sinon, elles sont
+            restaurées « à côté », dans de nouvelles tournées. Aucune donnée existante n’est
+            jamais remplacée.
           </p>
           <label className={`btn btn-secondary btn-block btn-file${busy ? ' is-disabled' : ''}`}>
             CHOISIR UNE SAUVEGARDE À RESTAURER
@@ -149,6 +193,50 @@ export default function SauvegardeRestauration({ onBack, onRestaure }: Props) {
               hidden
             />
           </label>
+        </div>
+
+        <div className="form-card card">
+          <span className="form-card-title">Copies de sécurité sur cet appareil</span>
+          <p className="etat-base-ligne">
+            Créées automatiquement avant chaque suppression de tournée, conservées dans un
+            stockage séparé et jamais effacées par l’application.
+          </p>
+          {copies === null && <p className="hint">Chargement…</p>}
+          {copies?.length === 0 && <p className="hint">Aucune copie pour le moment.</p>}
+          {copies && copies.length > 0 && (
+            <ul className="card-list">
+              {copies.map((c) => (
+                <li key={c.id} className="card-row">
+                  <div className="card-main">
+                    <span className="card-title">Copie du {dateHeure(c.creeLe)}</span>
+                    <span className="card-sub">
+                      {c.contexte ? `Avant suppression de « ${c.contexte.nomTournee} » · ` : ''}
+                      {pluriel(c.resume.tournees, 'tournée')}, {pluriel(c.resume.destinataires, 'destinataire')},{' '}
+                      {pluriel(c.resume.rues, 'rue')}
+                    </span>
+                  </div>
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() =>
+                        downloadFile(
+                          `tri-courrier_copie-securite_${horodatage(new Date(c.creeLe))}.json`,
+                          c.json,
+                          'application/json',
+                        )
+                      }
+                    >
+                      Télécharger
+                    </button>
+                    <button type="button" className="link-btn" disabled={busy} onClick={() => void analyserCopie(c)}>
+                      Vérifier / restaurer
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
 
         {erreur && (
@@ -212,22 +300,36 @@ export default function SauvegardeRestauration({ onBack, onRestaure }: Props) {
                     Les identifiants et les relations seront restaurés à l’identique.
                   </p>
                 ) : (
-                  <p className="etat-base-ligne">
-                    Cet appareil contient déjà des destinataires ou des rues : la restauration
-                    complète n’est pas disponible, pour ne rien remplacer. Pour récupérer une
-                    tournée, utilisez IMPORTER avec un export de tournée.
-                  </p>
+                  <>
+                    <p className="etat-base-ligne">
+                      Cet appareil contient déjà des données : elles ne seront ni remplacées ni
+                      modifiées. La sauvegarde sera restaurée « à côté », dans de nouvelles
+                      tournées, avec de nouveaux identifiants (relations reconstruites) :
+                    </p>
+                    <ul>
+                      {res.donnees!.tournees.map((t) => (
+                        <li key={t.id}>
+                          « {t.nom} » → « {nomsACote?.get(t.id)} »
+                        </li>
+                      ))}
+                    </ul>
+                    {res.avertissements.some((a) => a.includes('rue référencée introuvable')) && (
+                      <p className="etat-base-ligne">
+                        Les références de rue déjà introuvables dans la sauvegarde seront retirées.
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
             )}
-            {res.ok && analyse.vierge && (
+            {res.ok && (
               <button
                 type="button"
                 className="btn btn-primary btn-block"
                 disabled={busy}
                 onClick={() => setConfirmation(true)}
               >
-                RESTAURER CETTE SAUVEGARDE
+                {analyse.vierge ? 'RESTAURER CETTE SAUVEGARDE' : 'RESTAURER À CÔTÉ'}
               </button>
             )}
           </div>
@@ -237,12 +339,15 @@ export default function SauvegardeRestauration({ onBack, onRestaure }: Props) {
       {confirmation && res?.resume && (
         <div className="modal-backdrop" onClick={() => !busy && setConfirmation(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <p className="modal-text">Restaurer la sauvegarde ?</p>
+            <p className="modal-text">
+              {analyse?.vierge ? 'Restaurer la sauvegarde ?' : 'Restaurer à côté de vos données ?'}
+            </p>
             <p className="hint">
               {pluriel(res.resume.tournees.length, 'tournée')},{' '}
               {pluriel(res.resume.totalDestinataires, 'destinataire')} et{' '}
-              {pluriel(res.resume.totalRues, 'rue')} seront restaurés sur cet appareil. En cas de
-              problème, rien n’est modifié.
+              {pluriel(res.resume.totalRues, 'rue')} seront restaurés sur cet appareil
+              {analyse?.vierge ? '' : ', dans de nouvelles tournées. Vos tournées actuelles ne sont pas modifiées'}
+              . En cas de problème, rien n’est modifié.
             </p>
             <div className="form-actions">
               <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setConfirmation(false)}>

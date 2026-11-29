@@ -1,5 +1,6 @@
 import { lireToutesLesDonnees, type DonneesCompletes } from '../db/database';
-import { canonicalJSON, empreinte } from '../db/integrity';
+import { canonicalJSON } from '../db/integrity';
+import { empreinteDonnees, trierDonnees as trier } from '../db/empreintes';
 import { LONGUEUR_MAX_NOM_TOURNEE } from '../types/tournee';
 import { MAX_COLONNE, MIN_COLONNE } from '../types/person';
 import { cleanStored, normalizeText } from '../utils/normalizeText';
@@ -28,20 +29,7 @@ import { horodatage } from './importExport';
 export const FORMAT_SAUVEGARDE_COMPLETE = 'tri-courrier-sauvegarde-complete';
 export const VERSION_SAUVEGARDE_COMPLETE = 1;
 
-const parId = <T extends { id: string }>(a: T, b: T) => a.id.localeCompare(b.id);
-
-function trier(d: DonneesCompletes): DonneesCompletes {
-  return {
-    tournees: [...d.tournees].sort(parId),
-    rues: [...d.rues].sort(parId),
-    destinataires: [...d.destinataires].sort(parId),
-  };
-}
-
-export function empreinteDonnees(d: DonneesCompletes): string {
-  const t = trier(d);
-  return empreinte({ tournees: t.tournees, rues: t.rues, destinataires: t.destinataires });
-}
+export { empreinteDonnees };
 
 export interface ResumeTournee {
   id: string;

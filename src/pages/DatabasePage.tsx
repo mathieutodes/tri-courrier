@@ -88,6 +88,21 @@ export default function DatabasePage({
   const [view, setView] = useState<View>(
     openAdd ? { kind: 'add', tourneeId: tid } : openTournees ? { kind: 'tournees' } : { kind: 'list' },
   );
+
+  // Lien « Voir les détails » (bandeau lecture seule) vers #/database/tournees
+  // alors que cette page est DÉJÀ affichée : le composant n'est pas recréé,
+  // l'état initial ci-dessus ne suffit pas. On réagit donc au passage de
+  // `openTournees` à vrai (ajustement d'état pendant le rendu, motif
+  // recommandé par React), puis on consomme le lien pour qu'un nouveau clic
+  // change à nouveau l'adresse.
+  const [openTourneesPrecedent, setOpenTourneesPrecedent] = useState(openTournees);
+  if (openTournees !== openTourneesPrecedent) {
+    setOpenTourneesPrecedent(openTournees);
+    if (openTournees) setView({ kind: 'tournees' });
+  }
+  useEffect(() => {
+    if (openTournees) navigate('database');
+  }, [openTournees]);
   // Évite de ré-imposer la vue « Modifier » si l'utilisateur revient ensuite
   // volontairement sur la liste (Retour) : un ID donné n'est consommé qu'UNE
   // SEULE fois.

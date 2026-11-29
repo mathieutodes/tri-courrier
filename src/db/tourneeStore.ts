@@ -2,13 +2,16 @@ import { useSyncExternalStore } from 'react';
 import type { Tournee } from '../types/tournee';
 import {
   createTournee,
-  deleteTournee,
+  deleteTourneeVerifiee,
+  restaurerACote,
   getTourneeActiveId,
   listTournees,
   renameTournee,
   restaurerSurBaseVierge,
   setTourneeActiveId,
   type DonneesCompletes,
+  type EmpreintesAttendues,
+  type TourneeRestauree,
 } from './database';
 import { DataLayerError } from './errors';
 
@@ -180,7 +183,11 @@ export async function renommerTournee(tourneeId: string, nom: string): Promise<T
  * puis rechargés) : aucun écran ne reste sur une tournée supprimée.
  * La dernière tournée ne peut pas être supprimée.
  */
-export async function supprimerTournee(tourneeId: string, confirmationNom: string) {
+export async function supprimerTournee(
+  tourneeId: string,
+  confirmationNom: string,
+  attendu: EmpreintesAttendues,
+) {
   if (etat.tournees.length <= 1) {
     throw new DataLayerError('derniere-tournee', 'Impossible de supprimer la dernière tournée.');
   }
@@ -188,7 +195,8 @@ export async function supprimerTournee(tourneeId: string, confirmationNom: strin
     const autre = etat.tournees.find((t) => t.id !== tourneeId);
     if (autre) await changerTournee(autre.id);
   }
-  const resultat = await deleteTournee(tourneeId, confirmationNom);
+  // Empreintes revérifiées DANS la transaction de suppression.
+  const resultat = await deleteTourneeVerifiee(tourneeId, confirmationNom, attendu);
   await chargerTournees();
   return resultat;
 }
@@ -207,6 +215,20 @@ export async function restaurerSauvegarde(donnees: DonneesCompletes): Promise<vo
     if (etat.activeId) await setTourneeActiveId(etat.activeId).catch(() => {});
     await Promise.all([...participants].map((p) => p.apres()));
   }
+}
+
+/**
+ * Restauration « à côté » (base non vierge) : nouvelles tournées, rien de
+ * modifié dans l'existant ; la tournée active et ses données ne changent
+ * pas, seule la liste des tournées est rechargée.
+ */
+export async function restaurerACoteSynced(
+  donnees: DonneesCompletes,
+  date = new Date(),
+): Promise<TourneeRestauree[]> {
+  const resultat = await restaurerACote(donnees, date);
+  await chargerTournees();
+  return resultat;
 }
 
 /** Tests uniquement. */

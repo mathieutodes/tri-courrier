@@ -9,7 +9,9 @@ import { __migrationTestHooks } from './testHooks';
  * de migration n'est jamais effacée automatiquement.
  */
 export const BACKUP_DB_NAME = 'tri-courrier-sauvegardes';
-const BACKUP_DB_VERSION = 1;
+// v1 : store `sauvegardes` (copies d'avant migration)
+// v2 : ajout ADDITIF du store `copies` (copies complètes d'avant suppression)
+const BACKUP_DB_VERSION = 2;
 
 type Brut = Record<string, unknown>;
 
@@ -28,18 +30,92 @@ export interface SauvegardeMigration extends InstantaneDonnees {
   empreinte: string;
 }
 
+/**
+ * Copie de sécurité COMPLÈTE conservée sur l'appareil (fichier de
+ * sauvegarde complète, tel quel), créée avant une opération destructive.
+ * Récupérable depuis « Sauvegarde et restauration ». Jamais supprimée.
+ */
+export interface CopieSecurite {
+  id: string;
+  type: 'avant-suppression';
+  creeLe: string;
+  /** Contenu exact du fichier de sauvegarde complète (JSON). */
+  json: string;
+  /** Empreinte des données sauvegardées (voir db/empreintes.ts). */
+  empreinte: string;
+  /** Contexte lisible (ex. tournée dont la suppression est préparée). */
+  contexte: { tourneeId: string; nomTournee: string } | null;
+  resume: { tournees: number; destinataires: number; rues: number };
+}
+
 interface BackupDB extends DBSchema {
   sauvegardes: { key: string; value: SauvegardeMigration };
+  copies: { key: string; value: CopieSecurite };
 }
 
 function ouvrir(): Promise<IDBPDatabase<BackupDB>> {
   return openDB<BackupDB>(BACKUP_DB_NAME, BACKUP_DB_VERSION, {
     upgrade(db) {
+      // Strictement additif : rien n'est jamais supprimé ni vidé.
       if (!db.objectStoreNames.contains('sauvegardes')) {
         db.createObjectStore('sauvegardes', { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains('copies')) {
+        db.createObjectStore('copies', { keyPath: 'id' });
+      }
     },
   });
+}
+
+/**
+ * Enregistre une copie de sécurité complète puis la RELIT depuis une
+ * nouvelle connexion et la compare à l'identique. Lève une erreur si
+ * l'écriture ou la relecture échoue : l'opération protégée ne doit alors
+ * pas avoir lieu.
+ */
+export async function enregistrerCopieSecuriteVerifiee(
+  copie: Omit<CopieSecurite, 'id' | 'creeLe'>,
+): Promise<CopieSecurite> {
+  const creeLe = new Date().toISOString();
+  const complete: CopieSecurite = {
+    ...copie,
+    id: `${copie.type}_${creeLe}_${Math.random().toString(36).slice(2, 8)}`,
+    creeLe,
+  };
+  const db = await ouvrir();
+  try {
+    const tx = db.transaction('copies', 'readwrite');
+    await tx.store.add(complete);
+    await tx.done;
+  } finally {
+    db.close();
+  }
+  const relue = await lireCopieSecurite(complete.id);
+  if (__migrationTestHooks.corruptBackupReadback && relue) relue.json = '';
+  if (!relue || canonicalJSON(relue) !== canonicalJSON(complete)) {
+    throw new Error('La relecture de la copie de sécurité ne correspond pas à la copie enregistrée.');
+  }
+  return complete;
+}
+
+export async function lireCopieSecurite(id: string): Promise<CopieSecurite | undefined> {
+  const db = await ouvrir();
+  try {
+    return await db.get('copies', id);
+  } finally {
+    db.close();
+  }
+}
+
+/** Copies de sécurité de l'appareil, de la plus récente à la plus ancienne. */
+export async function listerCopiesSecurite(): Promise<CopieSecurite[]> {
+  const db = await ouvrir();
+  try {
+    const all = await db.getAll('copies');
+    return all.sort((a, b) => b.creeLe.localeCompare(a.creeLe));
+  } finally {
+    db.close();
+  }
 }
 
 /**

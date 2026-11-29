@@ -10,8 +10,10 @@ import {
 } from '../db/tourneeStore';
 import type { CompteurEnregistrements } from '../db/schema';
 import { LONGUEUR_MAX_NOM_TOURNEE, type Tournee } from '../types/tournee';
-import { exporterTourneeJSON, telechargerSauvegardeComplete } from '../services/exports';
+import { exporterTourneeJSON } from '../services/exports';
 import {
+  creerCopieAvantSuppression,
+  empreintesAttendues,
   useSauvegardeSession,
   verifierPrerequisSuppression,
   type PrerequisSuppression,
@@ -23,9 +25,11 @@ interface Props {
 }
 
 /**
- * Suppression activée : sauvegarde complète vérifiée + export de la tournée
- * exigés (et toujours à jour), puis deux confirmations (comptes, puis nom
- * exact). Jamais pour la dernière tournée.
+ * Suppression activée : copie de sécurité complète CONSERVÉE sur l'appareil
+ * (stockage séparé, relue et vérifiée) + export de la tournée avec
+ * confirmation qu'il a été enregistré, puis deux confirmations (comptes,
+ * puis nom exact). Empreintes revérifiées dans la transaction de
+ * suppression. Jamais pour la dernière tournée.
  */
 export const SUPPRESSION_TOURNEE_DISPONIBLE = true;
 
@@ -36,6 +40,8 @@ interface Suppression {
   prerequis: PrerequisSuppression | null;
   saisie: string;
   erreur: string | null;
+  /** L'utilisateur confirme avoir bien enregistré le fichier exporté. */
+  exportConserve: boolean;
 }
 
 function pluriel(n: number, mot: string): string {
@@ -106,22 +112,24 @@ export default function TourneeManager({ onBack }: Props) {
     const { tournee, saisie } = suppression;
     setBusy(true);
     try {
-      // Dernière vérification : rien n'a changé depuis la sauvegarde / l'export.
+      // Vérification complète (copie relue) ; les empreintes sont ensuite
+      // revérifiées DANS la transaction de suppression elle-même.
       const prerequis = await verifierPrerequisSuppression(tournee);
-      if (!prerequis.sauvegardeOk || !prerequis.exportOk) {
+      const attendu = empreintesAttendues(tournee.id);
+      if (!prerequis.copieOk || !prerequis.exportOk || !attendu) {
         setSuppression((s) =>
           s
             ? {
                 ...s,
                 etape: 1,
                 prerequis,
-                erreur: 'Les données ont changé depuis la sauvegarde : refaites la sauvegarde et l’export.',
+                erreur: 'Les données ont changé depuis la copie de sécurité : refaites la copie et l’export.',
               }
             : s,
         );
         return;
       }
-      const r = await supprimerTournee(tournee.id, saisie);
+      const r = await supprimerTournee(tournee.id, saisie, attendu);
       setSuppression(null);
       setMessage(
         `Tournée « ${tournee.nom} » supprimée (${pluriel(r.destinataires, 'destinataire')}, ${pluriel(r.rues, 'rue')}).`,
@@ -292,6 +300,7 @@ export default function TourneeManager({ onBack }: Props) {
                             prerequis: null,
                             saisie: '',
                             erreur: null,
+                            exportConserve: false,
                           })
                         }
                       >
@@ -375,17 +384,23 @@ export default function TourneeManager({ onBack }: Props) {
                 </p>
                 <p className="field-label">Avant de continuer :</p>
                 <ul className="suppression-prerequis">
-                  <li className={suppression.prerequis?.sauvegardeOk ? 'is-ok' : undefined}>
-                    {suppression.prerequis?.sauvegardeOk ? '✓ ' : '○ '}Sauvegarde complète vérifiée et à jour
-                    {!suppression.prerequis?.sauvegardeOk && (
+                  <li className={suppression.prerequis?.copieOk ? 'is-ok' : undefined}>
+                    {suppression.prerequis?.copieOk ? '✓ ' : '○ '}Copie de sécurité complète conservée sur
+                    cet appareil
+                    {!suppression.prerequis?.copieOk && (
                       <button
                         type="button"
                         className="btn btn-secondary btn-block"
                         disabled={busy}
-                        onClick={() => void action(() => telechargerSauvegardeComplete())}
+                        onClick={() => void action(() => creerCopieAvantSuppression(suppression.tournee))}
                       >
-                        TÉLÉCHARGER LA SAUVEGARDE COMPLÈTE
+                        CRÉER LA COPIE DE SÉCURITÉ
                       </button>
+                    )}
+                    {suppression.prerequis?.copieOk && (
+                      <span className="field-hint">
+                        Récupérable à tout moment dans « Sauvegarde et restauration ».
+                      </span>
                     )}
                   </li>
                   <li className={suppression.prerequis?.exportOk ? 'is-ok' : undefined}>
@@ -400,6 +415,16 @@ export default function TourneeManager({ onBack }: Props) {
                         EXPORTER CETTE TOURNÉE
                       </button>
                     )}
+                    {suppression.prerequis?.exportOk && (
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={suppression.exportConserve}
+                          onChange={(e) => setSuppression({ ...suppression, exportConserve: e.target.checked })}
+                        />
+                        <span>J’ai vérifié que le fichier exporté est bien enregistré (Fichiers › Téléchargements)</span>
+                      </label>
+                    )}
                   </li>
                 </ul>
                 {suppression.erreur && <p className="field-error">{suppression.erreur}</p>}
@@ -410,7 +435,12 @@ export default function TourneeManager({ onBack }: Props) {
                   <button
                     type="button"
                     className="btn btn-danger"
-                    disabled={busy || !suppression.prerequis?.sauvegardeOk || !suppression.prerequis?.exportOk}
+                    disabled={
+                      busy ||
+                      !suppression.prerequis?.copieOk ||
+                      !suppression.prerequis?.exportOk ||
+                      !suppression.exportConserve
+                    }
                     onClick={() => setSuppression({ ...suppression, etape: 2, saisie: '', erreur: null })}
                   >
                     CONTINUER
