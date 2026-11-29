@@ -7,12 +7,16 @@ import {
   deleteAllPersons,
   deletePerson,
   getPersons,
+  importerDansTournee,
   searchByNom,
   updatePerson,
+  type DestinationImport,
+  type ResultatImport,
 } from './database';
 import { DataLayerError } from './errors';
 import { refreshRues } from './rueStore';
 import {
+  chargerTournees,
   getTourneeActiveSnapshot,
   participerAuChangementDeTournee,
   resoudreTourneeActive,
@@ -193,6 +197,25 @@ export async function bulkImportPersonsSynced(
   const result = await bulkAddPersonsResolvingRues(tourneeId, inputs);
   await Promise.all([refreshPersons(), refreshRues()]);
   return result;
+}
+
+/**
+ * Import avec DESTINATION choisie (tournée existante, éventuellement autre
+ * que l'active, ou nouvelle tournée créée à la confirmation). Ajout
+ * uniquement, atomique (voir `importerDansTournee`). Les caches ne sont
+ * rechargés que si la destination est la tournée affichée.
+ */
+export async function importerDansTourneeSynced(
+  destination: DestinationImport,
+  inputs: PersonInput[],
+  ruesSupplementaires: string[] = [],
+): Promise<ResultatImport> {
+  const resultat = await importerDansTournee(destination, inputs, ruesSupplementaires);
+  if (resultat.tourneeCreee) await chargerTournees();
+  if (resultat.tourneeId === getTourneeActiveSnapshot()) {
+    await Promise.all([refreshPersons(), refreshRues()]);
+  }
+  return resultat;
 }
 
 /**

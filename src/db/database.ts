@@ -7,6 +7,9 @@ import { splitAdresse } from '../utils/adresse';
 import { normalizeStoredCivilDate } from '../utils/reexpedition';
 import { exigerEcrituresAutorisees, getDB } from './connection';
 import { DataLayerError } from './errors';
+import { comparerEnregistrements, verifierRelations } from './integrity';
+import { __migrationTestHooks } from './testHooks';
+import { cleDoublon } from '../utils/doublons';
 import {
   META_TOURNEE_ACTIVE,
   newId,
@@ -437,10 +440,76 @@ export async function deleteRue(tourneeId: string, id: string): Promise<void> {
 }
 
 /**
- * Import : ajoute plusieurs personnes dans UNE tournée en résolvant leur rue
- * à partir de l'adresse, UNIQUEMENT parmi les rues de cette tournée (les rues
- * manquantes y sont créées, dédupliquées par nom normalisé). Tout se fait en
- * une seule transaction : soit tout est enregistré, soit rien.
+ * Cœur de l'import, DANS une transaction fournie : ajoute des personnes dans
+ * UNE tournée en résolvant leur rue à partir de l'adresse, UNIQUEMENT parmi
+ * les rues de cette tournée (les rues manquantes y sont créées, dédupliquées
+ * par nom normalisé). `ruesSupplementaires` : noms de rues à créer même sans
+ * destinataire (rues d'un export JSON de tournée).
+ */
+async function ajouterEnResolvantLesRues(
+  tx: Tx<'readwrite'>,
+  tourneeId: string,
+  inputs: PersonInput[],
+  ruesSupplementaires: string[] = [],
+): Promise<{ count: number; ruesCreated: number }> {
+  const rueStore = tx.objectStore('rues');
+  const personStore = tx.objectStore('persons');
+
+  const existingRues = await rueStore.index('tourneeId').getAll(tourneeId);
+  const byNormalizedNom = new Map<string, StoredRue>();
+  for (const rue of existingRues) byNormalizedNom.set(rue.nomNormalise, rue);
+
+  interface PendingLink {
+    index: number;
+    numeroRue: number;
+    norm: string;
+  }
+  const pending: PendingLink[] = [];
+  // Normalisé -> nom "propre" à créer (1ʳᵉ orthographe rencontrée dans le lot).
+  const toCreate = new Map<string, string>();
+
+  inputs.forEach((input, index) => {
+    if (input.rueId !== null) return; // déjà résolu (vérifié plus bas)
+    const split = splitAdresse(input.adresse);
+    if (!split) return; // adresse non décomposable : jamais bloquant
+    const norm = normalizeText(split.rueNom);
+    pending.push({ index, numeroRue: split.numeroRue, norm });
+    if (!byNormalizedNom.has(norm) && !toCreate.has(norm)) {
+      toCreate.set(norm, split.rueNom);
+    }
+  });
+  for (const nom of ruesSupplementaires) {
+    const propre = cleanStored(nom ?? '');
+    if (propre === '') continue;
+    const norm = normalizeText(propre);
+    if (!byNormalizedNom.has(norm) && !toCreate.has(norm)) toCreate.set(norm, propre);
+  }
+
+  for (const [norm, nom] of toCreate) {
+    const stored = toStoredRue({ id: newId(), nom }, tourneeId);
+    await rueStore.put(stored);
+    byNormalizedNom.set(norm, stored);
+  }
+
+  const resolved = inputs.slice();
+  for (const { index, numeroRue, norm } of pending) {
+    const rue = byNormalizedNom.get(norm);
+    if (!rue) continue; // garde-fou : ne devrait jamais arriver
+    resolved[index] = { ...resolved[index], numeroRue, rueId: rue.id };
+  }
+
+  for (const input of resolved) {
+    exigerMemeTournee(input as { tourneeId?: string }, tourneeId);
+    await verifierRue(tx, tourneeId, input.rueId);
+    await personStore.put(toStored({ ...input, id: newId(), tourneeId }, tourneeId));
+  }
+
+  return { count: resolved.length, ruesCreated: toCreate.size };
+}
+
+/**
+ * Import : ajoute plusieurs personnes dans UNE tournée existante (voir
+ * `ajouterEnResolvantLesRues`). Une seule transaction : tout ou rien.
  */
 export async function bulkAddPersonsResolvingRues(
   tourneeId: string,
@@ -450,53 +519,202 @@ export async function bulkAddPersonsResolvingRues(
   exigerEcrituresAutorisees();
   return transaction(['tournees', 'persons', 'rues'], 'readwrite', async (tx) => {
     await exigerTournee(tx, tourneeId);
-    const rueStore = tx.objectStore('rues');
-    const personStore = tx.objectStore('persons');
+    return ajouterEnResolvantLesRues(tx, tourneeId, inputs);
+  });
+}
 
-    const existingRues = await rueStore.index('tourneeId').getAll(tourneeId);
-    const byNormalizedNom = new Map<string, StoredRue>();
-    for (const rue of existingRues) byNormalizedNom.set(rue.nomNormalise, rue);
+/** Destination d'un import : tournée existante, ou nouvelle tournée à créer. */
+export type DestinationImport =
+  | { kind: 'existante'; tourneeId: string }
+  | { kind: 'nouvelle'; nom: string };
 
-    interface PendingLink {
-      index: number;
-      numeroRue: number;
-      norm: string;
+export interface ResultatImport {
+  tourneeId: string;
+  /** Destinataires réellement ajoutés. */
+  count: number;
+  ruesCreated: number;
+  /** Doublons découverts AU MOMENT de la confirmation (données changées depuis l'aperçu). */
+  doublonsIgnores: number;
+  tourneeCreee: boolean;
+}
+
+/**
+ * Import standard (AJOUT uniquement, jamais de remplacement) vers une
+ * destination. UNE SEULE transaction, atomique :
+ *  - nouvelle tournée : créée ICI, seulement si l'import va jusqu'au bout ;
+ *  - doublons revérifiés dans la tournée de destination (nom + prénom +
+ *    adresse), y compris au sein du fichier ;
+ *  - rues rapprochées / créées dans la tournée de destination uniquement.
+ * Aucune autre tournée n'est lue ni modifiée.
+ */
+export async function importerDansTournee(
+  destination: DestinationImport,
+  inputs: PersonInput[],
+  ruesSupplementaires: string[] = [],
+): Promise<ResultatImport> {
+  exigerEcrituresAutorisees();
+  if (destination.kind === 'existante') exigerIdTournee(destination.tourneeId);
+  const nomNouvelle = destination.kind === 'nouvelle' ? nettoyerNomTournee(destination.nom) : '';
+  return transaction(['tournees', 'persons', 'rues'], 'readwrite', async (tx) => {
+    let tourneeId: string;
+    if (destination.kind === 'existante') {
+      tourneeId = (await exigerTournee(tx, destination.tourneeId)).id;
+    } else {
+      const stored: StoredTournee = {
+        id: newId(),
+        nom: nomNouvelle,
+        nomNormalise: normalizeText(nomNouvelle),
+        creeLe: new Date().toISOString(),
+      };
+      await exigerNomLibre(tx, stored.nomNormalise, null);
+      await tx.objectStore('tournees').add(stored);
+      tourneeId = stored.id;
     }
-    const pending: PendingLink[] = [];
-    // Normalisé -> nom "propre" à créer (1ʳᵉ orthographe rencontrée dans le lot).
-    const toCreate = new Map<string, string>();
 
-    inputs.forEach((input, index) => {
-      if (input.rueId !== null) return; // déjà résolu (vérifié plus bas)
-      const split = splitAdresse(input.adresse);
-      if (!split) return; // adresse non décomposable : jamais bloquant
-      const norm = normalizeText(split.rueNom);
-      pending.push({ index, numeroRue: split.numeroRue, norm });
-      if (!byNormalizedNom.has(norm) && !toCreate.has(norm)) {
-        toCreate.set(norm, split.rueNom);
+    const existants = await tx.objectStore('persons').index('tourneeId').getAll(tourneeId);
+    const vus = new Set(existants.map((p) => cleDoublon(p.nom, p.prenom, p.adresse)));
+    const aAjouter: PersonInput[] = [];
+    let doublonsIgnores = 0;
+    for (const input of inputs) {
+      const cle = cleDoublon(input.nom, input.prenom, input.adresse);
+      if (vus.has(cle)) {
+        doublonsIgnores++;
+        continue;
       }
+      vus.add(cle);
+      aAjouter.push(input);
+    }
+
+    const { count, ruesCreated } = await ajouterEnResolvantLesRues(
+      tx,
+      tourneeId,
+      aAjouter,
+      ruesSupplementaires,
+    );
+    if (__migrationTestHooks.failDuringImport) {
+      throw new Error('Panne simulée pendant l’import');
+    }
+    return { tourneeId, count, ruesCreated, doublonsIgnores, tourneeCreee: destination.kind === 'nouvelle' };
+  });
+}
+
+// ---------- Sauvegarde complète / restauration ----------
+
+export interface DonneesCompletes {
+  tournees: Tournee[];
+  rues: (Rue & { tourneeId: string })[];
+  destinataires: (Person & { tourneeId: string })[];
+}
+
+/** Lecture COHÉRENTE de toute la base (une seule transaction en lecture). */
+export async function lireToutesLesDonnees(): Promise<DonneesCompletes> {
+  return transaction(['tournees', 'persons', 'rues'], 'readonly', async (tx) => {
+    const [tournees, persons, rues] = await Promise.all([
+      tx.objectStore('tournees').getAll(),
+      tx.objectStore('persons').getAll(),
+      tx.objectStore('rues').getAll(),
+    ]);
+    const parId = <T extends { id: string }>(a: T, b: T) => a.id.localeCompare(b.id);
+    return {
+      tournees: tournees.map(fromStoredTournee).sort(parId),
+      rues: rues.map((r) => fromStoredRue(r) as Rue & { tourneeId: string }).sort(parId),
+      destinataires: persons.map((p) => fromStored(p) as Person & { tourneeId: string }).sort(parId),
+    };
+  });
+}
+
+/**
+ * Base « vierge » : aucun destinataire, aucune rue. Les tournées éventuelles
+ * sont toutes vides (ex. « Tournée principale » d'une installation neuve).
+ */
+export async function estBaseVierge(): Promise<{ vierge: boolean; tourneesVides: Tournee[] }> {
+  return transaction(['tournees', 'persons', 'rues'], 'readonly', async (tx) => {
+    const [nbPersons, nbRues, tournees] = await Promise.all([
+      tx.objectStore('persons').count(),
+      tx.objectStore('rues').count(),
+      tx.objectStore('tournees').getAll(),
+    ]);
+    return { vierge: nbPersons === 0 && nbRues === 0, tourneesVides: tournees.map(fromStoredTournee) };
+  });
+}
+
+/**
+ * Restauration COMPLÈTE sur une base VIERGE uniquement (sinon refus) :
+ * les tournées vides existantes sont remplacées par celles de la sauvegarde,
+ * puis tournées, rues et destinataires sont écrits avec LEURS identifiants.
+ * Une seule transaction : relecture et comparaison champ par champ, contrôle
+ * des relations ; la moindre différence annule tout.
+ * Le contenu doit avoir été validé au préalable (`analyserSauvegarde`).
+ */
+export async function restaurerSurBaseVierge(donnees: DonneesCompletes): Promise<void> {
+  exigerEcrituresAutorisees();
+  await transaction(['tournees', 'persons', 'rues', 'meta'], 'readwrite', async (tx) => {
+    const [nbPersons, nbRues] = await Promise.all([
+      tx.objectStore('persons').count(),
+      tx.objectStore('rues').count(),
+    ]);
+    if (nbPersons !== 0 || nbRues !== 0) {
+      throw new DataLayerError(
+        'restauration-refusee',
+        'La base contient déjà des données : la restauration complète n’est possible que sur une base vierge.',
+      );
+    }
+    // Tournées existantes : toutes vides (vérifié ci-dessus) -> remplacées.
+    for (const id of await tx.objectStore('tournees').getAllKeys()) {
+      await tx.objectStore('tournees').delete(id);
+    }
+    for (const t of donnees.tournees) {
+      await tx.objectStore('tournees').add({ ...t, nomNormalise: normalizeText(t.nom) });
+    }
+    for (const r of donnees.rues) {
+      await tx.objectStore('rues').add(toStoredRue(r, r.tourneeId));
+    }
+    for (const p of donnees.destinataires) {
+      await tx.objectStore('persons').add(toStored(p, p.tourneeId));
+    }
+    if (__migrationTestHooks.failDuringRestore) {
+      throw new Error('Panne simulée pendant la restauration');
+    }
+
+    // Vérification : relecture complète = sauvegarde, champ par champ.
+    const [tournees, persons, rues] = await Promise.all([
+      tx.objectStore('tournees').getAll(),
+      tx.objectStore('persons').getAll(),
+      tx.objectStore('rues').getAll(),
+    ]);
+    const ecarts = [
+      ...comparerEnregistrements(
+        'Tournée',
+        donnees.tournees as unknown as Record<string, unknown>[],
+        tournees.map(fromStoredTournee) as unknown as Record<string, unknown>[],
+      ),
+      ...comparerEnregistrements(
+        'Rue',
+        donnees.rues as unknown as Record<string, unknown>[],
+        rues.map(fromStoredRue) as unknown as Record<string, unknown>[],
+      ),
+      ...comparerEnregistrements(
+        'Destinataire',
+        donnees.destinataires as unknown as Record<string, unknown>[],
+        persons.map(fromStored) as unknown as Record<string, unknown>[],
+      ),
+    ];
+    if (ecarts.length > 0) {
+      throw new DataLayerError('restauration-refusee', `Vérification échouée : ${ecarts.slice(0, 5).join(' ; ')}`);
+    }
+    const rapport = verifierRelations({
+      tournees: tournees as unknown as Record<string, unknown>[],
+      persons: persons as unknown as Record<string, unknown>[],
+      rues: rues as unknown as Record<string, unknown>[],
     });
-
-    for (const [norm, nom] of toCreate) {
-      const stored = toStoredRue({ id: newId(), nom }, tourneeId);
-      await rueStore.put(stored);
-      byNormalizedNom.set(norm, stored);
+    if (rapport.erreurs.length > 0) {
+      throw new DataLayerError(
+        'restauration-refusee',
+        `Relations invalides : ${rapport.erreurs.map((e) => e.detail).join(' ; ')}`,
+      );
     }
-
-    const resolved = inputs.slice();
-    for (const { index, numeroRue, norm } of pending) {
-      const rue = byNormalizedNom.get(norm);
-      if (!rue) continue; // garde-fou : ne devrait jamais arriver
-      resolved[index] = { ...resolved[index], numeroRue, rueId: rue.id };
-    }
-
-    for (const input of resolved) {
-      exigerMemeTournee(input as { tourneeId?: string }, tourneeId);
-      await verifierRue(tx, tourneeId, input.rueId);
-      await personStore.put(toStored({ ...input, id: newId(), tourneeId }, tourneeId));
-    }
-
-    return { count: resolved.length, ruesCreated: toCreate.size };
+    // La tournée active mémorisée n'existe plus : repli automatique au chargement.
+    await tx.objectStore('meta').delete(META_TOURNEE_ACTIVE);
   });
 }
 

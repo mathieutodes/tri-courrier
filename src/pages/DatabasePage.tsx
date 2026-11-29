@@ -4,7 +4,6 @@ import {
   addPersonSynced,
   arePersonsLoaded,
   bulkAddPersonsSynced,
-  bulkImportPersonsSynced,
   deleteAllPersonsSynced,
   deletePersonSynced,
   ensurePersonsLoaded,
@@ -28,14 +27,10 @@ import type { Person, PersonInput } from '../types/person';
 import type { Rue } from '../types/rue';
 import { normalizeText } from '../utils/normalizeText';
 import { buildAddressOptions, filterPersonsByAddresses } from '../utils/addressFilter';
-import {
-  buildImportPreview,
-  downloadFile,
-  personsToCSV,
-  personsToJSON,
-  timestampedName,
-  type ImportPreview,
-} from '../services/importExport';
+import { ErreurFichierImport, lireFichierImport, type FichierImport } from '../services/importExport';
+import { exporterTourneeCSV, exporterTourneeJSON } from '../services/exports';
+import ImportView from '../components/ImportView';
+import SauvegardeRestauration from '../components/SauvegardeRestauration';
 import PersonForm from '../components/PersonForm';
 import RueManager from '../components/RueManager';
 import AddressFilterModal from '../components/AddressFilterModal';
@@ -55,7 +50,9 @@ type View =
   | { kind: 'edit'; tourneeId: string; person: Person; autoFocusRemarque?: boolean }
   | { kind: 'rues' }
   | { kind: 'tournees' }
-  | { kind: 'import'; tourneeId: string; preview: ImportPreview };
+  | { kind: 'sauvegarde' }
+  // L'import choisit lui-même sa tournée de destination (voir ImportView).
+  | { kind: 'import'; fichier: FichierImport; nomFichier: string };
 
 function fullName(p: Person): string {
   return p.prenom ? `${p.nom} ${p.prenom}` : p.nom;
@@ -273,46 +270,35 @@ export default function DatabasePage({
     if (!file) return;
     setImportBusy(true);
     try {
-      // v3 : doublons recherchés dans la tournée active uniquement.
-      const preview = await buildImportPreview(file, tid);
-      setView({ kind: 'import', tourneeId: tid, preview });
-    } catch {
-      flash('Impossible de lire ce fichier CSV.');
+      // Lecture et vérification du fichier (CSV ou JSON) ; la destination et
+      // les doublons sont traités dans l'écran d'aperçu.
+      const fichier = await lireFichierImport(file);
+      setView({ kind: 'import', fichier, nomFichier: file.name });
+    } catch (err) {
+      flash(err instanceof ErreurFichierImport ? err.message : 'Impossible de lire ce fichier.');
     } finally {
       setImportBusy(false);
     }
   }
 
-  async function confirmImport() {
-    if (view.kind !== 'import') return;
-    const { toImport, duplicateCount } = view.preview;
-    // Résout / crée automatiquement les rues détectées dans les adresses
-    // importées (dédupliquées, jamais de doublon) — voir personStore.ts.
-    let ruesCreated: number;
+  // Exports de la tournée ACTIVE, relus dans IndexedDB (nom de tournée et
+  // date dans le nom du fichier).
+  async function exportCSV() {
+    if (!tourneeActive) return;
     try {
-      ({ ruesCreated } = await bulkImportPersonsSynced(view.tourneeId, toImport));
+      await exporterTourneeCSV(tourneeActive);
     } catch (e) {
       flash(messageErreur(e));
-      return;
     }
-    setView({ kind: 'list' });
-    flash(
-      `${toImport.length} personne(s) importée(s)` +
-        (duplicateCount > 0 ? `, ${duplicateCount} doublon(s) ignoré(s)` : '') +
-        (ruesCreated > 0 ? `, ${ruesCreated} nouvelle(s) rue(s) créée(s).` : '.'),
-    );
   }
 
-  function exportCSV() {
-    downloadFile(timestampedName('tri-courrier', 'csv'), personsToCSV(persons), 'text/csv');
-  }
-
-  function exportJSON() {
-    downloadFile(
-      timestampedName('tri-courrier', 'json'),
-      personsToJSON(persons),
-      'application/json',
-    );
+  async function exportJSON() {
+    if (!tourneeActive) return;
+    try {
+      await exporterTourneeJSON(tourneeActive);
+    } catch (e) {
+      flash(messageErreur(e));
+    }
   }
 
   async function loadDemo() {
@@ -392,76 +378,29 @@ export default function DatabasePage({
     return <TourneeManager onBack={() => setView({ kind: 'list' })} />;
   }
 
-  if (view.kind === 'import') {
-    const { preview } = view;
+  if (view.kind === 'sauvegarde') {
     return (
-      <div className="screen">
-        <header className="appbar">
-          <button
-            type="button"
-            className="appbar-back"
-            onClick={() => setView({ kind: 'list' })}
-          >
-            <BackIcon size={20} />
-            <span>Retour</span>
-          </button>
-          <span className="appbar-title">Aperçu de l'import</span>
-        </header>
-        <div className="screen-body">
-          <p className="db-tournee-ligne">
-            Tournée de destination{' '}
-            <strong className="db-tournee-nom">
-              {tournees.find((t) => t.id === view.tourneeId)?.nom ?? ''}
-            </strong>
-          </p>
-          {message && <div className="toast">{message}</div>}
-          <ul className="import-summary">
-            <li>Personnes détectées : {preview.total}</li>
-            <li>Lignes valides : {preview.validCount}</li>
-            <li>Lignes invalides : {preview.invalidCount}</li>
-            <li>Doublons : {preview.duplicateCount}</li>
-          </ul>
+      <SauvegardeRestauration
+        onBack={() => setView({ kind: 'list' })}
+        onRestaure={(texte) => {
+          setView({ kind: 'list' });
+          flash(texte);
+        }}
+      />
+    );
+  }
 
-          {preview.rows.some((r) => r.status !== 'valid') && (
-            <div className="import-rows">
-              {preview.rows
-                .filter((r) => r.status !== 'valid')
-                .map((r) => (
-                  <div key={r.line} className={`import-row import-row-${r.status}`}>
-                    <span className="import-row-line">Ligne {r.line}</span>{' '}
-                    <span>
-                      {r.display.nom} {r.display.prenom} — {r.display.adresse}
-                    </span>
-                    <span className="import-row-tag">
-                      {r.status === 'duplicate' ? 'doublon ignoré' : 'invalide'}
-                    </span>
-                    {r.errors.length > 0 && (
-                      <span className="import-row-errors">{r.errors.join(' ')}</span>
-                    )}
-                  </div>
-                ))}
-            </div>
-          )}
-
-          <div className="form-actions">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setView({ kind: 'list' })}
-            >
-              ANNULER
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void confirmImport()}
-              disabled={preview.toImport.length === 0}
-            >
-              IMPORTER ({preview.toImport.length})
-            </button>
-          </div>
-        </div>
-      </div>
+  if (view.kind === 'import') {
+    return (
+      <ImportView
+        fichier={view.fichier}
+        nomFichier={view.nomFichier}
+        onAnnuler={() => setView({ kind: 'list' })}
+        onTermine={(texte) => {
+          setView({ kind: 'list' });
+          flash(texte);
+        }}
+      />
     );
   }
 
@@ -626,18 +565,29 @@ export default function DatabasePage({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".csv,text/csv"
+                accept=".csv,text/csv,.json,application/json"
                 onChange={(e) => void handleFileChosen(e)}
                 hidden
               />
             </label>
-            <button type="button" className="btn btn-secondary" onClick={exportCSV}>
+            <button type="button" className="btn btn-secondary" onClick={() => void exportCSV()}>
               EXPORT CSV
             </button>
-            <button type="button" className="btn btn-secondary" onClick={exportJSON}>
+            <button type="button" className="btn btn-secondary" onClick={() => void exportJSON()}>
               EXPORT JSON
             </button>
           </div>
+          <p className="hint">
+            Les exports concernent la tournée « {nomTournee} ». L’import (CSV ou JSON) demande la
+            tournée de destination.
+          </p>
+          <button
+            type="button"
+            className="btn btn-secondary btn-block"
+            onClick={() => setView({ kind: 'sauvegarde' })}
+          >
+            SAUVEGARDE ET RESTAURATION
+          </button>
           {importBusy && <p className="hint">Lecture du fichier…</p>}
           {import.meta.env.DEV && (
             <button type="button" className="btn btn-ghost" onClick={() => void loadDemo()}>

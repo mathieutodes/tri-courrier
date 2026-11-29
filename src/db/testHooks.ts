@@ -11,4 +11,8 @@ export const __migrationTestHooks: {
   corruptBackupReadback?: boolean;
   /** Lève une erreur APRÈS les écritures de migration, avant le journal. */
   failAfterMigrationWrites?: boolean;
+  /** Lève une erreur après les écritures d'un import (atomicité). */
+  failDuringImport?: boolean;
+  /** Lève une erreur après les écritures d'une restauration (atomicité). */
+  failDuringRestore?: boolean;
 } = {};

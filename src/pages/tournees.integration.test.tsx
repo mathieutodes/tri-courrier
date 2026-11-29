@@ -248,7 +248,7 @@ describe('Base de données — cloisonnement de tous les écrans', () => {
 });
 
 describe('Gérer les tournées', () => {
-  it('liste : nom, destinataires, rues, tournée active ; suppression désactivée', async () => {
+  it('liste : nom, destinataires, rues, tournée active ; suppression proposée', async () => {
     await preparer();
     render(<DatabasePage openTournees />);
     expect((await screen.findAllByText('2 destinataires · 1 rue')).length).toBe(2);
@@ -260,10 +260,11 @@ describe('Gérer les tournées', () => {
     expect(within(t22).queryByText('TOURNÉE ACTIVE')).toBeNull();
     await waitFor(() => expect(within(t22).getByText('2 destinataires · 1 rue')).not.toBeNull());
 
+    // Suppression activée (plusieurs tournées) mais encadrée : voir les tests dédiés.
     for (const bouton of screen.getAllByRole('button', { name: 'Supprimer' })) {
-      expect((bouton as HTMLButtonElement).disabled).toBe(true);
+      expect((bouton as HTMLButtonElement).disabled).toBe(false);
     }
-    expect(screen.getByText(/La suppression d’une tournée sera disponible après/)).not.toBeNull();
+    expect(screen.getByText(/exige une sauvegarde complète vérifiée et l’export de la tournée/)).not.toBeNull();
   });
 
   it('création avec un nom libre ; doublon refusé avec un message clair', async () => {

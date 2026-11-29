@@ -2232,3 +2232,29 @@ body.app-lecture-seule .home {
 body.app-lecture-seule .home-add-btn {
   bottom: calc(var(--safe-bottom) + 110px);
 }
+
+/* Import / sauvegarde / suppression de tournée (V2). */
+.btn-file.is-disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.suppression-prerequis {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+.suppression-prerequis li.is-ok {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.suppression-prerequis .btn {
+  margin-top: 6px;
+}

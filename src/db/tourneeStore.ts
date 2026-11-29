@@ -2,10 +2,13 @@ import { useSyncExternalStore } from 'react';
 import type { Tournee } from '../types/tournee';
 import {
   createTournee,
+  deleteTournee,
   getTourneeActiveId,
   listTournees,
   renameTournee,
+  restaurerSurBaseVierge,
   setTourneeActiveId,
+  type DonneesCompletes,
 } from './database';
 import { DataLayerError } from './errors';
 
@@ -169,6 +172,41 @@ export async function renommerTournee(tourneeId: string, nom: string): Promise<T
   const t = await renameTournee(tourneeId, nom);
   await chargerTournees();
   return t;
+}
+
+/**
+ * Supprime une tournée (nom exact exigé par la couche de données). Si c'est
+ * la tournée active, on bascule D'ABORD sur une autre tournée (caches vidés
+ * puis rechargés) : aucun écran ne reste sur une tournée supprimée.
+ * La dernière tournée ne peut pas être supprimée.
+ */
+export async function supprimerTournee(tourneeId: string, confirmationNom: string) {
+  if (etat.tournees.length <= 1) {
+    throw new DataLayerError('derniere-tournee', 'Impossible de supprimer la dernière tournée.');
+  }
+  if (tourneeId === etat.activeId) {
+    const autre = etat.tournees.find((t) => t.id !== tourneeId);
+    if (autre) await changerTournee(autre.id);
+  }
+  const resultat = await deleteTournee(tourneeId, confirmationNom);
+  await chargerTournees();
+  return resultat;
+}
+
+/**
+ * Restauration complète sur base vierge : caches vidés, restauration
+ * atomique, puis rechargement (la tournée active devient la première de la
+ * sauvegarde par ordre alphabétique) et mémorisation de ce choix.
+ */
+export async function restaurerSauvegarde(donnees: DonneesCompletes): Promise<void> {
+  for (const p of participants) p.avant();
+  try {
+    await restaurerSurBaseVierge(donnees);
+  } finally {
+    await chargerTournees().catch(() => {});
+    if (etat.activeId) await setTourneeActiveId(etat.activeId).catch(() => {});
+    await Promise.all([...participants].map((p) => p.apres()));
+  }
 }
 
 /** Tests uniquement. */

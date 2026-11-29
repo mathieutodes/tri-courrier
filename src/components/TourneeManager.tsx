@@ -2,17 +2,41 @@ import { useEffect, useState } from 'react';
 import { countTournee } from '../db/database';
 import { listerSauvegardes } from '../db/backupStore';
 import { messageErreur, useEtatBase } from '../db/messages';
-import { creerTournee, renommerTournee, useTourneesState } from '../db/tourneeStore';
+import {
+  creerTournee,
+  renommerTournee,
+  supprimerTournee,
+  useTourneesState,
+} from '../db/tourneeStore';
 import type { CompteurEnregistrements } from '../db/schema';
-import { LONGUEUR_MAX_NOM_TOURNEE } from '../types/tournee';
+import { LONGUEUR_MAX_NOM_TOURNEE, type Tournee } from '../types/tournee';
+import { exporterTourneeJSON, telechargerSauvegardeComplete } from '../services/exports';
+import {
+  useSauvegardeSession,
+  verifierPrerequisSuppression,
+  type PrerequisSuppression,
+} from '../services/sauvegardeSession';
 import { BackIcon, RouteIcon } from './icons';
 
 interface Props {
   onBack: () => void;
 }
 
-/** Suppression désactivée tant que l'export JSON complet par tournée et sa restauration n'existent pas. */
-export const SUPPRESSION_TOURNEE_DISPONIBLE = false;
+/**
+ * Suppression activée : sauvegarde complète vérifiée + export de la tournée
+ * exigés (et toujours à jour), puis deux confirmations (comptes, puis nom
+ * exact). Jamais pour la dernière tournée.
+ */
+export const SUPPRESSION_TOURNEE_DISPONIBLE = true;
+
+interface Suppression {
+  tournee: Tournee;
+  etape: 1 | 2;
+  compte: CompteurEnregistrements | null;
+  prerequis: PrerequisSuppression | null;
+  saisie: string;
+  erreur: string | null;
+}
 
 function pluriel(n: number, mot: string): string {
   return `${n} ${mot}${n > 1 ? 's' : ''}`;
@@ -43,6 +67,71 @@ export default function TourneeManager({ onBack }: Props) {
   const [editingNom, setEditingNom] = useState('');
   const [erreurRenommage, setErreurRenommage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [suppression, setSuppression] = useState<Suppression | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const versionSession = useSauvegardeSession();
+  const suppressionTourneeId = suppression?.tournee.id ?? null;
+
+  // Prérequis recalculés à l'ouverture et après chaque sauvegarde / export.
+  useEffect(() => {
+    if (!suppression) return;
+    let annule = false;
+    void Promise.all([verifierPrerequisSuppression(suppression.tournee), countTournee(suppression.tournee.id)])
+      .then(([prerequis, compte]) => {
+        if (!annule) setSuppression((s) => (s ? { ...s, prerequis, compte } : s));
+      })
+      .catch((e: unknown) => {
+        if (!annule) setSuppression((s) => (s ? { ...s, erreur: messageErreur(e) } : s));
+      });
+    return () => {
+      annule = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [suppressionTourneeId, versionSession]);
+
+  async function action(travail: () => Promise<unknown>) {
+    setBusy(true);
+    setSuppression((s) => (s ? { ...s, erreur: null } : s));
+    try {
+      await travail();
+    } catch (e) {
+      setSuppression((s) => (s ? { ...s, erreur: e instanceof Error ? e.message : messageErreur(e) } : s));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function supprimerDefinitivement() {
+    if (!suppression) return;
+    const { tournee, saisie } = suppression;
+    setBusy(true);
+    try {
+      // Dernière vérification : rien n'a changé depuis la sauvegarde / l'export.
+      const prerequis = await verifierPrerequisSuppression(tournee);
+      if (!prerequis.sauvegardeOk || !prerequis.exportOk) {
+        setSuppression((s) =>
+          s
+            ? {
+                ...s,
+                etape: 1,
+                prerequis,
+                erreur: 'Les données ont changé depuis la sauvegarde : refaites la sauvegarde et l’export.',
+              }
+            : s,
+        );
+        return;
+      }
+      const r = await supprimerTournee(tournee.id, saisie);
+      setSuppression(null);
+      setMessage(
+        `Tournée « ${tournee.nom} » supprimée (${pluriel(r.destinataires, 'destinataire')}, ${pluriel(r.rues, 'rue')}).`,
+      );
+    } catch (e) {
+      setSuppression((s) => (s ? { ...s, erreur: messageErreur(e) } : s));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     let annule = false;
@@ -123,6 +212,8 @@ export default function TourneeManager({ onBack }: Props) {
           {erreurCreation && <span className="field-error">{erreurCreation}</span>}
         </form>
 
+        {message && <div className="toast">{message}</div>}
+
         <p className="section-label">{pluriel(tournees.length, 'tournée')}</p>
 
         <ul className="card-list">
@@ -192,10 +283,16 @@ export default function TourneeManager({ onBack }: Props) {
                         type="button"
                         className="link-btn danger"
                         disabled={!SUPPRESSION_TOURNEE_DISPONIBLE || derniere}
-                        title={
-                          derniere
-                            ? 'La dernière tournée ne peut pas être supprimée.'
-                            : 'Bientôt disponible'
+                        title={derniere ? 'La dernière tournée ne peut pas être supprimée.' : undefined}
+                        onClick={() =>
+                          setSuppression({
+                            tournee: t,
+                            etape: 1,
+                            compte: null,
+                            prerequis: null,
+                            saisie: '',
+                            erreur: null,
+                          })
                         }
                       >
                         Supprimer
@@ -211,8 +308,7 @@ export default function TourneeManager({ onBack }: Props) {
           {derniere
             ? 'La dernière tournée ne peut jamais être supprimée. '
             : ''}
-          La suppression d’une tournée sera disponible après la mise en place de la sauvegarde
-          complète par tournée et de sa restauration.
+          Supprimer une tournée exige une sauvegarde complète vérifiée et l’export de la tournée.
         </p>
 
         <div className="form-card card etat-base-card">
@@ -264,6 +360,100 @@ export default function TourneeManager({ onBack }: Props) {
           )}
         </div>
       </div>
+
+      {suppression && (
+        <div className="modal-backdrop" onClick={() => !busy && setSuppression(null)}>
+          <div className="modal" role="dialog" aria-label="Supprimer une tournée" onClick={(e) => e.stopPropagation()}>
+            {suppression.etape === 1 ? (
+              <>
+                <p className="modal-text">Supprimer la tournée « {suppression.tournee.nom} » ?</p>
+                <p className="hint">
+                  {suppression.compte
+                    ? `${pluriel(suppression.compte.destinataires, 'destinataire')} et ${pluriel(suppression.compte.rues, 'rue')} seront supprimés définitivement.`
+                    : 'Comptage…'}{' '}
+                  Les autres tournées ne sont pas concernées.
+                </p>
+                <p className="field-label">Avant de continuer :</p>
+                <ul className="suppression-prerequis">
+                  <li className={suppression.prerequis?.sauvegardeOk ? 'is-ok' : undefined}>
+                    {suppression.prerequis?.sauvegardeOk ? '✓ ' : '○ '}Sauvegarde complète vérifiée et à jour
+                    {!suppression.prerequis?.sauvegardeOk && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-block"
+                        disabled={busy}
+                        onClick={() => void action(() => telechargerSauvegardeComplete())}
+                      >
+                        TÉLÉCHARGER LA SAUVEGARDE COMPLÈTE
+                      </button>
+                    )}
+                  </li>
+                  <li className={suppression.prerequis?.exportOk ? 'is-ok' : undefined}>
+                    {suppression.prerequis?.exportOk ? '✓ ' : '○ '}Export de « {suppression.tournee.nom} » (JSON)
+                    {!suppression.prerequis?.exportOk && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-block"
+                        disabled={busy}
+                        onClick={() => void action(() => exporterTourneeJSON(suppression.tournee))}
+                      >
+                        EXPORTER CETTE TOURNÉE
+                      </button>
+                    )}
+                  </li>
+                </ul>
+                {suppression.erreur && <p className="field-error">{suppression.erreur}</p>}
+                <div className="form-actions">
+                  <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setSuppression(null)}>
+                    ANNULER
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busy || !suppression.prerequis?.sauvegardeOk || !suppression.prerequis?.exportOk}
+                    onClick={() => setSuppression({ ...suppression, etape: 2, saisie: '', erreur: null })}
+                  >
+                    CONTINUER
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="modal-text">Confirmation définitive</p>
+                <p className="hint">
+                  Pour supprimer définitivement la tournée, saisissez exactement son nom :{' '}
+                  <strong>{suppression.tournee.nom}</strong>
+                </p>
+                <input
+                  className="input"
+                  type="text"
+                  aria-label="Nom exact de la tournée à supprimer"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  value={suppression.saisie}
+                  onChange={(e) => setSuppression({ ...suppression, saisie: e.target.value })}
+                />
+                {suppression.erreur && <p className="field-error">{suppression.erreur}</p>}
+                <div className="form-actions">
+                  <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setSuppression(null)}>
+                    ANNULER
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busy || suppression.saisie !== suppression.tournee.nom}
+                    onClick={() => void supprimerDefinitivement()}
+                  >
+                    SUPPRIMER DÉFINITIVEMENT
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

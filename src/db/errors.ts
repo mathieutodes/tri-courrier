@@ -18,7 +18,8 @@ export type DataErrorCode =
   | 'sauvegarde-echec'
   | 'migration-echec'
   | 'base-indisponible'
-  | 'tournee-changee';
+  | 'tournee-changee'
+  | 'restauration-refusee';
 
 export class DataLayerError extends Error {
   readonly code: DataErrorCode;
