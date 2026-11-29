@@ -19,6 +19,7 @@ vi.mock('../db/personStore', () => ({
 function person(overrides: Partial<Person>): Person {
   return {
     id: 'p1',
+    tourneeId: 'T1',
     nom: 'DUPONT',
     prenom: 'Jean',
     adresse: '12 Rue Victor Hugo',
@@ -434,7 +435,8 @@ describe('SearchResultView', () => {
       await waitFor(() => {
         expect(mockDeletePersonSynced).toHaveBeenCalledTimes(1);
       });
-      expect(mockDeletePersonSynced).toHaveBeenCalledWith('person-99');
+      // v3 : suppression dans la tournée de la fiche.
+      expect(mockDeletePersonSynced).toHaveBeenCalledWith('T1', 'person-99');
       expect(onNewSearch).toHaveBeenCalledTimes(1);
     });
   });

@@ -22,15 +22,28 @@ let mockRuesLoaded = true;
 // factory `vi.mock` (elles-mêmes hoistées au tout début du fichier).
 const { mockNavigate, mockUpdatePersonSynced } = vi.hoisted(() => ({
   mockNavigate: vi.fn(),
-  mockUpdatePersonSynced: vi.fn(async (_person: Person) => {}),
+  mockUpdatePersonSynced: vi.fn(async (_tourneeId: string, _person: Person) => {}),
 }));
 
 vi.mock('../App', () => ({
   navigate: mockNavigate,
 }));
 
+// v3 : une tournée fictive active « Tournée test » (id T1).
+vi.mock('../db/tourneeStore', () => ({
+  useTourneeActive: () => ({ id: 'T1', nom: 'Tournée test', creeLe: '2027-01-01T00:00:00.000Z' }),
+  useTourneesState: () => ({
+    tournees: [{ id: 'T1', nom: 'Tournée test', creeLe: '2027-01-01T00:00:00.000Z' }],
+    activeId: 'T1',
+    statut: 'pret',
+    erreur: null,
+  }),
+  getTourneeActiveSnapshot: () => 'T1',
+}));
+
 vi.mock('../db/personStore', () => ({
   usePersons: () => mockPersons,
+  usePersonsState: () => ({ tourneeId: 'T1', persons: mockPersons, statut: 'pret', erreur: null }),
   arePersonsLoaded: () => true,
   ensurePersonsLoaded: vi.fn(),
   refreshPersons: vi.fn(async () => {}),
@@ -168,7 +181,9 @@ describe('BUG 1 — régression : APPORTER UNE PRÉCISION ne doit jamais altére
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
 
     expect(mockUpdatePersonSynced).toHaveBeenCalledTimes(1);
-    const saved = mockUpdatePersonSynced.mock.calls[0][0] as Person;
+    // v3 : (tournée de l'écran, fiche).
+    expect(mockUpdatePersonSynced.mock.calls[0][0]).toBe('T1');
+    const saved = mockUpdatePersonSynced.mock.calls[0][1] as Person;
     expect(saved.id).toBe('p1');
     expect(saved.adresse).toBe('35 Rue Claude Kogan');
     expect(saved.numeroRue).toBe(35);

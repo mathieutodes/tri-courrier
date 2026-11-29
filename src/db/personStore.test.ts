@@ -57,6 +57,7 @@ vi.mock('./rueStore', () => ({
 vi.mock('./tourneeStore', () => ({
   resoudreTourneeActive: vi.fn(async () => 'T1'),
   getTourneeActiveSnapshot: () => 'T1',
+  participerAuChangementDeTournee: () => () => {},
 }));
 
 import * as database from './database';
@@ -97,39 +98,39 @@ beforeEach(() => {
 
 describe('personStore', () => {
   it('un ajout est visible immédiatement dans le snapshot', async () => {
-    await addPersonSynced(p('DUPONT', 5, 1));
+    await addPersonSynced('T1', p('DUPONT', 5, 1));
     expect(getPersonsSnapshot().map((x) => x.nom)).toEqual(['DUPONT']);
   });
 
   it('une modification remplace les anciennes valeurs dans le snapshot', async () => {
-    const added = await addPersonSynced(p('DUPONT', 5, 1));
-    await updatePersonSynced({ ...added, colonne: 8, panneau: 2 });
+    const added = await addPersonSynced('T1', p('DUPONT', 5, 1));
+    await updatePersonSynced('T1', { ...added, colonne: 8, panneau: 2 });
     const current = getPersonsSnapshot()[0];
     expect(current.colonne).toBe(8);
     expect(current.panneau).toBe(2);
   });
 
   it('une suppression retire la personne du snapshot', async () => {
-    const a = await addPersonSynced(p('DUPONT', 5));
-    await addPersonSynced(p('MARTIN', 2));
-    await deletePersonSynced(a.id);
+    const a = await addPersonSynced('T1', p('DUPONT', 5));
+    await addPersonSynced('T1', p('MARTIN', 2));
+    await deletePersonSynced('T1', a.id);
     expect(getPersonsSnapshot().map((x) => x.nom)).toEqual(['MARTIN']);
   });
 
   it('un import (bulk) rend toutes les personnes disponibles immédiatement', async () => {
-    await bulkAddPersonsSynced([p('DUPONT', 5), p('DURAND', 8), p('DUVAL', 2)]);
+    await bulkAddPersonsSynced('T1', [p('DUPONT', 5), p('DURAND', 8), p('DUVAL', 2)]);
     expect(getPersonsSnapshot()).toHaveLength(3);
   });
 
   it('notifie les abonnés à chaque écriture', async () => {
     const listener = vi.fn();
     const unsub = subscribePersons(listener);
-    await addPersonSynced(p('A', 1));
-    await updatePersonSynced({ ...getPersonsSnapshot()[0], colonne: 2 });
-    await deletePersonSynced(getPersonsSnapshot()[0].id);
+    await addPersonSynced('T1', p('A', 1));
+    await updatePersonSynced('T1', { ...getPersonsSnapshot()[0], colonne: 2 });
+    await deletePersonSynced('T1', getPersonsSnapshot()[0].id);
     expect(listener).toHaveBeenCalledTimes(3);
     unsub();
-    await addPersonSynced(p('B', 1));
+    await addPersonSynced('T1', p('B', 1));
     expect(listener).toHaveBeenCalledTimes(3);
   });
 
@@ -149,12 +150,12 @@ describe('personStore', () => {
 
   describe('deleteAllPersonsSynced', () => {
     it('supprime toutes les personnes', async () => {
-      await addPersonSynced(p('DUPONT', 5));
-      await addPersonSynced(p('MARTIN', 2));
-      await addPersonSynced(p('DURAND', 8));
+      await addPersonSynced('T1', p('DUPONT', 5));
+      await addPersonSynced('T1', p('MARTIN', 2));
+      await addPersonSynced('T1', p('DURAND', 8));
       expect(getPersonsSnapshot()).toHaveLength(3);
 
-      await deleteAllPersonsSynced();
+      await deleteAllPersonsSynced('T1');
 
       expect(database.deleteAllPersons).toHaveBeenCalledTimes(1);
       // v3 : limité à la tournée chargée.
@@ -162,34 +163,34 @@ describe('personStore', () => {
     });
 
     it('le cache du store est vide immédiatement après la suppression', async () => {
-      await addPersonSynced(p('DUPONT', 5));
-      await addPersonSynced(p('MARTIN', 2));
+      await addPersonSynced('T1', p('DUPONT', 5));
+      await addPersonSynced('T1', p('MARTIN', 2));
 
-      await deleteAllPersonsSynced();
+      await deleteAllPersonsSynced('T1');
 
       expect(getPersonsSnapshot()).toEqual([]);
     });
 
     it('notifie les abonnés (recherche / liste) immédiatement', async () => {
-      await addPersonSynced(p('DUPONT', 5));
+      await addPersonSynced('T1', p('DUPONT', 5));
       const listener = vi.fn();
       const unsub = subscribePersons(listener);
 
-      await deleteAllPersonsSynced();
+      await deleteAllPersonsSynced('T1');
 
       expect(listener).toHaveBeenCalledTimes(1);
       unsub();
     });
 
     it('fonctionne aussi quand la base est déjà vide', async () => {
-      await expect(deleteAllPersonsSynced()).resolves.toBeUndefined();
+      await expect(deleteAllPersonsSynced('T1')).resolves.toBeUndefined();
       expect(getPersonsSnapshot()).toEqual([]);
     });
   });
 
   describe('bulkImportPersonsSynced (import CSV)', () => {
     it('délègue la résolution des rues à bulkAddPersonsResolvingRues', async () => {
-      const result = await bulkImportPersonsSynced([
+      const result = await bulkImportPersonsSynced('T1', [
         p('DUPONT', 5),
         { ...p('MARTIN', 2), adresse: '35 Rue Claude Kogan' },
       ]);
@@ -199,19 +200,19 @@ describe('personStore', () => {
     });
 
     it('rend les personnes importées disponibles immédiatement dans le cache', async () => {
-      await bulkImportPersonsSynced([p('DUPONT', 5), p('MARTIN', 2)]);
+      await bulkImportPersonsSynced('T1', [p('DUPONT', 5), p('MARTIN', 2)]);
       expect(getPersonsSnapshot().map((x) => x.nom).sort()).toEqual(['DUPONT', 'MARTIN']);
     });
 
     it('rafraîchit aussi le rueStore (les nouvelles rues sont visibles immédiatement)', async () => {
-      await bulkImportPersonsSynced([{ ...p('DUPONT', 5), adresse: '35 Rue Claude Kogan' }]);
+      await bulkImportPersonsSynced('T1', [{ ...p('DUPONT', 5), adresse: '35 Rue Claude Kogan' }]);
       expect(rueStore.refreshRues).toHaveBeenCalledTimes(1);
     });
 
     it('notifie les abonnés du personStore', async () => {
       const listener = vi.fn();
       const unsub = subscribePersons(listener);
-      await bulkImportPersonsSynced([p('DUPONT', 5)]);
+      await bulkImportPersonsSynced('T1', [p('DUPONT', 5)]);
       expect(listener).toHaveBeenCalledTimes(1);
       unsub();
     });

@@ -5,8 +5,11 @@ import {
   ensurePersonsLoaded,
   refreshPersons,
   searchPersonsByNom,
-  usePersons,
+  usePersonsState,
 } from '../db/personStore';
+import { getTourneeActiveSnapshot, useTourneeActive } from '../db/tourneeStore';
+import { messageErreur } from '../db/messages';
+import TourneeSelector from '../components/TourneeSelector';
 import type { Person } from '../types/person';
 import { normalizeText } from '../utils/normalizeText';
 import SearchResultView from '../components/SearchResultView';
@@ -34,10 +37,19 @@ export default function SearchPage() {
   const [query, setQuery] = useState('');
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   // Copie locale (store en mémoire) filtrée localement pour un preshot instantané.
   // Le store est resynchronisé avec IndexedDB à chaque écriture ET à chaque
   // retour sur cette page — voir src/db/personStore.ts.
-  const allPersons = usePersons();
+  // v3 : uniquement si le cache correspond à la tournée ACTIVE affichée —
+  // jamais les destinataires d'une autre tournée, même un instant.
+  const tourneeActive = useTourneeActive();
+  const personsState = usePersonsState();
+  const pret =
+    personsState.statut === 'pret' &&
+    tourneeActive !== null &&
+    personsState.tourneeId === tourneeActive.id;
+  const allPersons = useMemo(() => (pret ? personsState.persons : []), [pret, personsState.persons]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -45,7 +57,7 @@ export default function SearchPage() {
     ensurePersonsLoaded();
     // Retour sur la page Recherche : on relit IndexedDB pour garantir la fraîcheur
     // même si le composant n'a pas été démonté entre-temps.
-    void refreshPersons();
+    void refreshPersons().catch(() => {});
   }, []);
 
   /** Preshot : destinataires dont le NOM commence par la saisie (préfixe). */
@@ -60,15 +72,29 @@ export default function SearchPage() {
       inputRef.current?.focus();
       return;
     }
+    if (!tourneeActive) return;
+    const tourneeId = tourneeActive.id;
     setBusy(true);
+    setNotice(null);
     try {
-      const results = await searchPersonsByNom(q);
+      const results = await searchPersonsByNom(tourneeId, q);
+      // Tournée changée pendant la recherche : résultat obsolète, ignoré.
+      if (getTourneeActiveSnapshot() !== tourneeId) return;
       if (results.length === 0) setPhase({ kind: 'none' });
       else if (results.length === 1) setPhase({ kind: 'one', person: results[0] });
       else setPhase({ kind: 'list', results });
+    } catch (e) {
+      setNotice(messageErreur(e));
     } finally {
       setBusy(false);
     }
+  }
+
+  /** Changement de tournée : la recherche précédente est vidée AVANT. */
+  function avantChangementTournee() {
+    setQuery('');
+    setPhase({ kind: 'idle' });
+    setNotice(null);
   }
 
   function newSearch() {
@@ -130,6 +156,10 @@ export default function SearchPage() {
 
   return (
     <div className="screen home">
+      <div className="home-tournee">
+        <TourneeSelector onAvantChangement={avantChangementTournee} onErreur={setNotice} />
+      </div>
+
       <button
         type="button"
         className="icon-btn home-db"
@@ -189,7 +219,34 @@ export default function SearchPage() {
           </button>
         </form>
 
-        {hasQuery && (
+        {notice && (
+          <p className="empty-note" role="alert">
+            {notice}
+          </p>
+        )}
+
+        {personsState.statut === 'erreur' && (
+          <p className="empty-note" role="alert">
+            Les destinataires n’ont pas pu être chargés. Vos données ne sont pas effacées.{' '}
+            <button type="button" className="link-btn" onClick={() => void refreshPersons().catch(() => {})}>
+              Réessayer
+            </button>
+          </p>
+        )}
+
+        {!hasQuery && pret && allPersons.length === 0 && (
+          <p className="empty-note">
+            Aucun destinataire dans « {tourneeActive?.nom} » pour le moment.
+          </p>
+        )}
+
+        {hasQuery && !pret && personsState.statut !== 'erreur' && (
+          <p className="empty-note" role="status">
+            Chargement des destinataires…
+          </p>
+        )}
+
+        {hasQuery && pret && (
           <div className="suggestions" role="listbox" aria-label="Suggestions">
             {suggestions.length === 0 ? (
               <p className="empty-note">Aucun nom ne commence par « {query.trim()} »</p>

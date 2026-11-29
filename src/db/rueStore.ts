@@ -1,15 +1,21 @@
 import { useSyncExternalStore } from 'react';
 import type { Rue } from '../types/rue';
 import { addRue, deleteRue, getRues, updateRue } from './database';
-import { getTourneeActiveSnapshot, resoudreTourneeActive } from './tourneeStore';
+import { DataLayerError } from './errors';
+import {
+  getTourneeActiveSnapshot,
+  participerAuChangementDeTournee,
+  resoudreTourneeActive,
+} from './tourneeStore';
 
 /**
  * Store en mémoire des rues, même principe que `personStore` :
  * IndexedDB = source de vérité, `cache` = copie locale, resynchronisation +
  * notification après chaque écriture. Aucun timer, aucun polling, aucun réseau.
+ * v3 : uniquement les rues de la tournée active ; vidé au changement de
+ * tournée ; écritures explicitement rattachées à leur tournée.
  */
 
-// v3 : uniquement les rues de la tournée active (voir personStore).
 let cache: Rue[] = [];
 let cacheTourneeId: string | null = null;
 let loaded = false;
@@ -30,15 +36,6 @@ async function reloadFromDB(): Promise<void> {
   emit();
 }
 
-/**
- * Tournée visée par une écriture : celle dont les données sont chargées ;
- * avant tout chargement, la tournée active résolue (sans notifier les
- * abonnés — le rechargement qui suit l'écriture s'en charge).
- */
-async function tourneeCourante(): Promise<string> {
-  return cacheTourneeId ?? (await resoudreTourneeActive());
-}
-
 export function refreshRues(): Promise<void> {
   if (inFlight) return inFlight;
   inFlight = reloadFromDB().finally(() => {
@@ -49,8 +46,21 @@ export function refreshRues(): Promise<void> {
 
 export function ensureRuesLoaded(): void {
   if (loaded || inFlight) return;
-  void refreshRues();
+  void refreshRues().catch(() => {});
 }
+
+/** Vide le cache (changement de tournée). */
+export function invalidateRues(): void {
+  cache = [];
+  cacheTourneeId = null;
+  loaded = false;
+  emit();
+}
+
+participerAuChangementDeTournee({
+  avant: invalidateRues,
+  apres: () => refreshRues().catch(() => {}),
+});
 
 /**
  * `true` dès que le premier chargement depuis IndexedDB s'est terminé (au
@@ -61,6 +71,11 @@ export function ensureRuesLoaded(): void {
  */
 export function areRuesLoaded(): boolean {
   return loaded;
+}
+
+/** Tournée dont les rues sont chargées (`null` sinon). */
+export function getRuesTourneeId(): string | null {
+  return cacheTourneeId;
 }
 
 export function subscribeRues(listener: () => void): () => void {
@@ -79,21 +94,34 @@ export function useRues(): Rue[] {
   return useSyncExternalStore(subscribeRues, getRuesSnapshot, getRuesSnapshot);
 }
 
+function exigerTourneeActive(tourneeId: string): void {
+  const active = getTourneeActiveSnapshot();
+  if (active !== null && tourneeId !== active) {
+    throw new DataLayerError(
+      'tournee-changee',
+      'La tournée active a changé depuis l’ouverture de cet écran : rien n’a été enregistré.',
+    );
+  }
+}
+
 // ---- Écritures : IndexedDB d'abord, puis resynchronisation ----
 
-export async function addRueSynced(nom: string): Promise<Rue> {
-  const rue = await addRue(await tourneeCourante(), nom);
+export async function addRueSynced(tourneeId: string, nom: string): Promise<Rue> {
+  exigerTourneeActive(tourneeId);
+  const rue = await addRue(tourneeId, nom);
   await refreshRues();
   return rue;
 }
 
-export async function updateRueSynced(rue: Rue): Promise<void> {
-  await updateRue(await tourneeCourante(), rue);
+export async function updateRueSynced(tourneeId: string, rue: Rue): Promise<void> {
+  exigerTourneeActive(tourneeId);
+  await updateRue(tourneeId, rue);
   await refreshRues();
 }
 
-export async function deleteRueSynced(id: string): Promise<void> {
-  await deleteRue(await tourneeCourante(), id);
+export async function deleteRueSynced(tourneeId: string, id: string): Promise<void> {
+  exigerTourneeActive(tourneeId);
+  await deleteRue(tourneeId, id);
   await refreshRues();
 }
 

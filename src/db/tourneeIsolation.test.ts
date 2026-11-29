@@ -36,6 +36,7 @@ import {
   updatePersonSynced,
 } from './personStore';
 import { __resetRueStoreForTests } from './rueStore';
+import { changerTournee } from './tourneeStore';
 import type { PersonInput } from '../types/person';
 
 /**
@@ -297,8 +298,7 @@ describe('Stores : changement de tournée et opérations asynchrones', () => {
     expect(getCurrentTourneeId()).toBe(A);
     expect(getPersonsSnapshot().map((p) => p.nom)).toEqual(['ALPHA']);
 
-    await setTourneeActiveId(B);
-    await refreshPersons();
+    await changerTournee(B);
     expect(getCurrentTourneeId()).toBe(B);
     expect(getPersonsSnapshot().map((p) => p.nom)).toEqual(['BRAVO']);
   });
@@ -308,11 +308,10 @@ describe('Stores : changement de tournée et opérations asynchrones', () => {
     await refreshPersons();
     const fiche = getPersonsSnapshot()[0]; // fiche ouverte pendant que A était active
 
-    await setTourneeActiveId(B);
-    await refreshPersons();
+    await changerTournee(B);
 
-    await expect(updatePersonSynced({ ...fiche, nom: 'MODIFIE' })).rejects.toMatchObject({
-      code: 'hors-tournee',
+    await expect(updatePersonSynced(A, { ...fiche, nom: 'MODIFIE' })).rejects.toMatchObject({
+      code: 'tournee-changee',
     });
     const [brut] = await lireBrut('persons');
     expect(brut).toMatchObject({ id: 'pa', nom: 'ALPHA', tourneeId: A });

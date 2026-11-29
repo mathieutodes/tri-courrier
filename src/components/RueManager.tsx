@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Rue } from '../types/rue';
 import { cleanStored, normalizeText } from '../utils/normalizeText';
+import { messageErreur } from '../db/messages';
 import { BackIcon, StreetIcon } from './icons';
 
 interface Props {
@@ -9,9 +10,11 @@ interface Props {
   onUpdate: (rue: Rue) => Promise<void> | void;
   onDelete: (id: string) => Promise<void> | void;
   onBack: () => void;
+  /** Tournée dont on gère les rues (v3). */
+  nomTournee?: string;
 }
 
-export default function RueManager({ rues, onAdd, onUpdate, onDelete, onBack }: Props) {
+export default function RueManager({ rues, onAdd, onUpdate, onDelete, onBack, nomTournee }: Props) {
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -36,7 +39,16 @@ export default function RueManager({ rues, onAdd, onUpdate, onDelete, onBack }: 
     }
     setError(null);
     setDraft('');
-    void onAdd(nom);
+    void executer(() => onAdd(nom));
+  }
+
+  /** Les erreurs d'écriture (lecture seule, tournée changée…) sont affichées, jamais ignorées. */
+  async function executer(action: () => Promise<void> | void) {
+    try {
+      await action();
+    } catch (e) {
+      setError(messageErreur(e));
+    }
   }
 
   function startEdit(rue: Rue) {
@@ -48,7 +60,8 @@ export default function RueManager({ rues, onAdd, onUpdate, onDelete, onBack }: 
     if (!editingId) return;
     const nom = cleanStored(editingNom);
     if (nom === '' || exists(nom, editingId)) return;
-    void onUpdate({ id: editingId, nom });
+    const id = editingId;
+    void executer(() => onUpdate({ id, nom }));
     setEditingId(null);
     setEditingNom('');
   }
@@ -64,6 +77,11 @@ export default function RueManager({ rues, onAdd, onUpdate, onDelete, onBack }: 
       </header>
 
       <div className="screen-body">
+        {nomTournee && (
+          <p className="db-tournee-ligne">
+            Tournée <strong className="db-tournee-nom">{nomTournee}</strong>
+          </p>
+        )}
         <form className="rue-add form-card card" onSubmit={handleAdd}>
           <input
             className="input"
@@ -150,7 +168,8 @@ export default function RueManager({ rues, onAdd, onUpdate, onDelete, onBack }: 
                 type="button"
                 className="btn btn-danger"
                 onClick={() => {
-                  void onDelete(toDelete.id);
+                  const id = toDelete.id;
+                  void executer(() => onDelete(id));
                   setToDelete(null);
                 }}
               >

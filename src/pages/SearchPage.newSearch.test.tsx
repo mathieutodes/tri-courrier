@@ -31,8 +31,22 @@ vi.mock('../db/database', () => ({
     persons.filter((p) => p.nom.startsWith(q.trim().toUpperCase())),
 }));
 
+vi.mock('../db/tourneeStore', () => ({
+  useTourneeActive: () => ({ id: 'T1', nom: 'Tournée test', creeLe: '' }),
+  useTourneesState: () => ({
+    tournees: [{ id: 'T1', nom: 'Tournée test', creeLe: '' }],
+    activeId: 'T1',
+    statut: 'pret',
+    erreur: null,
+  }),
+  getTourneeActiveSnapshot: () => 'T1',
+  changerTournee: vi.fn(),
+  participerAuChangementDeTournee: () => () => {},
+}));
+
 vi.mock('../db/personStore', () => ({
   usePersons: () => [DUPONT],
+  usePersonsState: () => ({ tourneeId: 'T1', persons: [DUPONT], statut: 'pret', erreur: null }),
   ensurePersonsLoaded: () => {},
   refreshPersons: async () => {},
   // v3 : la recherche passe par le store (tournée chargée).

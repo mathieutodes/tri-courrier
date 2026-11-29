@@ -31,6 +31,7 @@ vi.mock('./database', () => {
 vi.mock('./tourneeStore', () => ({
   resoudreTourneeActive: vi.fn(async () => 'T1'),
   getTourneeActiveSnapshot: () => 'T1',
+  participerAuChangementDeTournee: () => () => {},
 }));
 
 import * as database from './database';
@@ -54,32 +55,32 @@ beforeEach(() => {
 
 describe('rueStore', () => {
   it('un ajout est visible immédiatement dans le snapshot', async () => {
-    await addRueSynced('Rue Victor Hugo');
+    await addRueSynced('T1', 'Rue Victor Hugo');
     expect(getRuesSnapshot().map((r) => r.nom)).toEqual(['Rue Victor Hugo']);
   });
 
   it('une modification est reflétée immédiatement', async () => {
-    const r = await addRueSynced('Rue Victor Hugo');
-    await updateRueSynced({ id: r.id, nom: 'Rue Pasteur' });
+    const r = await addRueSynced('T1', 'Rue Victor Hugo');
+    await updateRueSynced('T1', { id: r.id, nom: 'Rue Pasteur' });
     expect(getRuesSnapshot()[0].nom).toBe('Rue Pasteur');
   });
 
   it('une suppression retire la rue immédiatement', async () => {
-    const a = await addRueSynced('Rue A');
-    await addRueSynced('Rue B');
-    await deleteRueSynced(a.id);
+    const a = await addRueSynced('T1', 'Rue A');
+    await addRueSynced('T1', 'Rue B');
+    await deleteRueSynced('T1', a.id);
     expect(getRuesSnapshot().map((r) => r.nom)).toEqual(['Rue B']);
   });
 
   it('notifie les abonnés à chaque écriture puis plus après désabonnement', async () => {
     const listener = vi.fn();
     const unsub = subscribeRues(listener);
-    await addRueSynced('Rue A');
-    await updateRueSynced({ ...getRuesSnapshot()[0], nom: 'Rue A2' });
-    await deleteRueSynced(getRuesSnapshot()[0].id);
+    await addRueSynced('T1', 'Rue A');
+    await updateRueSynced('T1', { ...getRuesSnapshot()[0], nom: 'Rue A2' });
+    await deleteRueSynced('T1', getRuesSnapshot()[0].id);
     expect(listener).toHaveBeenCalledTimes(3);
     unsub();
-    await addRueSynced('Rue C');
+    await addRueSynced('T1', 'Rue C');
     expect(listener).toHaveBeenCalledTimes(3);
   });
 

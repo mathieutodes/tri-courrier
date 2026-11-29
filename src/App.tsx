@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import SearchPage from './pages/SearchPage';
 import DatabasePage from './pages/DatabasePage';
+import EtatApplication from './components/EtatApplication';
 
 /**
  * Routage minimal par hash, compatible GitHub Pages / PWA (aucun serveur,
@@ -15,6 +16,7 @@ type Route =
   | { kind: 'search' }
   | { kind: 'database' }
   | { kind: 'database-add' }
+  | { kind: 'database-tournees' }
   | { kind: 'database-edit'; personId: string };
 
 function parseRoute(): Route {
@@ -24,6 +26,7 @@ function parseRoute(): Route {
     return { kind: 'database-edit', personId: decodeURIComponent(editMatch[1]) };
   }
   if (hash === '/database/add') return { kind: 'database-add' };
+  if (hash === '/database/tournees') return { kind: 'database-tournees' };
   if (hash === '/database') return { kind: 'database' };
   return { kind: 'search' };
 }
@@ -52,11 +55,19 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  if (route.kind === 'search') return <SearchPage />;
+  // v3 : aucun écran fonctionnel tant que la base n'est pas prête (ouverture,
+  // sauvegarde, migration, blocage, échec : voir EtatApplication).
   return (
-    <DatabasePage
-      editPersonId={route.kind === 'database-edit' ? route.personId : null}
-      openAdd={route.kind === 'database-add'}
-    />
+    <EtatApplication>
+      {route.kind === 'search' ? (
+        <SearchPage />
+      ) : (
+        <DatabasePage
+          editPersonId={route.kind === 'database-edit' ? route.personId : null}
+          openAdd={route.kind === 'database-add'}
+          openTournees={route.kind === 'database-tournees'}
+        />
+      )}
+    </EtatApplication>
   );
 }

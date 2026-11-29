@@ -1,34 +1,180 @@
-import { listTournees, getTourneeActiveId } from './database';
+import { useSyncExternalStore } from 'react';
+import type { Tournee } from '../types/tournee';
+import {
+  createTournee,
+  getTourneeActiveId,
+  listTournees,
+  renameTournee,
+  setTourneeActiveId,
+} from './database';
 import { DataLayerError } from './errors';
 
 /**
- * Tournée active (étape 1 : résolution seulement, aucun écran de choix).
+ * Store des tournées et de la tournée ACTIVE.
  *
- * Préférence LOCALE à l'appareil (store `meta`), jamais une donnée de
- * tournée. Si la tournée mémorisée n'existe plus (ou rien n'est mémorisé),
- * repli sur la première par ordre alphabétique — sans rien écrire.
- * Après la migration, il n'existe qu'une tournée (« Tournée principale ») :
- * l'application se comporte exactement comme avant.
+ * La tournée active est une préférence LOCALE à l'appareil (store `meta`),
+ * jamais une donnée de tournée. Au premier chargement : tournée mémorisée,
+ * sinon la première par ordre alphabétique. Ensuite, la valeur en mémoire
+ * fait foi (elle n'est jamais écrasée par une relecture de `meta`).
+ *
+ * Changement de tournée (`changerTournee`) — ordre garanti :
+ *  1. les caches destinataires/rues sont VIDÉS (état « chargement ») ;
+ *  2. la nouvelle tournée devient active (son nom s'affiche) ;
+ *  3. elle est mémorisée, puis ses données sont chargées.
+ * À aucun moment un écran ne peut donc afficher les données de l'ancienne
+ * tournée sous le nom de la nouvelle. Les changements rapides successifs
+ * sont sûrs : chaque chargement revérifie la tournée active à son retour.
  */
 
-let tourneeActiveId: string | null = null;
-
-export async function resoudreTourneeActive(): Promise<string> {
-  const [tournees, memorisee] = await Promise.all([listTournees(), getTourneeActiveId()]);
-  if (tournees.length === 0) {
-    throw new DataLayerError('aucune-tournee', 'Aucune tournée disponible.');
-  }
-  const id = tournees.some((t) => t.id === memorisee) ? (memorisee as string) : tournees[0].id;
-  tourneeActiveId = id;
-  return id;
+export interface EtatTournees {
+  tournees: Tournee[];
+  activeId: string | null;
+  statut: 'chargement' | 'pret' | 'erreur';
+  erreur: unknown;
 }
 
-/** Dernière tournée active résolue (`null` avant le premier chargement). */
+const ETAT_INITIAL: EtatTournees = { tournees: [], activeId: null, statut: 'chargement', erreur: null };
+
+let etat: EtatTournees = ETAT_INITIAL;
+let enCours: Promise<void> | null = null;
+const ecouteurs = new Set<() => void>();
+
+/** Appelés AVANT l'activation (vidage synchrone) puis APRÈS (rechargement). */
+interface ParticipantChangement {
+  avant: () => void;
+  apres: () => Promise<void>;
+}
+const participants = new Set<ParticipantChangement>();
+
+function maj(partiel: Partial<EtatTournees>): void {
+  etat = { ...etat, ...partiel };
+  for (const e of ecouteurs) e();
+}
+
+export function subscribeTournees(ecouteur: () => void): () => void {
+  ecouteurs.add(ecouteur);
+  return () => {
+    ecouteurs.delete(ecouteur);
+  };
+}
+
+export function getEtatTournees(): EtatTournees {
+  return etat;
+}
+
+export function useTourneesState(): EtatTournees {
+  return useSyncExternalStore(subscribeTournees, getEtatTournees, getEtatTournees);
+}
+
+/** Tournée active (objet complet) ou `null` tant qu'elle n'est pas connue. */
+export function useTourneeActive(): Tournee | null {
+  const { tournees, activeId } = useTourneesState();
+  return tournees.find((t) => t.id === activeId) ?? null;
+}
+
+/** Les stores de données s'enregistrent ici pour suivre les changements. */
+export function participerAuChangementDeTournee(p: ParticipantChangement): () => void {
+  participants.add(p);
+  return () => {
+    participants.delete(p);
+  };
+}
+
+async function charger(): Promise<void> {
+  try {
+    const [tournees, memorisee] = await Promise.all([listTournees(), getTourneeActiveId()]);
+    const existe = (id: string | null) => id !== null && tournees.some((t) => t.id === id);
+    const activeId = existe(etat.activeId)
+      ? etat.activeId
+      : existe(memorisee)
+        ? memorisee
+        : (tournees[0]?.id ?? null);
+    if (activeId === null) {
+      maj({ tournees, activeId, statut: 'erreur', erreur: new DataLayerError('aucune-tournee', 'Aucune tournée disponible.') });
+      return;
+    }
+    maj({ tournees, activeId, statut: 'pret', erreur: null });
+  } catch (e) {
+    maj({ statut: 'erreur', erreur: e });
+    throw e;
+  }
+}
+
+/** (Re)charge la liste des tournées (dédoublonne les appels concurrents). */
+export function chargerTournees(): Promise<void> {
+  if (enCours) return enCours;
+  enCours = charger().finally(() => {
+    enCours = null;
+  });
+  return enCours;
+}
+
+export function ensureTourneesLoaded(): void {
+  if (etat.statut === 'pret' || enCours) return;
+  void chargerTournees().catch(() => {});
+}
+
+/** Tournée active ; charge la liste si nécessaire. */
+export async function resoudreTourneeActive(): Promise<string> {
+  if (etat.activeId !== null && etat.statut === 'pret') return etat.activeId;
+  await chargerTournees();
+  if (etat.activeId === null) {
+    throw new DataLayerError('aucune-tournee', 'Aucune tournée disponible.');
+  }
+  return etat.activeId;
+}
+
+/** Dernière tournée active connue (`null` avant le premier chargement). */
 export function getTourneeActiveSnapshot(): string | null {
-  return tourneeActiveId;
+  return etat.activeId;
+}
+
+let sequenceChangement = 0;
+
+/**
+ * Change de tournée active. Voir l'ordre garanti en tête de fichier.
+ * Renvoie quand les données de la nouvelle tournée sont chargées (ou
+ * immédiatement si un changement plus récent l'a remplacé).
+ */
+export async function changerTournee(tourneeId: string): Promise<void> {
+  if (!etat.tournees.some((t) => t.id === tourneeId)) {
+    // Liste peut-être périmée (ex. tournée créée dans un autre onglet) :
+    // relecture avant de conclure qu'elle n'existe pas.
+    await chargerTournees();
+    if (!etat.tournees.some((t) => t.id === tourneeId)) {
+      throw new DataLayerError('tournee-introuvable', 'Cette tournée n’existe plus.');
+    }
+  }
+  if (tourneeId === etat.activeId) return;
+  const numero = ++sequenceChangement;
+  for (const p of participants) p.avant();
+  maj({ activeId: tourneeId });
+  try {
+    await setTourneeActiveId(tourneeId);
+  } catch {
+    // Mémorisation impossible (ex. base remplacée) : le choix reste valable
+    // pour cette session ; il ne sera simplement pas retenu au redémarrage.
+  }
+  if (numero !== sequenceChangement) return; // remplacé par un changement plus récent
+  await Promise.all([...participants].map((p) => p.apres()));
+}
+
+export async function creerTournee(nom: string): Promise<Tournee> {
+  const t = await createTournee(nom);
+  await chargerTournees();
+  return t;
+}
+
+export async function renommerTournee(tourneeId: string, nom: string): Promise<Tournee> {
+  const t = await renameTournee(tourneeId, nom);
+  await chargerTournees();
+  return t;
 }
 
 /** Tests uniquement. */
 export function __resetTourneeStoreForTests(): void {
-  tourneeActiveId = null;
+  etat = ETAT_INITIAL;
+  enCours = null;
+  sequenceChangement = 0;
+  ecouteurs.clear();
 }

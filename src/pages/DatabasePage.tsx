@@ -8,11 +8,13 @@ import {
   deleteAllPersonsSynced,
   deletePersonSynced,
   ensurePersonsLoaded,
-  getCurrentTourneeId,
   refreshPersons,
   updatePersonSynced,
-  usePersons,
+  usePersonsState,
 } from '../db/personStore';
+import { useTourneeActive, useTourneesState } from '../db/tourneeStore';
+import { messageErreur } from '../db/messages';
+import TourneeManager from '../components/TourneeManager';
 import {
   addRueSynced,
   areRuesLoaded,
@@ -42,12 +44,18 @@ import { DEMO_PERSONS } from '../services/demoData';
 import { isReexpeditionActive } from '../utils/reexpedition';
 import { useToday } from '../utils/useToday';
 
+/**
+ * v3 : chaque vue qui prépare une écriture MÉMORISE sa tournée à
+ * l'ouverture (`tourneeId`). L'écriture est faite pour CETTE tournée et
+ * refusée (sans rien perdre de la saisie) si la tournée active a changé.
+ */
 type View =
   | { kind: 'list' }
-  | { kind: 'add' }
-  | { kind: 'edit'; person: Person; autoFocusRemarque?: boolean }
+  | { kind: 'add'; tourneeId: string }
+  | { kind: 'edit'; tourneeId: string; person: Person; autoFocusRemarque?: boolean }
   | { kind: 'rues' }
-  | { kind: 'import'; preview: ImportPreview };
+  | { kind: 'tournees' }
+  | { kind: 'import'; tourneeId: string; preview: ImportPreview };
 
 function fullName(p: Person): string {
   return p.prenom ? `${p.nom} ${p.prenom}` : p.nom;
@@ -61,13 +69,27 @@ interface Props {
    */
   editPersonId?: string | null;
   openAdd?: boolean;
+  /** Ouvre directement « Gérer les tournées » (bandeau lecture seule). */
+  openTournees?: boolean;
 }
 
-export default function DatabasePage({ editPersonId = null, openAdd = false }: Props) {
-  const persons = usePersons();
+export default function DatabasePage({
+  editPersonId = null,
+  openAdd = false,
+  openTournees = false,
+}: Props) {
+  const personsState = usePersonsState();
+  const tourneeActive = useTourneeActive();
+  const { tournees } = useTourneesState();
+  const tid = tourneeActive?.id ?? '';
+  const nomTournee = tourneeActive?.nom ?? '';
+  // Jamais les destinataires d'une autre tournée : seulement si le cache
+  // correspond bien à la tournée active affichée.
+  const pret = personsState.statut === 'pret' && personsState.tourneeId === tid;
+  const persons = useMemo(() => (pret ? personsState.persons : []), [pret, personsState.persons]);
   const rues = useRues();
   const [view, setView] = useState<View>(
-    openAdd ? { kind: 'add' } : { kind: 'list' },
+    openAdd ? { kind: 'add', tourneeId: tid } : openTournees ? { kind: 'tournees' } : { kind: 'list' },
   );
   // Évite de ré-imposer la vue « Modifier » si l'utilisateur revient ensuite
   // volontairement sur la liste (Retour) : un ID donné n'est consommé qu'UNE
@@ -123,12 +145,12 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
     appliedEditPersonId.current = editPersonId;
     const person = persons.find((p) => p.id === editPersonId);
     if (person) {
-      setView({ kind: 'edit', person, autoFocusRemarque: true });
+      setView({ kind: 'edit', tourneeId: tid, person, autoFocusRemarque: true });
     }
     // Consomme le lien profond : l'URL redevient `#/database`, pour qu'un
     // rechargement ultérieur ne rouvre pas cette fiche indéfiniment.
     navigate('database');
-  }, [editPersonId, persons, rues]);
+  }, [editPersonId, persons, rues, tid]);
 
   // Filtre par ADRESSE COMPLÈTE (page Base de données uniquement) : source =
   // person.adresse, jamais le store `rues`. Recalculé à chaque changement de
@@ -181,24 +203,41 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
     window.setTimeout(() => setMessage(null), 3500);
   }
 
+  // En cas d'échec (tournée changée, lecture seule…), le formulaire RESTE
+  // ouvert avec la saisie intacte et un message explique pourquoi.
   async function handleAdd(value: PersonInput) {
-    await addPersonSynced(value);
+    if (view.kind !== 'add') return;
+    try {
+      await addPersonSynced(view.tourneeId, value);
+    } catch (e) {
+      flash(messageErreur(e));
+      return;
+    }
     setView({ kind: 'list' });
     flash('Personne ajoutée.');
   }
 
   async function handleEdit(value: PersonInput) {
     if (view.kind !== 'edit') return;
-    await updatePersonSynced({ id: view.person.id, ...value });
+    try {
+      await updatePersonSynced(view.tourneeId, { ...value, id: view.person.id });
+    } catch (e) {
+      flash(messageErreur(e));
+      return;
+    }
     setView({ kind: 'list' });
     flash('Modifications enregistrées.');
   }
 
   async function confirmDelete() {
     if (!toDelete) return;
-    await deletePersonSynced(toDelete.id);
+    try {
+      await deletePersonSynced(tid, toDelete.id);
+      flash('Personne supprimée.');
+    } catch (e) {
+      flash(messageErreur(e));
+    }
     setToDelete(null);
-    flash('Personne supprimée.');
   }
 
   function openDeleteAll() {
@@ -215,11 +254,14 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
     if (!deleteAllConfirmed) return;
     setDeleteAllBusy(true);
     try {
-      // Supprime uniquement les personnes ; les rues ne sont jamais touchées.
-      await deleteAllPersonsSynced();
+      // Supprime uniquement les personnes DE LA TOURNÉE ACTIVE ; les rues
+      // et les autres tournées ne sont jamais touchées.
+      await deleteAllPersonsSynced(tid);
       setDeleteAllOpen(false);
       setDeleteAllConfirmed(false);
-      flash('Tous les destinataires ont été supprimés.');
+      flash(`Tous les destinataires de la tournée « ${nomTournee} » ont été supprimés.`);
+    } catch (e) {
+      flash(messageErreur(e));
     } finally {
       setDeleteAllBusy(false);
     }
@@ -231,11 +273,9 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
     if (!file) return;
     setImportBusy(true);
     try {
-      // v3 : doublons recherchés dans la tournée chargée uniquement.
-      const tourneeId = getCurrentTourneeId();
-      if (!tourneeId) throw new Error('Tournée non chargée');
-      const preview = await buildImportPreview(file, tourneeId);
-      setView({ kind: 'import', preview });
+      // v3 : doublons recherchés dans la tournée active uniquement.
+      const preview = await buildImportPreview(file, tid);
+      setView({ kind: 'import', tourneeId: tid, preview });
     } catch {
       flash('Impossible de lire ce fichier CSV.');
     } finally {
@@ -248,7 +288,13 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
     const { toImport, duplicateCount } = view.preview;
     // Résout / crée automatiquement les rues détectées dans les adresses
     // importées (dédupliquées, jamais de doublon) — voir personStore.ts.
-    const { ruesCreated } = await bulkImportPersonsSynced(toImport);
+    let ruesCreated: number;
+    try {
+      ({ ruesCreated } = await bulkImportPersonsSynced(view.tourneeId, toImport));
+    } catch (e) {
+      flash(messageErreur(e));
+      return;
+    }
     setView({ kind: 'list' });
     flash(
       `${toImport.length} personne(s) importée(s)` +
@@ -270,8 +316,12 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
   }
 
   async function loadDemo() {
-    await bulkAddPersonsSynced(DEMO_PERSONS);
-    flash('Données de démonstration ajoutées.');
+    try {
+      await bulkAddPersonsSynced(tid, DEMO_PERSONS);
+      flash('Données de démonstration ajoutées.');
+    } catch (e) {
+      flash(messageErreur(e));
+    }
   }
 
   // ---- Rendus ----
@@ -294,10 +344,26 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
           </span>
         </header>
         <div className="screen-body">
+          {/* La tournée de CE formulaire (mémorisée à son ouverture). */}
+          <p className="db-tournee-ligne">
+            Tournée{' '}
+            <strong className="db-tournee-nom">
+              {tournees.find((t) => t.id === view.tourneeId)?.nom ?? ''}
+            </strong>
+          </p>
+          {view.tourneeId !== tid && (
+            <p className="field-error" role="alert">
+              La tournée active a changé depuis l’ouverture de ce formulaire : il ne peut plus
+              être enregistré. Votre saisie reste affichée.
+            </p>
+          )}
+          {message && <div className="toast">{message}</div>}
           <PersonForm
             initial={isEdit ? view.person : undefined}
-            rues={rues}
-              persons={persons}
+            // Jamais les rues / adresses d'une autre tournée : si la tournée
+            // active a changé, le formulaire ne reçoit plus aucune donnée.
+            rues={view.tourneeId === tid ? rues : []}
+            persons={view.tourneeId === tid ? persons : []}
             onSubmit={isEdit ? handleEdit : handleAdd}
             onCancel={() => setView({ kind: 'list' })}
             autoFocusRemarque={isEdit && view.autoFocusRemarque === true}
@@ -311,14 +377,19 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
     return (
       <RueManager
         rues={rues}
+        nomTournee={nomTournee}
         onAdd={async (nom) => {
-          await addRueSynced(nom);
+          await addRueSynced(tid, nom);
         }}
-        onUpdate={(rue: Rue) => updateRueSynced(rue)}
-        onDelete={(id) => deleteRueSynced(id)}
+        onUpdate={(rue: Rue) => updateRueSynced(tid, rue)}
+        onDelete={(id) => deleteRueSynced(tid, id)}
         onBack={() => setView({ kind: 'list' })}
       />
     );
+  }
+
+  if (view.kind === 'tournees') {
+    return <TourneeManager onBack={() => setView({ kind: 'list' })} />;
   }
 
   if (view.kind === 'import') {
@@ -337,6 +408,13 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
           <span className="appbar-title">Aperçu de l'import</span>
         </header>
         <div className="screen-body">
+          <p className="db-tournee-ligne">
+            Tournée de destination{' '}
+            <strong className="db-tournee-nom">
+              {tournees.find((t) => t.id === view.tourneeId)?.nom ?? ''}
+            </strong>
+          </p>
+          {message && <div className="toast">{message}</div>}
           <ul className="import-summary">
             <li>Personnes détectées : {preview.total}</li>
             <li>Lignes valides : {preview.validCount}</li>
@@ -403,12 +481,18 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
             compacte à droite. */}
         <div className="db-header-row">
           <p className="db-subtitle">
-            {persons.length} destinataire{persons.length > 1 ? 's' : ''}
+            <strong className="db-tournee-nom">{nomTournee}</strong>
+            {pret && (
+              <>
+                {' · '}
+                {persons.length} destinataire{persons.length > 1 ? 's' : ''}
+              </>
+            )}
           </p>
           <button
             type="button"
             className="db-add-btn"
-            onClick={() => setView({ kind: 'add' })}
+            onClick={() => setView({ kind: 'add', tourneeId: tid })}
             aria-label="Ajouter une personne"
           >
             <PlusIcon size={20} />
@@ -480,7 +564,7 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
                   <button
                     type="button"
                     className="link-btn"
-                    onClick={() => setView({ kind: 'edit', person: p })}
+                    onClick={() => setView({ kind: 'edit', tourneeId: tid, person: p })}
                   >
                     Modifier
                   </button>
@@ -495,13 +579,40 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
               </li>
             );
           })}
-          {filtered.length === 0 && <li className="empty-row">Aucune entrée.</li>}
+          {/* Trois états distincts : jamais une liste vide présentée comme
+              valide pendant un chargement ou après une erreur. */}
+          {personsState.statut === 'erreur' && (
+            <li className="empty-row" role="alert">
+              Les destinataires n’ont pas pu être chargés. Vos données ne sont pas effacées.{' '}
+              <button type="button" className="link-btn" onClick={() => void refreshPersons().catch(() => {})}>
+                Réessayer
+              </button>
+            </li>
+          )}
+          {personsState.statut !== 'erreur' && !pret && (
+            <li className="empty-row" role="status">
+              Chargement des destinataires…
+            </li>
+          )}
+          {pret && persons.length === 0 && (
+            <li className="empty-row">Aucun destinataire dans la tournée « {nomTournee} ».</li>
+          )}
+          {pret && persons.length > 0 && filtered.length === 0 && (
+            <li className="empty-row">Aucune entrée.</li>
+          )}
         </ul>
 
         {/* Outils : rues, import/export, données de démo — regroupés en une
             carte propre plutôt que dispersés en pleine largeur. */}
         <div className="db-tools-card card">
           <span className="form-card-title">Outils</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-block"
+            onClick={() => setView({ kind: 'tournees' })}
+          >
+            GÉRER LES TOURNÉES ({tournees.length})
+          </button>
           <button
             type="button"
             className="btn btn-secondary btn-block"
@@ -539,8 +650,8 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
         <div className="danger-zone">
           <span className="danger-zone-title">Zone dangereuse</span>
           <p className="hint">
-            Supprime définitivement tous les destinataires enregistrés sur cet appareil. Les
-            rues enregistrées ne sont pas concernées.
+            Supprime définitivement tous les destinataires de la tournée « {nomTournee} ». Les
+            rues et les autres tournées ne sont pas concernées.
           </p>
           <button
             type="button"
@@ -556,10 +667,13 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
       {deleteAllOpen && (
         <div className="modal-backdrop" onClick={cancelDeleteAll}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <p className="modal-text">Supprimer tous les destinataires ?</p>
+            <p className="modal-text">
+              Supprimer tous les destinataires de la tournée « {nomTournee} » ?
+            </p>
             <p className="hint">
-              Cette action supprimera définitivement tous les destinataires enregistrés sur cet
-              appareil. Les rues enregistrées seront conservées. Cette action est irréversible.
+              Cette action supprimera définitivement les {persons.length} destinataire
+              {persons.length > 1 ? 's' : ''} de la tournée « {nomTournee} ». Les rues et les
+              autres tournées seront conservées. Cette action est irréversible.
             </p>
             <label className="checkbox-row">
               <input
@@ -567,7 +681,9 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
                 checked={deleteAllConfirmed}
                 onChange={(e) => setDeleteAllConfirmed(e.target.checked)}
               />
-              <span>Je confirme vouloir supprimer tous les destinataires</span>
+              <span>
+                Je confirme vouloir supprimer tous les destinataires de la tournée « {nomTournee} »
+              </span>
             </label>
             <div className="form-actions">
               <button type="button" className="btn btn-secondary" onClick={cancelDeleteAll}>
@@ -590,6 +706,7 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
         <div className="modal-backdrop" onClick={() => setToDelete(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <p className="modal-text">Supprimer {fullName(toDelete)} ?</p>
+            <p className="hint">Tournée « {nomTournee} ».</p>
             <div className="form-actions">
               <button
                 type="button"

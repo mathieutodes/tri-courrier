@@ -321,8 +321,9 @@ async function ouvrirEtMigrer(): Promise<TriCourrierDatabase> {
     sonde.close();
   }
 
-  // 3. Ouverture v3 (+ migration atomique si nécessaire).
-  majEtat({ phase: 'migration' });
+  // 3. Ouverture v3 (+ migration atomique si nécessaire). L'état
+  //    « migration » n'est affiché que si une migration a réellement lieu.
+  majEtat({ phase: contexte ? 'migration' : 'ouverture' });
   let erreurUpgrade: unknown = null;
   let db: TriCourrierDatabase;
   try {

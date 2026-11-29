@@ -2036,3 +2036,199 @@ select.input {
 .db-page-body {
   padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 100px);
 }
+
+/* =========================================================================
+   Tournées (V2) — sélecteur de l'accueil, gestion, états de la base.
+   Uniquement des tokens existants : même verre que le bouton Base de
+   données, mêmes cartes / badges / liens que le reste de l'application.
+   ========================================================================= */
+
+/* Sélecteur en haut à gauche, symétrique du bouton Base de données (haut
+   droite) : sous la Dynamic Island grâce à --safe-top, et sa largeur ne
+   peut jamais atteindre le bouton de droite (44px + marges). */
+.home-tournee {
+  position: absolute;
+  top: calc(var(--safe-top) + 12px);
+  left: calc(var(--safe-left) + 14px);
+  z-index: 5;
+  max-width: calc(100% - var(--safe-left) - var(--safe-right) - 14px - 14px - 44px - 12px);
+}
+
+.tournee-selector {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 44px;
+  padding: 0 14px 0 16px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--blur-sm));
+  -webkit-backdrop-filter: blur(var(--blur-sm));
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-sm);
+  color: var(--text);
+  cursor: pointer;
+  transition: transform var(--t-fast), opacity var(--t-fast);
+}
+
+.tournee-selector:active {
+  transform: scale(0.97);
+}
+
+.tournee-selector:focus-within {
+  box-shadow: var(--focus-ring);
+}
+
+.tournee-selector.is-busy {
+  opacity: 0.7;
+}
+
+.tournee-selector-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.tournee-selector-label svg {
+  flex: 0 0 auto;
+  color: var(--text-2);
+}
+
+.tournee-selector-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* <select> natif transparent : toucher ouvre la roue de sélection iOS. */
+.tournee-selector-native {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  font-size: 16px; /* >= 16px : évite le zoom auto iOS */
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+/* Nom de la tournée dans la Base de données, les formulaires et les rues. */
+.db-tournee-nom {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.db-tournee-ligne {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+.tournee-active-badge {
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.01em;
+  background: var(--accent-blue-soft);
+  border: 1px solid rgba(10, 132, 255, 0.22);
+  color: var(--accent-blue);
+}
+
+.link-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* État des données (Gérer les tournées). */
+.etat-base-ligne {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+.etat-base-liste {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.etat-base-liste ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.etat-base-ligne.is-alerte,
+.etat-base-liste.is-alerte {
+  color: var(--danger);
+}
+
+/* Écrans d'état (chargement, sauvegarde, migration, attente, échec). */
+.etat-app-texte {
+  max-width: 420px;
+  margin: 0;
+  color: var(--text-2);
+  font-size: 15px;
+}
+
+.etat-app-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid var(--border-soft);
+  border-top-color: var(--accent-blue);
+  animation: etat-app-tourne 0.9s linear infinite;
+}
+
+@keyframes etat-app-tourne {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.etat-app-details {
+  max-width: 420px;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.etat-app-details summary {
+  cursor: pointer;
+}
+
+/* Bandeau « lecture seule » (incohérence détectée), en bas, hors Dynamic
+   Island ; le contenu et le bouton + sont décalés pour rester accessibles. */
+.lecture-seule-banner {
+  position: fixed;
+  left: calc(var(--safe-left) + 16px);
+  right: calc(var(--safe-right) + 16px);
+  bottom: calc(var(--safe-bottom) + 12px);
+  z-index: 40;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--danger-surface);
+  border: 1px solid rgba(255, 59, 48, 0.3);
+  box-shadow: var(--glass-shadow-sm);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.lecture-seule-banner a {
+  color: var(--accent-blue);
+  font-weight: 650;
+}
+
+body.app-lecture-seule .screen-body,
+body.app-lecture-seule .home {
+  padding-bottom: calc(var(--safe-bottom) + 120px);
+}
+
+body.app-lecture-seule .home-add-btn {
+  bottom: calc(var(--safe-bottom) + 110px);
+}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { navigateToEditPerson } from '../App';
 import { deletePersonSynced } from '../db/personStore';
+import { messageErreur } from '../db/messages';
 import type { Person } from '../types/person';
 import { formatReexpeditionPeriode, isReexpeditionActive } from '../utils/reexpedition';
 import { useToday } from '../utils/useToday';
@@ -43,6 +44,7 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
   const [menuPos, setMenuPos] = useState<{ top: number; right: number } | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
 
   // Ferme le popover avec Échap, où que soit le focus.
@@ -72,13 +74,17 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
 
   async function handleConfirmDelete() {
     setDeleting(true);
+    setDeleteError(null);
     try {
-      await deletePersonSynced(person.id);
+      // v3 : suppression dans la tournée de CETTE fiche uniquement.
+      await deletePersonSynced(person.tourneeId ?? '', person.id);
       setConfirmDeleteOpen(false);
       // Ce destinataire n'existe plus : on ne peut plus rester sur son écran
       // résultat — retour propre à la recherche, exactement comme
       // NOUVELLE RECHERCHE / "‹ Recherche".
       onNewSearch();
+    } catch (e) {
+      setDeleteError(messageErreur(e));
     } finally {
       setDeleting(false);
     }
@@ -310,6 +316,7 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <p className="modal-text">Supprimer {fullName(person)} ?</p>
             <p className="hint">Cette action est irréversible.</p>
+            {deleteError && <p className="field-error">{deleteError}</p>}
             <div className="form-actions">
               <button
                 type="button"

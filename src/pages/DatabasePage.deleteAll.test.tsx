@@ -29,8 +29,21 @@ vi.mock('../App', () => ({
   navigate: vi.fn(),
 }));
 
+// v3 : une tournée fictive active « Tournée test » (id T1).
+vi.mock('../db/tourneeStore', () => ({
+  useTourneeActive: () => ({ id: 'T1', nom: 'Tournée test', creeLe: '2027-01-01T00:00:00.000Z' }),
+  useTourneesState: () => ({
+    tournees: [{ id: 'T1', nom: 'Tournée test', creeLe: '2027-01-01T00:00:00.000Z' }],
+    activeId: 'T1',
+    statut: 'pret',
+    erreur: null,
+  }),
+  getTourneeActiveSnapshot: () => 'T1',
+}));
+
 vi.mock('../db/personStore', () => ({
   usePersons: () => mockPersons,
+  usePersonsState: () => ({ tourneeId: 'T1', persons: mockPersons, statut: 'pret', erreur: null }),
   arePersonsLoaded: () => true,
   ensurePersonsLoaded: vi.fn(),
   refreshPersons: vi.fn(async () => {}),
