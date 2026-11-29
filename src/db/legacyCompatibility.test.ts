@@ -64,6 +64,8 @@ describe('Compatibilité ascendante — fiches enregistrées avant le champ loge
         panneau: 3,
         logement: null,
         reexpedition: false,
+        reexpeditionDebut: null,
+        reexpeditionFin: null,
         remarque: null,
       },
     ]);

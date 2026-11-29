@@ -35,6 +35,16 @@ export interface Person {
    */
   reexpedition: boolean;
   /**
+   * Réexpédition programmée (V2) : dates civiles ISO `AAAA-MM-JJ`, bornes
+   * INCLUSES. Facultatives et rétrocompatibles : absentes (`undefined`) sur
+   * les objets antérieurs, `null` quand aucune période n'est renseignée — la
+   * réexpédition est alors permanente (comportement historique). Conservées
+   * après expiration, jamais effacées automatiquement. Statut calculé
+   * UNIQUEMENT par `src/utils/reexpedition.ts`.
+   */
+  reexpeditionDebut?: string | null;
+  reexpeditionFin?: string | null;
+  /**
    * Note libre facultative sur le destinataire (ex. "Boîte au nom de MARTIN",
    * "BAL derrière la porte"). `null` pour toutes les fiches créées avant
    * l'ajout de ce champ (voir `fromStored` dans `src/db/database.ts` : lu
@@ -56,6 +66,8 @@ export interface PersonInput {
   panneau: number | null;
   logement: string | null;
   reexpedition: boolean;
+  reexpeditionDebut?: string | null;
+  reexpeditionFin?: string | null;
   remarque: string | null;
 }
 

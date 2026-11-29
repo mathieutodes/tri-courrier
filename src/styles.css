@@ -977,6 +977,7 @@ body {
    unique : plus aucun risque de divergence future. */
 .result-address,
 .reexpedition-banner-subtitle,
+.reexpedition-banner-period,
 .remarque-text {
   font-size: 16px;
   font-weight: 500;
@@ -1179,6 +1180,15 @@ body {
   /* Typographie partagée avec l'adresse et le texte de remarque — voir la
      règle commune plus haut. Seule la couleur change ici. */
   color: var(--text-secondary);
+}
+
+/* Période de réexpédition (V2), sous le sous-titre de l'alerte : même
+   typographie, chiffres alignés, un peu plus appuyée pour se lire d'un coup
+   d'œil. */
+.reexpedition-banner-period {
+  color: var(--text-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Bloc REMARQUE : grosse pastille icône bleu pâle à gauche (même langage que
@@ -1774,6 +1784,47 @@ select.input {
 .field-hint {
   color: var(--text-2);
   font-size: 13px;
+}
+
+/* Sélecteur de date (réexpédition programmée, V2) : même allure que `.input`.
+   L'input natif transparent couvre tout le champ (voir DateField.tsx) pour
+   ouvrir le sélecteur iOS tout en affichant JJ/MM/AAAA. */
+.date-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.date-input-empty .date-input-text {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.date-input-native {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 17px; /* >= 16px : évite le zoom auto iOS */
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+.date-input:focus-within {
+  border-color: var(--focus-border);
+  box-shadow: var(--focus-ring);
+  background: var(--surface);
+}
+
+.reexp-clear {
+  align-self: flex-start;
+  margin-top: calc(-1 * var(--s-2));
 }
 
 /* Bascule Colonne / Panneau + Logement : guide l'utilisateur vers l'un ou l'autre. */

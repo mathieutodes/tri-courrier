@@ -121,7 +121,7 @@ describe('PersonForm', () => {
 
   it('nouvelle fiche : la case Réexpédition est décochée par défaut', () => {
     render(<PersonForm rues={rues} onSubmit={() => {}} onCancel={() => {}} />);
-    expect((screen.getByLabelText(/réexpédition/i) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText(/^réexpédition$/i) as HTMLInputElement).checked).toBe(false);
   });
 
   it('édition : la case Réexpédition reflète la valeur actuelle de la fiche', () => {
@@ -133,7 +133,7 @@ describe('PersonForm', () => {
         onCancel={() => {}}
       />,
     );
-    expect((screen.getByLabelText(/réexpédition/i) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText(/^réexpédition$/i) as HTMLInputElement).checked).toBe(true);
   });
 
   it('cocher puis enregistrer transmet reexpedition = true', () => {
@@ -144,7 +144,7 @@ describe('PersonForm', () => {
     fireEvent.change(screen.getByLabelText(/numéro \*/i), { target: { value: '3' } });
     fireEvent.change(screen.getByLabelText(/^rue/i), { target: { value: 'r1' } });
     fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '5' } });
-    fireEvent.click(screen.getByLabelText(/réexpédition/i));
+    fireEvent.click(screen.getByLabelText(/^réexpédition$/i));
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
 
     expect(onSubmit).toHaveBeenCalledTimes(1);
@@ -162,8 +162,8 @@ describe('PersonForm', () => {
       />,
     );
 
-    expect((screen.getByLabelText(/réexpédition/i) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByLabelText(/réexpédition/i));
+    expect((screen.getByLabelText(/^réexpédition$/i) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByLabelText(/^réexpédition$/i));
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
 
     expect(onSubmit).toHaveBeenCalledTimes(1);

@@ -110,6 +110,8 @@ describe('validatePerson (CSV — adresse libre)', () => {
       panneau: null,
       logement: null,
       reexpedition: false,
+      reexpeditionDebut: null,
+      reexpeditionFin: null,
       remarque: null,
     });
   });
@@ -135,6 +137,8 @@ describe('validatePerson (CSV — adresse libre)', () => {
       panneau: 2,
       logement: '314',
       reexpedition: false,
+      reexpeditionDebut: null,
+      reexpeditionFin: null,
       remarque: null,
     });
   });
@@ -207,6 +211,8 @@ describe('validatePersonForm (numéro + rue + mode colonne/logement)', () => {
       panneau: 1,
       logement: null,
       reexpedition: false,
+      reexpeditionDebut: null,
+      reexpeditionFin: null,
       remarque: null,
     });
   });
@@ -244,6 +250,8 @@ describe('validatePersonForm (numéro + rue + mode colonne/logement)', () => {
       panneau: 2,
       logement: '314',
       reexpedition: false,
+      reexpeditionDebut: null,
+      reexpeditionFin: null,
       remarque: null,
     });
   });

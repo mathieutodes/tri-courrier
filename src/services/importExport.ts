@@ -3,6 +3,7 @@ import type { Person, PersonInput } from '../types/person';
 import { getAllPersons } from '../db/database';
 import { normalizeText } from '../utils/normalizeText';
 import { parseColonne, parsePanneau, validatePerson } from '../utils/validation';
+import { formatCivilDateFr, normalizeStoredCivilDate } from '../utils/reexpedition';
 
 /**
  * Nouveau format exporté. L'import reste compatible avec l'ancien ordre
@@ -14,8 +15,14 @@ import { parseColonne, parsePanneau, validatePerson } from '../utils/validation'
  * (virgules, guillemets, retours à la ligne DANS une cellule) : aucun parsing
  * naïf par `split(',')` n'est utilisé, y compris pour `remarque` qui peut
  * contenir ces trois cas.
+ *
+ * V2 : colonnes `reexpedition_debut` / `reexpedition_fin`, exportées au
+ * format français JJ/MM/AAAA. À l'import, JJ/MM/AAAA et AAAA-MM-JJ sont
+ * acceptés ; un CSV sans ces colonnes importe comme avant (aucune période).
+ * Une ancienne version de l'app ignore simplement ces colonnes inconnues.
  */
-export const CSV_HEADER = 'nom,prenom,adresse,panneau,colonne,logement,reexpedition,remarque';
+export const CSV_HEADER =
+  'nom,prenom,adresse,panneau,colonne,logement,reexpedition,reexpedition_debut,reexpedition_fin,remarque';
 
 const FIELDS = [
   'nom',
@@ -25,6 +32,8 @@ const FIELDS = [
   'panneau',
   'logement',
   'reexpedition',
+  'reexpedition_debut',
+  'reexpedition_fin',
   'remarque',
 ] as const;
 type CsvField = (typeof FIELDS)[number];
@@ -43,6 +52,8 @@ export interface ImportRow {
     panneau: string;
     logement: string;
     reexpedition: string;
+    reexpeditionDebut: string;
+    reexpeditionFin: string;
     remarque: string;
   };
   value?: PersonInput;
@@ -82,6 +93,10 @@ export async function buildImportPreview(file: File): Promise<ImportPreview> {
 
   parsed.data.forEach((record, index) => {
     const get = (f: CsvField): string => (record[f] ?? '').toString();
+    // En-têtes saisis à la main (« Réexpédition début ») : `mapHeader` les
+    // normalise sans espaces ni accents -> `reexpeditiondebut`.
+    const getAlias = (f: CsvField, alias: string): string =>
+      (record[f] ?? record[alias] ?? '').toString();
     const display = {
       nom: get('nom'),
       prenom: get('prenom'),
@@ -94,6 +109,8 @@ export async function buildImportPreview(file: File): Promise<ImportPreview> {
       // `parseReexpedition` (voir validatePerson ci-dessous). Même principe
       // pour `remarque` -> `null` via `parseRemarque`.
       reexpedition: get('reexpedition'),
+      reexpeditionDebut: getAlias('reexpedition_debut', 'reexpeditiondebut'),
+      reexpeditionFin: getAlias('reexpedition_fin', 'reexpeditionfin'),
       remarque: get('remarque'),
     };
 
@@ -105,6 +122,8 @@ export async function buildImportPreview(file: File): Promise<ImportPreview> {
       panneau: display.panneau,
       logement: display.logement,
       reexpedition: display.reexpedition,
+      reexpeditionDebut: display.reexpeditionDebut,
+      reexpeditionFin: display.reexpeditionFin,
       remarque: display.remarque,
     });
 
@@ -167,6 +186,8 @@ export function personsToCSV(persons: Person[]): string {
         p.colonne === null ? '' : String(p.colonne),
         csvCell(p.logement ?? ''),
         p.reexpedition ? 'oui' : '',
+        formatCivilDateFr(p.reexpeditionDebut),
+        formatCivilDateFr(p.reexpeditionFin),
         csvCell(p.remarque ?? ''),
       ].join(','),
     );
@@ -184,6 +205,10 @@ export function personsToJSON(persons: Person[]): string {
     panneau: p.panneau,
     logement: p.logement,
     reexpedition: p.reexpedition,
+    // V2 : ISO AAAA-MM-JJ (format machine, identique à une colonne Postgres
+    // `date`), `null` si aucune période.
+    reexpeditionDebut: normalizeStoredCivilDate(p.reexpeditionDebut),
+    reexpeditionFin: normalizeStoredCivilDate(p.reexpeditionFin),
     remarque: p.remarque,
   }));
   return JSON.stringify(clean, null, 2);

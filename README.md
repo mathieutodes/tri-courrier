@@ -36,7 +36,14 @@ Depuis l'écran principal, toucher **Base de données** (en bas).
 - **IMPORTER UNE BASE** : fichier CSV au format
   `nom,prenom,adresse,colonne,panneau`. Un aperçu indique les lignes valides,
   invalides et les doublons avant de confirmer.
-- **EXPORT CSV** / **EXPORT JSON** : télécharge une sauvegarde sur l'appareil.
+  Colonnes facultatives : `logement`, `reexpedition` (`oui`), `reexpedition_debut`,
+  `reexpedition_fin` (JJ/MM/AAAA ou AAAA-MM-JJ) et `remarque`. Les anciens
+  fichiers sans ces colonnes s'importent comme avant.
+- **EXPORT CSV** / **EXPORT JSON** : télécharge une sauvegarde sur l'appareil
+  (dates de réexpédition en JJ/MM/AAAA dans le CSV, en AAAA-MM-JJ dans le JSON).
+- **RÉEXPÉDITION** : une période facultative (début et fin, bornes incluses)
+  peut être renseignée. L'alerte n'apparaît alors que pendant cette période ;
+  sans dates, elle reste permanente.
 
 ### Exemple de fichier CSV
 

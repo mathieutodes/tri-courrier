@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { navigateToEditPerson } from '../App';
 import { deletePersonSynced } from '../db/personStore';
 import type { Person } from '../types/person';
+import { formatReexpeditionPeriode, isReexpeditionActive } from '../utils/reexpedition';
+import { useToday } from '../utils/useToday';
 import {
   BackIcon,
   MailboxIcon,
@@ -82,6 +84,16 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
     }
   }
 
+  // Réexpédition (V2) : statut recalculé automatiquement au changement de
+  // journée (`useToday`), selon les règles centralisées. Fiche sans dates :
+  // alerte permanente, comme avant.
+  const today = useToday();
+  const showReexpedition = isReexpeditionActive(person, today);
+  const reexpeditionPeriode = formatReexpeditionPeriode(
+    person.reexpeditionDebut,
+    person.reexpeditionFin,
+  );
+
   const hasPanneau = person.panneau !== null && person.panneau !== undefined;
   const hasColonne = person.colonne !== null && person.colonne !== undefined;
   // La colonne reste prioritaire à l'affichage si — cas limite — une fiche
@@ -151,7 +163,7 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
         </div>
       </div>
 
-      {person.reexpedition && (
+      {showReexpedition && (
         <div className="reexpedition-banner result-card-shell card card-hero" role="status">
           <span className="avatar avatar-red avatar-lg reexpedition-banner-icon" aria-hidden="true">
             <TruckIcon size={25} />
@@ -161,6 +173,9 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
             <span className="reexpedition-banner-subtitle">
               Vérifiez vos ordres de réexpédition actifs
             </span>
+            {reexpeditionPeriode && (
+              <span className="reexpedition-banner-period">{reexpeditionPeriode}</span>
+            )}
           </div>
         </div>
       )}

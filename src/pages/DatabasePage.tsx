@@ -38,6 +38,8 @@ import RueManager from '../components/RueManager';
 import AddressFilterModal from '../components/AddressFilterModal';
 import { BackIcon, FilterIcon, PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
 import { DEMO_PERSONS } from '../services/demoData';
+import { isReexpeditionActive } from '../utils/reexpedition';
+import { useToday } from '../utils/useToday';
 
 type View =
   | { kind: 'list' }
@@ -79,6 +81,8 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
   const [deleteAllBusy, setDeleteAllBusy] = useState(false);
   const [addressFilterOpen, setAddressFilterOpen] = useState(false);
   const [selectedAddresses, setSelectedAddresses] = useState<Set<string>>(new Set());
+  // Badge RÉEXPÉDITION de la liste : mêmes règles que l'écran résultat (V2).
+  const today = useToday();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -461,7 +465,9 @@ export default function DatabasePage({ editPersonId = null, openAdd = false }: P
                   {p.colonne === null && p.logement !== null && p.logement !== '' && (
                     <span className="logement-badge">Logement {p.logement}</span>
                   )}
-                  {p.reexpedition && <span className="reexpedition-badge">RÉEXPÉDITION</span>}
+                  {isReexpeditionActive(p, today) && (
+                    <span className="reexpedition-badge">RÉEXPÉDITION</span>
+                  )}
                   {p.remarque !== null && p.remarque !== '' && (
                     <span className="remarque-badge">REMARQUE</span>
                   )}

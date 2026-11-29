@@ -3,6 +3,13 @@ import type { Person, PersonInput } from '../types/person';
 import { buildAddressOptions } from '../utils/addressFilter';
 import type { Rue } from '../types/rue';
 import { decomposeAdresse } from '../utils/adresse';
+import DateField from './DateField';
+import {
+  formatCivilDateFr,
+  getReexpeditionStatus,
+  parseCivilDate,
+} from '../utils/reexpedition';
+import { useToday } from '../utils/useToday';
 import {
   validatePersonForm,
   type LegacyAddress,
@@ -58,6 +65,10 @@ function toRawForm(person: Person | undefined, rues: Rue[]): RawPersonForm {
     // actuelle (les anciennes fiches sans ce champ valent `false`, voir
     // `fromStored` dans src/db/database.ts).
     reexpedition: person?.reexpedition ?? false,
+    // V2 : dates ISO pour les sélecteurs natifs ; vides pour une nouvelle
+    // fiche ou une ancienne fiche sans période.
+    reexpeditionDebut: person?.reexpeditionDebut ?? '',
+    reexpeditionFin: person?.reexpeditionFin ?? '',
     // Textarea libre : la remarque existante est affichée telle quelle
     // (aucune transformation), vide pour une nouvelle fiche.
     remarque: person?.remarque ?? '',
@@ -175,6 +186,23 @@ export default function PersonForm({
   function setReexpedition(value: boolean) {
     setFields((f) => ({ ...f, reexpedition: value }));
   }
+
+  function clearReexpeditionDates() {
+    setFields((f) => ({ ...f, reexpeditionDebut: '', reexpeditionFin: '' }));
+    setErrors((e) => ({ ...e, reexpeditionDebut: undefined, reexpeditionFin: undefined }));
+  }
+
+  // Aperçu du statut, calculé par les MÊMES règles que l'écran résultat.
+  const today = useToday();
+  const debutSaisi = parseCivilDate(fields.reexpeditionDebut);
+  const finSaisie = parseCivilDate(fields.reexpeditionFin);
+  const statutApercu =
+    debutSaisi !== null && finSaisie !== null && finSaisie >= debutSaisi
+      ? getReexpeditionStatus(
+          { reexpedition: true, reexpeditionDebut: debutSaisi, reexpeditionFin: finSaisie },
+          today,
+        )
+      : null;
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -396,6 +424,40 @@ export default function PersonForm({
           />
           <span>Réexpédition</span>
         </label>
+
+        {/* V2 — période facultative, visible uniquement si la case est
+            cochée. Décocher ne supprime pas les dates (voir validation). */}
+        {fields.reexpedition && (
+          <>
+            <DateField
+              label="Date de début de réexpédition"
+              value={fields.reexpeditionDebut ?? ''}
+              onChange={(v) => set('reexpeditionDebut', v)}
+              error={errors.reexpeditionDebut}
+            />
+            <DateField
+              label="Date de fin de réexpédition"
+              value={fields.reexpeditionFin ?? ''}
+              min={fields.reexpeditionDebut || undefined}
+              onChange={(v) => set('reexpeditionFin', v)}
+              error={errors.reexpeditionFin}
+            />
+            <span className="field-hint" role="status">
+              {statutApercu === 'a_venir' &&
+                `Programmée : alerte à partir du ${formatCivilDateFr(debutSaisi)}.`}
+              {statutApercu === 'active' && 'Alerte active aujourd’hui.'}
+              {statutApercu === 'expiree' &&
+                `Terminée le ${formatCivilDateFr(finSaisie)} : plus d’alerte.`}
+              {statutApercu === null &&
+                'Facultatif. Sans dates, l’alerte est affichée en permanence.'}
+            </span>
+            {(fields.reexpeditionDebut || fields.reexpeditionFin) && (
+              <button type="button" className="link-btn reexp-clear" onClick={clearReexpeditionDates}>
+                Effacer les dates
+              </button>
+            )}
+          </>
+        )}
       </div>
 
       {/* Remarque : redevenue un champ NORMAL du formulaire, comme les

@@ -3,6 +3,7 @@ import type { Person, PersonInput } from '../types/person';
 import type { Rue } from '../types/rue';
 import { cleanStored, normalizeText } from '../utils/normalizeText';
 import { splitAdresse } from '../utils/adresse';
+import { normalizeStoredCivilDate } from '../utils/reexpedition';
 
 export { buildAdresse, decomposeAdresse } from '../utils/adresse';
 
@@ -10,7 +11,8 @@ const DB_NAME = 'tri-courrier';
 // v1 : store `persons`
 // v2 : ajout ADDITIF du store `rues` (aucune donnée existante n'est touchée)
 // Le champ `logement` (et `colonne` devenu facultatif), puis `reexpedition`,
-// puis `remarque`, n'ajoutent ni store ni index : IndexedDB n'a pas de schéma
+// puis `remarque`, puis `reexpeditionDebut`/`reexpeditionFin` (V2),
+// n'ajoutent ni store ni index : IndexedDB n'a pas de schéma
 // par champ, donc aucune v3 n'est requise.
 const DB_VERSION = 2;
 const STORE = 'persons';
@@ -106,6 +108,10 @@ function fromStored(stored: StoredPerson): Person {
     panneau: rest.panneau ?? null,
     logement: rest.logement ?? null,
     reexpedition: rest.reexpedition ?? false,
+    // V2 : absentes des fiches antérieures -> `null` (réexpédition sans
+    // période, comportement inchangé). Lecture seule : rien n'est réécrit.
+    reexpeditionDebut: normalizeStoredCivilDate(rest.reexpeditionDebut),
+    reexpeditionFin: normalizeStoredCivilDate(rest.reexpeditionFin),
     remarque: rest.remarque ?? null,
   };
 }

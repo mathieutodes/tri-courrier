@@ -2,6 +2,7 @@ import { MAX_COLONNE, MIN_COLONNE, type PersonInput } from '../types/person';
 import type { Rue } from '../types/rue';
 import { buildAdresse } from './adresse';
 import { cleanStored } from './normalizeText';
+import { parseCivilDate, validateReexpeditionPeriode } from './reexpedition';
 
 // ---------- Champs CSV (import) ----------
 
@@ -13,6 +14,9 @@ export interface RawPersonFields {
   panneau: string;
   logement: string;
   reexpedition: string;
+  /** V2 — colonnes facultatives : absentes des anciens CSV. JJ/MM/AAAA ou AAAA-MM-JJ. */
+  reexpeditionDebut?: string;
+  reexpeditionFin?: string;
   remarque: string;
 }
 
@@ -42,6 +46,12 @@ export interface RawPersonForm {
   logement: string;
   /** Case à cocher « Réexpédition » : valeur booléenne directe (pas de parsing texte). */
   reexpedition: boolean;
+  /**
+   * V2 — valeurs des sélecteurs de date (`AAAA-MM-JJ`, ou vide). Facultatives
+   * dans le type pour rester compatible avec les appels existants.
+   */
+  reexpeditionDebut?: string;
+  reexpeditionFin?: string;
   /** Note libre facultative. Texte brut de la textarea (non encore recadré). */
   remarque: string;
 }
@@ -193,6 +203,12 @@ export function validatePerson(fields: RawPersonFields): ValidationResult {
   const reexpedition = parseReexpedition(fields.reexpedition);
   const remarque = parseRemarque(fields.remarque);
 
+  // Période de réexpédition (V2) : mêmes règles que le formulaire. Colonnes
+  // absentes (ancien CSV) -> deux dates vides -> aucune période.
+  const periode = validateReexpeditionPeriode(fields.reexpeditionDebut, fields.reexpeditionFin);
+  if (periode.errors.debut) errors.reexpeditionDebut = `Début de réexpédition : ${periode.errors.debut}`;
+  if (periode.errors.fin) errors.reexpeditionFin = `Fin de réexpédition : ${periode.errors.fin}`;
+
   const valid = Object.keys(errors).length === 0;
   if (!valid) return { valid, errors };
 
@@ -209,6 +225,8 @@ export function validatePerson(fields: RawPersonFields): ValidationResult {
       panneau: panneau.value,
       logement,
       reexpedition,
+      reexpeditionDebut: periode.debut,
+      reexpeditionFin: periode.fin,
       remarque,
     },
   };
@@ -302,6 +320,23 @@ export function validatePersonForm(
     adresse = rue && parsedNumero !== null ? buildAdresse(parsedNumero, rue.nom) : '';
   }
 
+  // Période de réexpédition (V2). Case cochée : période validée (deux dates
+  // ou aucune). Case décochée : les champs sont masqués, rien n'est exigé,
+  // mais les dates déjà présentes sont CONSERVÉES telles quelles (jamais
+  // d'effacement implicite) — elles réapparaissent si la case est recochée.
+  let reexpeditionDebut: string | null;
+  let reexpeditionFin: string | null;
+  if (fields.reexpedition) {
+    const periode = validateReexpeditionPeriode(fields.reexpeditionDebut, fields.reexpeditionFin);
+    if (periode.errors.debut) errors.reexpeditionDebut = periode.errors.debut;
+    if (periode.errors.fin) errors.reexpeditionFin = periode.errors.fin;
+    reexpeditionDebut = periode.debut;
+    reexpeditionFin = periode.fin;
+  } else {
+    reexpeditionDebut = parseCivilDate(fields.reexpeditionDebut);
+    reexpeditionFin = parseCivilDate(fields.reexpeditionFin);
+  }
+
   const valid = Object.keys(errors).length === 0;
   if (!valid) {
     return { valid: false, errors };
@@ -320,6 +355,8 @@ export function validatePersonForm(
       panneau: panneau.value,
       logement,
       reexpedition: fields.reexpedition,
+      reexpeditionDebut,
+      reexpeditionFin,
       remarque: parseRemarque(fields.remarque),
     },
   };
