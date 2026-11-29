@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import SearchPage from './SearchPage';
+import type { Person } from '../types/person';
+
+// Couche données simulée : ce test vérifie uniquement le PARCOURS de
+// l'interface (recherche → résultat → NOUVELLE RECHERCHE → accueil). Aucun
+// accès à IndexedDB réel, aucune donnée lue, écrite ni supprimée.
+const DUPONT: Person = {
+  id: 'p1',
+  nom: 'DUPONT',
+  prenom: 'Jean',
+  adresse: '12 Rue Victor Hugo',
+  numeroRue: 12,
+  rueId: 'r1',
+  colonne: 5,
+  panneau: null,
+  logement: null,
+  reexpedition: false,
+  remarque: null,
+};
+
+const mocks = vi.hoisted(() => ({
+  searchByNom: vi.fn(),
+  deletePersonSynced: vi.fn(async () => {}),
+}));
+
+vi.mock('../db/database', () => ({
+  searchByNom: mocks.searchByNom,
+  filterByNomPrefix: (persons: Person[], q: string) =>
+    persons.filter((p) => p.nom.startsWith(q.trim().toUpperCase())),
+}));
+
+vi.mock('../db/personStore', () => ({
+  usePersons: () => [DUPONT],
+  ensurePersonsLoaded: () => {},
+  refreshPersons: async () => {},
+  deletePersonSynced: mocks.deletePersonSynced,
+}));
+
+function searchInput(): HTMLInputElement {
+  return screen.getByPlaceholderText('Nom du destinataire') as HTMLInputElement;
+}
+
+async function openResult() {
+  fireEvent.change(searchInput(), { target: { value: 'DUPONT' } });
+  fireEvent.click(screen.getByRole('button', { name: 'RECHERCHER' }));
+  await screen.findByText('DUPONT Jean');
+}
+
+beforeEach(() => {
+  mocks.searchByNom.mockReset();
+  mocks.searchByNom.mockResolvedValue([DUPONT]);
+  mocks.deletePersonSynced.mockClear();
+});
+
+afterEach(() => {
+  cleanup();
+  window.location.hash = '';
+});
+
+describe('SearchPage — NOUVELLE RECHERCHE depuis l’écran résultat', () => {
+  it('vide la recherche, revient à l’accueil et remet le focus sur le champ', async () => {
+    render(<SearchPage />);
+    await openResult();
+
+    // Le focus n'est plus sur le champ (il n'existe plus sur l'écran résultat).
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    fireEvent.click(screen.getByRole('button', { name: /nouvelle recherche/i }));
+
+    // Retour à l'accueil.
+    expect(screen.getByText('TRI COURRIER')).not.toBeNull();
+    expect(screen.queryByText('DUPONT Jean')).toBeNull();
+    // Recherche précédente vidée (plus de suggestions affichées).
+    expect(searchInput().value).toBe('');
+    expect(screen.queryByRole('listbox', { name: 'Suggestions' })).toBeNull();
+    // Focus remis sur le champ de recherche (après le repaint).
+    await waitFor(() => expect(document.activeElement).toBe(searchInput()));
+  });
+
+  it('se comporte exactement comme le retour "‹ Recherche"', async () => {
+    render(<SearchPage />);
+    await openResult();
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    fireEvent.click(screen.getByRole('button', { name: /^recherche$/i }));
+
+    expect(searchInput().value).toBe('');
+    await waitFor(() => expect(document.activeElement).toBe(searchInput()));
+  });
+
+  it('permet d’enchaîner immédiatement une nouvelle recherche', async () => {
+    render(<SearchPage />);
+    await openResult();
+    fireEvent.click(screen.getByRole('button', { name: /nouvelle recherche/i }));
+
+    await openResult();
+    expect(mocks.searchByNom).toHaveBeenCalledTimes(2);
+  });
+
+  it('ne touche à aucune donnée', async () => {
+    render(<SearchPage />);
+    await openResult();
+    fireEvent.click(screen.getByRole('button', { name: /nouvelle recherche/i }));
+    expect(mocks.deletePersonSynced).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe('');
+  });
+});

@@ -9,6 +9,7 @@ import {
   NoteIcon,
   PencilIcon,
   PersonIcon,
+  SearchIcon,
   TrashIcon,
   TruckIcon,
 } from './icons';
@@ -214,10 +215,7 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
         </div>
       )}
 
-      {/* APPORTER UNE PRÉCISION : action PRIMAIRE — seule action de bas
-          d'écran désormais (NOUVELLE RECHERCHE est remplacée par la
-          navigation "‹ Recherche" en haut, qui déclenche exactement le même
-          `onNewSearch` : plus de deux actions identiques). */}
+      {/* APPORTER UNE PRÉCISION : action PRIMAIRE de bas d'écran. */}
       <button
         type="button"
         className="btn btn-primary btn-block result-secondary"
@@ -225,6 +223,20 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
       >
         <PencilIcon size={18} />
         APPORTER UNE PRÉCISION
+      </button>
+
+      {/* NOUVELLE RECHERCHE (V2) : juste sous APPORTER UNE PRÉCISION, mêmes
+          classes donc même style, mêmes dimensions et même largeur. Réutilise
+          EXACTEMENT `onNewSearch` (comme "‹ Recherche" en haut, qui est
+          conservé) : vide la saisie, revient à l'accueil et remet le focus
+          sur le champ. Les safe areas iOS sont gérées par `.result`. */}
+      <button
+        type="button"
+        className="btn btn-primary btn-block result-secondary"
+        onClick={onNewSearch}
+      >
+        <SearchIcon size={18} />
+        NOUVELLE RECHERCHE
       </button>
 
       {/* Menu "•••" : petit popover ancré au bouton, deux actions réutilisant

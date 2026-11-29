@@ -97,17 +97,60 @@ describe('SearchResultView', () => {
   it('affiche le nom complet et la navigation "‹ Recherche" en haut', () => {
     render(<SearchResultView person={person({ colonne: 5 })} onNewSearch={() => {}} />);
     expect(screen.getByText('DUPONT Jean')).not.toBeNull();
-    expect(screen.getByRole('button', { name: /recherche/i })).not.toBeNull();
-    // Un seul déclencheur de nouvelle recherche : plus de gros bouton
-    // NOUVELLE RECHERCHE en bas d'écran (remplacé par la navigation du haut).
-    expect(screen.queryByRole('button', { name: /nouvelle recherche/i })).toBeNull();
+    // Le retour "‹ Recherche" en haut à gauche est conservé en V2.
+    expect(screen.getByRole('button', { name: /^recherche$/i })).not.toBeNull();
   });
 
   it('le bouton "‹ Recherche" déclenche exactement `onNewSearch` (même action que l’ancien bouton)', () => {
     const onNewSearch = vi.fn();
     render(<SearchResultView person={person({ colonne: 5 })} onNewSearch={onNewSearch} />);
-    fireEvent.click(screen.getByRole('button', { name: /recherche/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^recherche$/i }));
     expect(onNewSearch).toHaveBeenCalledTimes(1);
+  });
+
+  describe('bouton NOUVELLE RECHERCHE (V2)', () => {
+    it('est affiché une seule fois, juste après APPORTER UNE PRÉCISION', () => {
+      render(<SearchResultView person={person({ colonne: 5 })} onNewSearch={() => {}} />);
+      const buttons = screen.getAllByRole('button', { name: /nouvelle recherche/i });
+      expect(buttons).toHaveLength(1);
+      const precision = screen.getByRole('button', { name: /apporter une précision/i });
+      expect(precision.nextElementSibling).toBe(buttons[0]);
+    });
+
+    it('reprend exactement les mêmes classes (style, dimensions, largeur) que APPORTER UNE PRÉCISION', () => {
+      render(<SearchResultView person={person({ colonne: 5 })} onNewSearch={() => {}} />);
+      const nouvelle = screen.getByRole('button', { name: /nouvelle recherche/i });
+      const precision = screen.getByRole('button', { name: /apporter une précision/i });
+      expect(nouvelle.className).toBe(precision.className);
+      expect(nouvelle.className).toContain('result-secondary');
+      expect(nouvelle.getAttribute('type')).toBe('button');
+    });
+
+    it('déclenche exactement `onNewSearch`, une seule fois, sans navigation vers la fiche', () => {
+      const onNewSearch = vi.fn();
+      render(<SearchResultView person={person({ colonne: 5 })} onNewSearch={onNewSearch} />);
+      fireEvent.click(screen.getByRole('button', { name: /nouvelle recherche/i }));
+      expect(onNewSearch).toHaveBeenCalledTimes(1);
+      expect(window.location.hash).toBe('');
+      expect(mockDeletePersonSynced).not.toHaveBeenCalled();
+    });
+
+    it('conserve le bouton retour "‹ Recherche" en haut à gauche', () => {
+      render(<SearchResultView person={person({ colonne: 5 })} onNewSearch={() => {}} />);
+      const back = screen.getByRole('button', { name: /^recherche$/i });
+      expect(back.className).toContain('result-nav-back');
+      expect(back.closest('.result-topbar')).not.toBeNull();
+    });
+
+    it('est présent quel que soit le type de fiche (colonne, panneau + logement, réexpédition, remarque)', () => {
+      render(
+        <SearchResultView
+          person={person({ panneau: 2, logement: '314', reexpedition: true, remarque: 'Chien' })}
+          onNewSearch={() => {}}
+        />,
+      );
+      expect(screen.getByRole('button', { name: /nouvelle recherche/i })).not.toBeNull();
+    });
   });
 
   it('reexpedition === true : affiche le bandeau d’avertissement', () => {

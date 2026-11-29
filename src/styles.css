@@ -1237,8 +1237,8 @@ body {
   word-break: break-word;
 }
 
-/* APPORTER UNE PRÉCISION : seule action de bas d'écran désormais (NOUVELLE
-   RECHERCHE a été remplacée par la navigation "‹ Recherche" en haut). Un peu
+/* Actions de bas d'écran : APPORTER UNE PRÉCISION puis NOUVELLE RECHERCHE
+   (V2), qui partagent exactement cette classe. Un peu
    moins large que les cartes (≈ 90 % du conteneur, jamais bord à bord),
    pilule haute et confortable, ombre bleue douce, effet de profondeur/lumière
    (léger liseré clair en haut). */
