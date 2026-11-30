@@ -355,11 +355,24 @@ export class MoteurSync {
         const suppressions = new Map<string, number>();
         const actifs = this.actifsParTournee(e);
         const tourneesSupprimees = new Set<string>();
+        const tourneesEffacees = new Set<string>();
 
         for (const { table, ligne } of page.changements) {
           const k = cle(table, ligne.id);
           const L = lignes.get(k)?.ligne;
           const B = e.base[k];
+          if (ligne.efface) {
+            // SUPPRESSION DÉFINITIVE (ADMIN) : aucune valeur conservée, aucune
+            // copie de sécurité, aucun conflit noté.
+            if (L) {
+              supprimerLocal(ch, table, ligne.id);
+              lignes.delete(k);
+            }
+            if (table === 'tournees') tourneesEffacees.add(ligne.id);
+            delete e.base[k];
+            delete e.refuses[k];
+            continue;
+          }
           if (ligne.supprime) {
             if (L) {
               if (B && !egal(table, L, B.ligne)) {
@@ -426,6 +439,27 @@ export class MoteurSync {
               suppressions.set(t, (suppressions.get(t) ?? 0) + 1);
             }
             delete e.base[k];
+          }
+        }
+
+        // Tournée effacée : TOUT ce qui lui appartient sur ce téléphone (même
+        // jamais envoyé) disparaît, ainsi que son historique local de conflits.
+        if (tourneesEffacees.size > 0) {
+          for (const [k, { table, ligne: L }] of lignes) {
+            if (table === 'tournees' || !tourneesEffacees.has(tourneeDe(table, L))) continue;
+            supprimerLocal(ch, table, L.id);
+            lignes.delete(k);
+            delete e.base[k];
+            delete e.refuses[k];
+          }
+          for (const [k, b] of Object.entries(e.base)) {
+            if (b.table !== 'tournees' && tourneesEffacees.has(String(b.ligne.tournee_id))) delete e.base[k];
+          }
+          e.conflits = e.conflits.filter((c) => !c.tourneeId || !tourneesEffacees.has(c.tourneeId));
+          e.conflitsNonLus = e.conflits.filter((x) => !x.traite).length;
+          for (const t of tourneesEffacees) {
+            delete e.confirmations[t];
+            delete e.jetons[t];
           }
         }
 
@@ -618,6 +652,12 @@ export class MoteurSync {
             }
           }
         }
+      } else if (r.statut === 'efface') {
+        // Tournée supprimée définitivement : la fiche locale disparaît, sans
+        // conserver aucune valeur.
+        delete e.base[k];
+        delete e.refuses[k];
+        if (L) supprimerLocal(ch, op.table, op.id);
       } else if (r.statut === 'refuse-supprime') {
         delete e.base[k];
         delete e.refuses[k];

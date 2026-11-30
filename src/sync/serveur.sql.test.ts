@@ -561,3 +561,42 @@ describe('Idempotence et atomicité', () => {
     expect(res.map((r) => r.statut)).toEqual(['refuse', 'applique']);
   });
 });
+
+describe('Suppression DÉFINITIVE d’une tournée (ADMIN)', () => {
+  it('réservée à ADMIN ; jamais la dernière tournée ; tout est effacé, rien n’est conservé ni recréé', async () => {
+    await preparerBase();
+    await lot(TEL1, [creerDest(destId(1), T1, { remarque: 'Valeur à effacer' }), creerDest(destId(2), T2)]);
+    // Une valeur écartée existe dans l'historique (elle doit disparaître aussi).
+    await lot(TEL1, [modifier('destinataires', destId(1), { remarque: 'Valeur à effacer' }, { remarque: 'A' })]);
+    await lot(TEL2, [modifier('destinataires', destId(1), { remarque: 'Valeur à effacer' }, { remarque: 'B' })]);
+    await expect(s.rpc(FACTEUR, 'admin_supprimer_tournee_definitivement', [T1])).rejects.toThrow('admin-requis');
+
+    expect(await s.rpc(TEL1, 'admin_supprimer_tournee_definitivement', [T1])).toMatchObject({ statut: 'efface', destinataires: 1 });
+    const compte = async (sql: string) => ((await s.admin(`select count(*)::int as n from ${sql}`))[0].n as number);
+    expect(await compte(`tri.destinataires where tournee_id = '${T1}'`)).toBe(0);
+    expect(await compte(`tri.rues where tournee_id = '${T1}'`)).toBe(0);
+    expect(await compte(`tri.tournees where id = '${T1}'`)).toBe(0);
+    expect(await compte(`tri.conflits where tournee_id = '${T1}'`)).toBe(0);
+    expect(await compte(`tri.destinataires where tournee_id = '${T2}'`)).toBe(1); // autre tournée intacte
+
+    // Les téléphones reçoivent des pierres tombales « efface » (identifiants seulement).
+    const page = (await s.rpc(FACTEUR, 'changements_depuis', [0, 100])) as { changements: { table: string; ligne: Record<string, unknown> }[] };
+    const effaces = page.changements.filter((c) => c.ligne.efface === true);
+    expect(effaces.map((c) => c.table).sort()).toEqual(['destinataires', 'rues', 'tournees']);
+    expect(JSON.stringify(effaces)).not.toContain('Valeur à effacer');
+
+    // Opérations d'un téléphone resté hors connexion : écartées, sans valeur conservée.
+    const res = await lot(FACTEUR, [
+      modifier('destinataires', destId(1), { remarque: 'A' }, { remarque: 'Hors connexion' }),
+      creerDest(destId(9), T1, { remarque: 'Nouvelle hors connexion' }),
+    ]);
+    expect(res.map((r) => r.statut)).toEqual(['efface', 'efface']);
+    expect(await compte(`tri.conflits where valeur_ecartee::text like '%Hors connexion%'`)).toBe(0);
+    await expect(lot(TEL1, [creerTournee(T1, 'Tournée 21')])).resolves.toMatchObject([{ statut: 'efface' }]);
+    expect(await compte(`tri.tournees where id = '${T1}'`)).toBe(0);
+
+    // Dernière tournée active : refusée.
+    await expect(s.rpc(TEL1, 'admin_supprimer_tournee_definitivement', [T2])).rejects.toThrow('derniere-tournee');
+  });
+});
+

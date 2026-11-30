@@ -91,6 +91,7 @@ function person(id: string, nom: string): Person {
 
 function openDeleteAllModal() {
   render(<DatabasePage />);
+  fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
   fireEvent.click(screen.getByRole('button', { name: /supprimer tous les destinataires/i }));
 }
 
@@ -146,6 +147,7 @@ describe('DatabasePage — Zone dangereuse : suppression de tous les destinatair
 
   it('un simple clic sur le bouton d’ouverture ne supprime rien (ouvre seulement la modale)', () => {
     render(<DatabasePage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
     fireEvent.click(screen.getByRole('button', { name: /supprimer tous les destinataires/i }));
 
     expect(mockDeleteAllPersonsSynced).not.toHaveBeenCalled();
@@ -163,6 +165,7 @@ describe('DatabasePage — Zone dangereuse : suppression de tous les destinatair
   it('le bouton d’ouverture est désactivé si la base est déjà vide', () => {
     mockPersons = [];
     render(<DatabasePage />);
+    fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
     const openBtn = screen.getByRole('button', {
       name: /supprimer tous les destinataires/i,
     }) as HTMLButtonElement;

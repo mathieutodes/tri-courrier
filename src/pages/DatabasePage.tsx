@@ -18,7 +18,9 @@ import EnvoiDonneesTelephone from '../components/EnvoiDonneesTelephone';
 import AnomaliesSync from '../components/AnomaliesSync';
 import TelephonesAdmin from '../components/TelephonesAdmin';
 import { BandeauAdmin } from '../components/PorteAdmin';
-import { useEtatControleur } from '../sync/controleur';
+import TourneeSelector from '../components/TourneeSelector';
+import { synchroniserMaintenant, useEtatControleur } from '../sync/controleur';
+import { LIBELLES, statutAffiche } from '../sync/libellesSync';
 import {
   addRueSynced,
   areRuesLoaded,
@@ -39,7 +41,26 @@ import SauvegardeRestauration from '../components/SauvegardeRestauration';
 import PersonForm from '../components/PersonForm';
 import RueManager from '../components/RueManager';
 import AddressFilterModal from '../components/AddressFilterModal';
-import { BackIcon, FilterIcon, PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
+import {
+  ArchiveIcon,
+  BackIcon,
+  ChevronRightIcon,
+  ExportIcon,
+  FilterIcon,
+  GearIcon,
+  ImportIcon,
+  LockIcon,
+  PersonIcon,
+  PhoneIcon,
+  PlusIcon,
+  RouteIcon,
+  SearchIcon,
+  SendIcon,
+  StreetIcon,
+  SyncIcon,
+  TrashIcon,
+  WarningIcon,
+} from '../components/icons';
 import { DEMO_PERSONS } from '../services/demoData';
 import { isReexpeditionActive } from '../utils/reexpedition';
 import { useToday } from '../utils/useToday';
@@ -51,6 +72,9 @@ import { useToday } from '../utils/useToday';
  */
 type View =
   | { kind: 'list' }
+  // Réglages ADMIN (outils, équipe, zone de danger, session) : page dédiée,
+  // la liste (tournée, recherche, filtres) est conservée au retour.
+  | { kind: 'parametres' }
   | { kind: 'add'; tourneeId: string }
   | { kind: 'edit'; tourneeId: string; person: Person; autoFocusRemarque?: boolean }
   | { kind: 'rues' }
@@ -61,6 +85,42 @@ type View =
   | { kind: 'sauvegarde' }
   // L'import choisit lui-même sa tournée de destination (voir ImportView).
   | { kind: 'import'; fichier: FichierImport; nomFichier: string };
+
+interface LigneReglageProps {
+  icone: React.ReactNode;
+  libelle: string;
+  detail?: string;
+  /** Texte d'action affiché à la place du chevron (ex. « Synchroniser »). */
+  action?: string;
+  danger?: boolean;
+  desactive?: boolean;
+  onClick: () => void;
+}
+
+/** Ligne de réglage façon iOS : pictogramme, libellé, détail, chevron. */
+function LigneReglage({ icone, libelle, detail, action, danger, desactive, onClick }: LigneReglageProps) {
+  return (
+    <button
+      type="button"
+      className={`reglages-ligne${danger ? ' is-danger' : ''}`}
+      onClick={onClick}
+      disabled={desactive}
+    >
+      <span className="reglages-icone" aria-hidden="true">
+        {icone}
+      </span>
+      <span className="reglages-libelle">{libelle}</span>
+      {detail && <span className="reglages-detail">{detail}</span>}
+      {action ? (
+        <span className="reglages-action">{action}</span>
+      ) : (
+        <span className="reglages-chevron" aria-hidden="true">
+          <ChevronRightIcon size={16} />
+        </span>
+      )}
+    </button>
+  );
+}
 
 function fullName(p: Person): string {
   return p.prenom ? `${p.nom} ${p.prenom}` : p.nom;
@@ -77,7 +137,7 @@ interface Props {
   /** Ouvre directement « Gérer les tournées » (bandeau lecture seule). */
   openTournees?: boolean;
   /** Ouverture directe d'une vue ADMIN (indicateur de l'accueil, adresse). */
-  ouvrirVue?: 'tournees' | 'anomalies' | 'telephones' | 'envoi';
+  ouvrirVue?: 'parametres' | 'tournees' | 'anomalies' | 'telephones' | 'envoi';
 }
 
 export default function DatabasePage({
@@ -291,6 +351,8 @@ export default function DatabasePage({
       await deleteAllPersonsSynced(tid);
       setDeleteAllOpen(false);
       setDeleteAllConfirmed(false);
+      // Retour à la liste : le résultat (tournée vide) est visible aussitôt.
+      setView({ kind: 'list' });
       flash(`Tous les destinataires de la tournée « ${nomTournee} » ont été supprimés.`);
     } catch (e) {
       flash(messageErreur(e));
@@ -404,33 +466,33 @@ export default function DatabasePage({
         }}
         onUpdate={(rue: Rue) => updateRueSynced(tid, rue)}
         onDelete={(id) => deleteRueSynced(tid, id)}
-        onBack={() => setView({ kind: 'list' })}
+        onBack={() => setView({ kind: 'parametres' })}
       />
     );
   }
 
   if (view.kind === 'tournees') {
     return (
-      <TourneeManager onBack={() => setView({ kind: 'list' })} />
+      <TourneeManager onBack={() => setView({ kind: 'parametres' })} />
     );
   }
 
   if (view.kind === 'envoi') {
-    return <EnvoiDonneesTelephone onBack={() => setView({ kind: 'list' })} />;
+    return <EnvoiDonneesTelephone onBack={() => setView({ kind: 'parametres' })} />;
   }
 
   if (view.kind === 'telephones') {
-    return <TelephonesAdmin onBack={() => setView({ kind: 'list' })} />;
+    return <TelephonesAdmin onBack={() => setView({ kind: 'parametres' })} />;
   }
 
   if (view.kind === 'anomalies') {
-    return <AnomaliesSync onBack={() => setView({ kind: 'list' })} />;
+    return <AnomaliesSync onBack={() => setView({ kind: 'parametres' })} />;
   }
 
   if (view.kind === 'sauvegarde') {
     return (
       <SauvegardeRestauration
-        onBack={() => setView({ kind: 'list' })}
+        onBack={() => setView({ kind: 'parametres' })}
         onRestaure={(texte) => {
           setView({ kind: 'list' });
           flash(texte);
@@ -444,12 +506,160 @@ export default function DatabasePage({
       <ImportView
         fichier={view.fichier}
         nomFichier={view.nomFichier}
-        onAnnuler={() => setView({ kind: 'list' })}
+        onAnnuler={() => setView({ kind: 'parametres' })}
         onTermine={(texte) => {
           setView({ kind: 'list' });
           flash(texte);
         }}
       />
+    );
+  }
+
+  if (view.kind === 'parametres') {
+    const statut = statutAffiche(sync);
+    return (
+      <div className="screen">
+        <header className="appbar">
+          <button type="button" className="appbar-back" onClick={() => setView({ kind: 'list' })}>
+            <BackIcon size={20} />
+            <span>Destinataires</span>
+          </button>
+          <span className="appbar-title">Paramètres</span>
+        </header>
+
+        <div className="screen-body reglages">
+          {message && <div className="toast">{message}</div>}
+
+          <section className="reglages-section">
+            <h2 className="reglages-titre">Gestion des données</h2>
+            <div className="reglages-groupe">
+              <LigneReglage icone={<RouteIcon size={18} />} libelle="Gérer les tournées" detail={String(tournees.length)} onClick={() => setView({ kind: 'tournees' })} />
+              <LigneReglage icone={<StreetIcon size={18} />} libelle="Gérer les rues" detail={`${rues.length} · ${nomTournee}`} onClick={() => setView({ kind: 'rues' })} />
+              <LigneReglage
+                icone={<ImportIcon size={18} />}
+                libelle="Importer (Excel, CSV, JSON)"
+                detail={importBusy ? 'Lecture…' : undefined}
+                onClick={() => fileInputRef.current?.click()}
+              />
+              <LigneReglage icone={<ExportIcon size={18} />} libelle="Exporter en CSV" detail={nomTournee} onClick={() => void exportCSV()} />
+              <LigneReglage icone={<ExportIcon size={18} />} libelle="Exporter en JSON" detail={nomTournee} onClick={() => void exportJSON()} />
+              <LigneReglage icone={<ArchiveIcon size={18} />} libelle="Sauvegardes et restaurations" onClick={() => setView({ kind: 'sauvegarde' })} />
+              {import.meta.env.DEV && (
+                <LigneReglage icone={<PlusIcon size={18} />} libelle="Données de démonstration (dev)" onClick={() => void loadDemo()} />
+              )}
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv,.json,application/json,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              onChange={(e) => void handleFileChosen(e)}
+              hidden
+            />
+            <p className="reglages-note">
+              Les exports concernent la tournée « {nomTournee} ». L’import demande la tournée de
+              destination.
+            </p>
+          </section>
+
+          <section className="reglages-section">
+            <h2 className="reglages-titre">Équipe et synchronisation</h2>
+            <div className="reglages-groupe">
+              <LigneReglage icone={<PhoneIcon size={18} />} libelle="Téléphones et alertes" onClick={() => setView({ kind: 'telephones' })} />
+              {sync.mode !== 'local' && (
+                <LigneReglage
+                  icone={<SyncIcon size={18} />}
+                  libelle="État de la synchronisation"
+                  detail={LIBELLES[statut]}
+                  action="Synchroniser"
+                  onClick={() => void synchroniserMaintenant()}
+                />
+              )}
+              {sync.mode !== 'local' && (
+                <LigneReglage
+                  icone={<WarningIcon size={18} />}
+                  libelle="Anomalies et historique des conflits"
+                  detail={anomaliesSync > 0 ? String(anomaliesSync) : undefined}
+                  onClick={() => setView({ kind: 'anomalies' })}
+                />
+              )}
+              {sync.mode !== 'local' && sync.relie && sync.donneesNonEnvoyees.length > 0 && (
+                <LigneReglage icone={<SendIcon size={18} />} libelle="Envoyer au serveur les données de ce téléphone" onClick={() => setView({ kind: 'envoi' })} />
+              )}
+            </div>
+            <p className="reglages-note">
+              {sync.mode === 'local'
+                ? 'Données stockées uniquement sur cet appareil.'
+                : 'Toutes les tournées sont communes à l’équipe et synchronisées automatiquement.'}
+            </p>
+          </section>
+
+          <section className="reglages-section">
+            <h2 className="reglages-titre">Zone de danger</h2>
+            <div className="reglages-groupe">
+              <LigneReglage
+                icone={<TrashIcon size={18} />}
+                libelle="Supprimer tous les destinataires"
+                detail={nomTournee}
+                danger
+                desactive={persons.length === 0}
+                onClick={openDeleteAll}
+              />
+            </div>
+            <p className="reglages-note">
+              Supprime définitivement tous les destinataires de la tournée « {nomTournee} ». Les rues
+              et les autres tournées ne sont pas concernées.
+            </p>
+          </section>
+
+          <section className="reglages-section">
+            <h2 className="reglages-titre">Session administrateur</h2>
+            <div className="reglages-groupe reglages-groupe-texte">
+              <span className="reglages-icone" aria-hidden="true">
+                <LockIcon size={18} />
+              </span>
+              <BandeauAdmin />
+            </div>
+          </section>
+        </div>
+      {deleteAllOpen && (
+        <div className="modal-backdrop" onClick={cancelDeleteAll}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <p className="modal-text">
+              Supprimer tous les destinataires de la tournée « {nomTournee} » ?
+            </p>
+            <p className="hint">
+              Cette action supprimera définitivement les {persons.length} destinataire
+              {persons.length > 1 ? 's' : ''} de la tournée « {nomTournee} ». Les rues et les
+              autres tournées seront conservées. Cette action est irréversible.
+            </p>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={deleteAllConfirmed}
+                onChange={(e) => setDeleteAllConfirmed(e.target.checked)}
+              />
+              <span>
+                Je confirme vouloir supprimer tous les destinataires de la tournée « {nomTournee} »
+              </span>
+            </label>
+            <div className="form-actions">
+              <button type="button" className="btn btn-secondary" onClick={cancelDeleteAll}>
+                ANNULER
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={!deleteAllConfirmed || deleteAllBusy}
+                onClick={() => void confirmDeleteAll()}
+              >
+                SUPPRIMER DÉFINITIVEMENT
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      </div>
     );
   }
 
@@ -461,23 +671,29 @@ export default function DatabasePage({
           <span>Recherche</span>
         </button>
         <span className="appbar-title">ADMIN</span>
+        {/* Roue dentée : barre supérieure collante, donc toujours accessible
+            même en faisant défiler une très longue liste. */}
+        <button
+          type="button"
+          className="icon-btn appbar-action"
+          aria-label="Paramètres"
+          onClick={() => setView({ kind: 'parametres' })}
+        >
+          <GearIcon size={20} />
+        </button>
       </header>
 
       <div className="screen-body">
-        <BandeauAdmin />
-        {/* En-tête compact : nombre de destinataires (calculé à partir des
-            données déjà chargées, aucun nouveau stockage) + action AJOUTER
-            compacte à droite. */}
+        {/* Tournée (sélecteur), nombre de destinataires, action AJOUTER. */}
         <div className="db-header-row">
-          <p className="db-subtitle">
-            <strong className="db-tournee-nom">{nomTournee}</strong>
+          <div className="db-header-tournee">
+            <TourneeSelector onErreur={flash} />
             {pret && (
-              <>
-                {' · '}
+              <p className="db-subtitle">
                 {persons.length} destinataire{persons.length > 1 ? 's' : ''}
-              </>
+              </p>
             )}
-          </p>
+          </div>
           <button
             type="button"
             className="db-add-btn"
@@ -591,98 +807,6 @@ export default function DatabasePage({
           )}
         </ul>
 
-        {/* Outils : rues, import/export, données de démo — regroupés en une
-            carte propre plutôt que dispersés en pleine largeur. */}
-        <div className="db-tools-card card">
-          <span className="form-card-title">Outils</span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-block"
-            onClick={() => setView({ kind: 'tournees' })}
-          >
-            GÉRER LES TOURNÉES ({tournees.length})
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-block"
-            onClick={() => setView({ kind: 'rues' })}
-          >
-            GÉRER LES RUES ({rues.length})
-          </button>
-          <div className="db-tools">
-            <label className="btn btn-secondary btn-file">
-              IMPORTER
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".csv,text/csv,.json,application/json,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                onChange={(e) => void handleFileChosen(e)}
-                hidden
-              />
-            </label>
-            <button type="button" className="btn btn-secondary" onClick={() => void exportCSV()}>
-              EXPORT CSV
-            </button>
-            <button type="button" className="btn btn-secondary" onClick={() => void exportJSON()}>
-              EXPORT JSON
-            </button>
-          </div>
-          <p className="hint">
-            Les exports concernent la tournée « {nomTournee} ». L’import (Excel .xlsx, CSV ou JSON)
-            demande la tournée de destination.
-          </p>
-          <button
-            type="button"
-            className="btn btn-secondary btn-block"
-            onClick={() => setView({ kind: 'sauvegarde' })}
-          >
-            SAUVEGARDE ET RESTAURATION
-          </button>
-          {importBusy && <p className="hint">Lecture du fichier…</p>}
-          {import.meta.env.DEV && (
-            <button type="button" className="btn btn-ghost" onClick={() => void loadDemo()}>
-              + Données de démonstration (dev)
-            </button>
-          )}
-          <p className="hint">
-            {sync.mode === 'local'
-              ? 'Données stockées uniquement sur cet appareil.'
-              : 'Toutes les tournées sont communes à l’équipe et synchronisées automatiquement.'}
-          </p>
-        </div>
-
-        <div className="db-tools-card card">
-          <span className="form-card-title">Équipe et synchronisation</span>
-          <button type="button" className="btn btn-secondary btn-block" onClick={() => setView({ kind: 'telephones' })}>
-            TÉLÉPHONES ET ALERTES
-          </button>
-          {sync.mode !== 'local' && (
-            <button type="button" className="btn btn-secondary btn-block" onClick={() => setView({ kind: 'anomalies' })}>
-              ANOMALIES DE SYNCHRONISATION{anomaliesSync > 0 ? ` (${anomaliesSync})` : ''}
-            </button>
-          )}
-          {sync.mode !== 'local' && sync.relie && sync.donneesNonEnvoyees.length > 0 && (
-            <button type="button" className="btn btn-secondary btn-block" onClick={() => setView({ kind: 'envoi' })}>
-              ENVOYER AU SERVEUR LES DONNÉES DE CE TÉLÉPHONE
-            </button>
-          )}
-        </div>
-
-        <div className="danger-zone">
-          <span className="danger-zone-title">Zone dangereuse</span>
-          <p className="hint">
-            Supprime définitivement tous les destinataires de la tournée « {nomTournee} ». Les
-            rues et les autres tournées ne sont pas concernées.
-          </p>
-          <button
-            type="button"
-            className="btn btn-danger btn-block"
-            onClick={openDeleteAll}
-            disabled={persons.length === 0}
-          >
-            SUPPRIMER TOUS LES DESTINATAIRES
-          </button>
-        </div>
       </div>
 
       {deleteAllOpen && (

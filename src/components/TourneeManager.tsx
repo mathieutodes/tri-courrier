@@ -19,6 +19,7 @@ import {
   type PrerequisSuppression,
 } from '../services/sauvegardeSession';
 import { BackIcon, RouteIcon } from './icons';
+import { supprimerTourneeDefinitivement } from '../sync/controleur';
 
 interface Props {
   onBack: () => void;
@@ -35,7 +36,10 @@ export const SUPPRESSION_TOURNEE_DISPONIBLE = true;
 
 interface Suppression {
   tournee: Tournee;
-  etape: 1 | 2;
+  /** 0 : choix ; 1-2 : « Sauvegarder et supprimer » ; 'definitif' : sans sauvegarde. */
+  etape: 0 | 1 | 2 | 'definitif';
+  /** Suppression définitive : case « action irréversible » cochée. */
+  irreversibleConfirme?: boolean;
   compte: CompteurEnregistrements | null;
   prerequis: PrerequisSuppression | null;
   saisie: string;
@@ -295,7 +299,7 @@ export default function TourneeManager({ onBack }: Props) {
                         onClick={() =>
                           setSuppression({
                             tournee: t,
-                            etape: 1,
+                            etape: 0,
                             compte: null,
                             prerequis: null,
                             saisie: '',
@@ -373,7 +377,79 @@ export default function TourneeManager({ onBack }: Props) {
       {suppression && (
         <div className="modal-backdrop" onClick={() => !busy && setSuppression(null)}>
           <div className="modal" role="dialog" aria-label="Supprimer une tournée" onClick={(e) => e.stopPropagation()}>
-            {suppression.etape === 1 ? (
+            {suppression.etape === 0 ? (
+              <>
+                <p className="modal-text">Supprimer la tournée « {suppression.tournee.nom} » ?</p>
+                <p className="hint">
+                  {suppression.compte
+                    ? `${pluriel(suppression.compte.destinataires, 'destinataire')} et ${pluriel(suppression.compte.rues, 'rue')}.`
+                    : 'Comptage…'}
+                </p>
+                <div className="sync-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-block"
+                    onClick={() => setSuppression({ ...suppression, etape: 1, erreur: null })}
+                  >
+                    SAUVEGARDER ET SUPPRIMER
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-block"
+                    onClick={() => setSuppression({ ...suppression, etape: 'definitif', irreversibleConfirme: false, erreur: null })}
+                  >
+                    SUPPRIMER DÉFINITIVEMENT
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-block" onClick={() => setSuppression(null)}>
+                    ANNULER
+                  </button>
+                </div>
+              </>
+            ) : suppression.etape === 'definitif' ? (
+              <>
+                <p className="modal-text">Supprimer définitivement « {suppression.tournee.nom} » ?</p>
+                <p className="hint">
+                  {suppression.compte
+                    ? `${pluriel(suppression.compte.destinataires, 'destinataire')} et ${pluriel(suppression.compte.rues, 'rue')} seront effacés`
+                    : 'Comptage… Toutes les données seront effacées'}{' '}
+                  sans export, sans copie de sécurité et sans corbeille, sur ce téléphone, sur le
+                  serveur et sur tous les téléphones de l’équipe. Cette action est IRRÉVERSIBLE.
+                </p>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={suppression.irreversibleConfirme === true}
+                    onChange={(e) => setSuppression({ ...suppression, irreversibleConfirme: e.target.checked })}
+                  />
+                  <span>J’ai compris que la suppression de « {suppression.tournee.nom} » est irréversible</span>
+                </label>
+                {suppression.erreur && (
+                  <p className="field-error" role="alert">
+                    {suppression.erreur}
+                  </p>
+                )}
+                <div className="form-actions">
+                  <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setSuppression(null)}>
+                    ANNULER
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busy || suppression.irreversibleConfirme !== true}
+                    onClick={() =>
+                      void action(async () => {
+                        const { tournee } = suppression;
+                        await supprimerTourneeDefinitivement(tournee.id, tournee.nom);
+                        setSuppression(null);
+                        setMessage(`La tournée « ${tournee.nom} » a été supprimée définitivement.`);
+                      })
+                    }
+                  >
+                    SUPPRIMER DÉFINITIVEMENT
+                  </button>
+                </div>
+              </>
+            ) : suppression.etape === 1 ? (
               <>
                 <p className="modal-text">Supprimer la tournée « {suppression.tournee.nom} » ?</p>
                 <p className="hint">

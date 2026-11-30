@@ -11,7 +11,7 @@ import type { Ligne, TableSync } from './modele';
 export interface ChangementServeur {
   table: TableSync;
   /** Ligne complète, ou `{ id, tournee_id, supprime: true }` pour une suppression. */
-  ligne: Ligne & { supprime?: boolean; definitif?: boolean; version?: number; cree_le?: string };
+  ligne: Ligne & { supprime?: boolean; definitif?: boolean; efface?: boolean; version?: number; cree_le?: string };
 }
 
 export interface PageChangements {
@@ -32,7 +32,7 @@ export type Operation =
     }
   | { op_id: string; type: 'supprimer'; table: TableSync; id: string };
 
-export type StatutOperation = 'applique' | 'deja-applique' | 'conflit-resolu' | 'refuse-supprime' | 'refuse';
+export type StatutOperation = 'applique' | 'deja-applique' | 'conflit-resolu' | 'refuse-supprime' | 'refuse' | 'efface';
 
 export interface ResultatOperation {
   op_id: string;
@@ -89,6 +89,8 @@ export interface ServeurAcces {
   revoquerAppareil(userId: string): Promise<void>;
   revoquerTous(): Promise<void>;
   alertes(): Promise<AlerteServeur[]>;
+  /** Suppression DÉFINITIVE d'une tournée (ADMIN, aucune copie ni corbeille). */
+  supprimerTourneeDefinitivement(tourneeId: string): Promise<{ statut: string; destinataires?: number }>;
 }
 
 export interface ServeurSync {

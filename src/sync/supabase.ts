@@ -251,6 +251,12 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
     return this.rpc<AlerteServeur[]>('admin_alertes', {});
   }
 
+  supprimerTourneeDefinitivement(tourneeId: string) {
+    return this.rpc<{ statut: string; destinataires?: number }>('admin_supprimer_tournee_definitivement', {
+      p_tournee: tourneeId,
+    });
+  }
+
   changementsDepuis(curseur: number, limite: number): Promise<PageChangements> {
     return this.rpc<PageChangements>('changements_depuis', { p_curseur: curseur, p_limite: limite });
   }

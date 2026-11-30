@@ -130,6 +130,16 @@ describe('Inscription par lien individuel', () => {
     expect(await s.admin('select nom from tri.destinataires')).toEqual([{ nom: 'COMMUN' }]);
   });
 
+  it('tournée commune reçue APRÈS l’inscription : la tournée locale vide est masquée sans redémarrage', async () => {
+    await tourneePrincipale(); // installation neuve : tournée locale VIDE
+    await lancerParLien(); // aucune tournée commune encore : la locale reste visible
+    expect(getEtatTournees().tournees.map((x) => x.nom)).toEqual(['Tournée principale']);
+    admin.depot.ajouterTournee(uuid('b'), 'Tournée Essai 01');
+    await admin.sync();
+    await attendreSynchro();
+    await vi.waitFor(() => expect(getEtatTournees().tournees.map((x) => x.nom)).toEqual(['Tournée Essai 01']));
+  });
+
   it('lien déjà utilisé : message clair, téléphone non inscrit', async () => {
     const jeton = await lien();
     expect(await new TransportPglite(s, uuid('a')).inscrireAppareil(jeton)).toEqual({ ok: true });

@@ -2656,3 +2656,158 @@ body.app-lecture-seule .home-add-btn {
     --verre-flou: none;
   }
 }
+
+/* =========================================================================
+   PARAMÈTRES ADMIN — lignes de réglage façon iOS (identité claire)
+   ========================================================================= */
+
+/* Bouton d'action à droite de la barre supérieure (roue dentée). */
+.appbar-action {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--c-texte);
+}
+
+.db-header-tournee {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.reglages {
+  gap: var(--s-5);
+}
+
+.reglages-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reglages-titre {
+  margin: 0;
+  padding: 0 var(--s-4);
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--c-texte-2);
+}
+
+.reglages-groupe {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--verre-fond-dense);
+  border: 1px solid var(--verre-contour);
+  border-radius: var(--radius-card);
+  box-shadow: inset 0 1px 0 var(--verre-bord), var(--verre-ombre);
+  backdrop-filter: var(--verre-flou);
+  -webkit-backdrop-filter: var(--verre-flou);
+}
+
+.reglages-ligne {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  width: 100%;
+  min-height: 52px;
+  padding: 8px var(--s-4);
+  background: transparent;
+  border: none;
+  font-size: 16px;
+  color: var(--c-texte);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t-fast);
+}
+
+/* Séparateur inséré (aligné sur le libellé, comme iOS). */
+.reglages-ligne + .reglages-ligne {
+  border-top: 1px solid var(--border-soft);
+}
+
+.reglages-ligne:active {
+  background: rgba(60, 60, 67, 0.08);
+}
+
+.reglages-ligne:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.reglages-icone {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--c-jaune);
+  color: var(--c-sur-jaune);
+}
+
+.reglages-libelle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.reglages-detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 45%;
+  font-size: 15px;
+  color: var(--c-texte-2);
+}
+
+.reglages-chevron {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: #8e8e93;
+}
+
+.reglages-action {
+  flex: 0 0 auto;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--c-texte);
+  text-decoration: underline;
+  text-decoration-color: rgba(60, 60, 67, 0.35);
+  text-underline-offset: 3px;
+}
+
+.reglages-ligne.is-danger {
+  color: var(--c-rouge);
+}
+
+.reglages-ligne.is-danger .reglages-icone {
+  background: var(--c-rouge);
+  color: #ffffff;
+}
+
+.reglages-note {
+  margin: 0;
+  padding: 0 var(--s-4);
+  font-size: 13px;
+  color: var(--c-texte-2);
+}
+
+/* Session : icône + bandeau (fin de session, Se déconnecter). */
+.reglages-groupe-texte {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 10px var(--s-4);
+}
+
+.reglages-groupe-texte .bandeau-admin {
+  flex: 1 1 auto;
+}
+

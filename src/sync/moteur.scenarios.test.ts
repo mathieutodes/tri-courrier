@@ -411,3 +411,32 @@ describe('Téléphone de facteur (sans session administrateur)', () => {
   });
 });
 
+describe('Suppression DÉFINITIVE d’une tournée', () => {
+  it('téléphone hors connexion : à la reprise, tout disparaît (même ses saisies), sans copie ni conflit conservé', async () => {
+    const T2 = uuid('b');
+    A.depot.ajouterTournee(T2, 'Tournée 22');
+    await A.sync();
+    await B.sync();
+    // B, hors connexion, modifie une fiche et en crée une nouvelle dans T1.
+    B.reseau.horsLigne = true;
+    B.depot.modifier(D1, { remarque: 'Saisie hors connexion' });
+    B.depot.ajouter(uuid('d'), T1, { nom: 'NOUVEAU', remarque: 'Jamais envoyée' });
+    await B.sync();
+    expect(B.moteur.etat.statut).toBe('hors-connexion');
+
+    expect(await A.reseau.supprimerTourneeDefinitivement(T1)).toMatchObject({ statut: 'efface' });
+    await A.sync();
+    expect(A.depot.donnees.tournees.map((t) => t.nom)).toEqual(['Tournée 22']);
+
+    B.reseau.horsLigne = false;
+    await B.sync();
+    expect(B.depot.donnees.tournees.map((t) => t.nom)).toEqual(['Tournée 22']);
+    expect(B.depot.donnees.destinataires.filter((p) => p.tourneeId === T1)).toHaveLength(0);
+    expect(B.depot.donnees.rues.filter((r) => r.tourneeId === T1)).toHaveLength(0);
+    expect(B.depot.copies).toHaveLength(0);
+    expect(JSON.stringify(await B.moteur.historiqueConflits())).not.toMatch(/hors connexion|Jamais envoyée/i);
+    expect(B.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0 });
+    expect(await serveurCompte('tri.tournees where id = $1', [T1])).toBe(0);
+  });
+});
+

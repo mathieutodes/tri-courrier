@@ -64,6 +64,7 @@ const FONCTIONS = new Set([
   'admin_revoquer_appareil',
   'admin_revoquer_tous',
   'admin_alertes',
+  'admin_supprimer_tournee_definitivement',
   'changements_depuis',
   'autoriser_suppression_massive',
   'appliquer_operations',
@@ -146,6 +147,16 @@ function envelopper(pg: PGlite): ServeurPglite {
       if (!FONCTIONS.has(fonction)) throw new Error(`Fonction inconnue : ${fonction}`);
       const params = args.map((_, i) => `$${i + 1}`).join(', ');
       return sousRole(session, role, async (q) => {
+        // Comme PostgREST (Supabase) : une fonction déclarée STABLE ou
+        // IMMUTABLE est exécutée dans une transaction en LECTURE SEULE.
+        const [v] = (
+          await q(
+            `select p.provolatile from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+             where n.nspname = 'public' and p.proname = $1`,
+            [fonction],
+          )
+        ).rows;
+        if (v && v.provolatile !== 'v') await q('set transaction read only');
         const r = await q(`select public.${fonction}(${params}) as r`, args);
         return r.rows[0].r;
       });

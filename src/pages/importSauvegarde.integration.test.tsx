@@ -81,6 +81,8 @@ afterEach(() => {
 async function ouvrirBase() {
   render(<DatabasePage />);
   await screen.findByText('DUPONT');
+  // Import et exports : page PARAMÈTRES (roue dentée).
+  fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
 }
 
 function choisirFichier(contenu: string, nom: string) {
@@ -152,8 +154,8 @@ describe('Exports de la tournée active', () => {
   it('CSV et JSON nommés avec la tournée et la date ; le JSON contient les rues sans destinataire', async () => {
     await seedRueV3(A, 'rue-vide', 'Impasse Vide');
     await ouvrirBase();
-    fireEvent.click(screen.getByRole('button', { name: 'EXPORT CSV' }));
-    fireEvent.click(screen.getByRole('button', { name: 'EXPORT JSON' }));
+    fireEvent.click(screen.getByRole('button', { name: /Exporter en CSV/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Exporter en JSON/ }));
     await waitFor(() => expect(telecharges).toHaveLength(2));
     expect(telecharges[0].nom).toMatch(/^tri-courrier_tournee-principale_\d{4}-\d{2}-\d{2}_\d{4}\.csv$/);
     expect(telecharges[1].nom).toMatch(/^tri-courrier_tournee-principale_\d{4}-\d{2}-\d{2}_\d{4}\.json$/);
@@ -170,6 +172,7 @@ describe('Suppression d’une tournée', () => {
     await screen.findByText(nomTournee);
     const ligne = screen.getAllByRole('listitem').find((l) => l.textContent?.includes(nomTournee))!;
     fireEvent.click(within(ligne).getByRole('button', { name: 'Supprimer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'SAUVEGARDER ET SUPPRIMER' }));
     return screen.getByRole('dialog', { name: 'Supprimer une tournée' });
   }
 
@@ -233,6 +236,7 @@ describe('Suppression d’une tournée', () => {
 
     const ligne = screen.getAllByRole('listitem').find((l) => l.textContent?.includes('Tournée 22'))!;
     fireEvent.click(within(ligne).getByRole('button', { name: 'Supprimer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'SAUVEGARDER ET SUPPRIMER' }));
     const nouveau = screen.getByRole('dialog', { name: 'Supprimer une tournée' });
     expect(await within(nouveau).findByRole('button', { name: 'CRÉER LA COPIE DE SÉCURITÉ' })).not.toBeNull();
     expect(within(nouveau).getByText(/○ Copie de sécurité complète conservée sur/)).not.toBeNull();
@@ -259,7 +263,8 @@ describe('Sauvegarde et restauration complètes (écran)', () => {
   async function ouvrirSauvegarde() {
     render(<DatabasePage />);
     await screen.findByText('DUPONT');
-    fireEvent.click(screen.getByRole('button', { name: 'SAUVEGARDE ET RESTAURATION' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
+    fireEvent.click(screen.getByRole('button', { name: /Sauvegardes et restaurations/ }));
     await screen.findByText('Sauvegarde et restauration');
   }
 
@@ -310,7 +315,8 @@ describe('Sauvegarde et restauration complètes (écran)', () => {
     reinitStores();
     render(<DatabasePage />);
     await screen.findByText(/Aucun destinataire dans la tournée/);
-    fireEvent.click(screen.getByRole('button', { name: 'SAUVEGARDE ET RESTAURATION' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
+    fireEvent.click(screen.getByRole('button', { name: /Sauvegardes et restaurations/ }));
     choisirSauvegarde(json);
 
     expect(await screen.findByText(/La base de cet appareil est vierge : aucune donnée ne sera perdue/)).not.toBeNull();

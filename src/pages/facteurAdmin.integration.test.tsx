@@ -89,6 +89,8 @@ describe('Accès ADMIN (mode local)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'CRÉER LE MOT DE PASSE' }));
     expect(await screen.findByText('DUPONT')).not.toBeNull(); // données intactes
     expect(screen.getByRole('button', { name: 'Supprimer' })).not.toBeNull(); // suppression : ADMIN uniquement
+    // Session et déconnexion : page PARAMÈTRES (roue dentée).
+    fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
     expect(screen.getByText(/Session administrateur jusqu’à/)).not.toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Se déconnecter' }));
@@ -101,3 +103,44 @@ describe('Accès ADMIN (mode local)', () => {
     expect(screen.queryByText('DUPONT')).toBeNull();
   });
 });
+
+describe('Page PARAMÈTRES (roue dentée)', () => {
+  async function ouvrirAdmin() {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Administration' }));
+    fireEvent.change(await screen.findByLabelText('Mot de passe administrateur'), { target: { value: 'mot-de-passe-local-fictif' } });
+    fireEvent.change(screen.getByLabelText('Confirmer le mot de passe'), { target: { value: 'mot-de-passe-local-fictif' } });
+    fireEvent.click(screen.getByRole('button', { name: 'CRÉER LE MOT DE PASSE' }));
+    await screen.findByText('DUPONT');
+  }
+
+  it('adresse ouverte directement sans session ADMIN : mot de passe demandé, aucun réglage visible', async () => {
+    window.location.hash = '#/admin/parametres';
+    render(<App />);
+    expect(await screen.findByText('Créer le mot de passe administrateur')).not.toBeNull();
+    expect(screen.queryByText('Gestion des données')).toBeNull();
+  });
+
+  it('la liste ne contient plus les outils ; la roue dentée ouvre les sections façon iOS', async () => {
+    await ouvrirAdmin();
+    expect(screen.queryByText(/Supprimer tous les destinataires/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Se déconnecter' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
+    for (const titre of ['Gestion des données', 'Équipe et synchronisation', 'Zone de danger', 'Session administrateur']) {
+      expect(screen.getByText(titre)).not.toBeNull();
+    }
+    expect(screen.getByRole('button', { name: /Gérer les tournées/ })).not.toBeNull();
+    expect(screen.getByRole('button', { name: /Sauvegardes et restaurations/ })).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Se déconnecter' })).not.toBeNull();
+  });
+
+  it('retour vers la liste : recherche conservée', async () => {
+    await ouvrirAdmin();
+    fireEvent.change(screen.getByPlaceholderText('Rechercher nom, prénom, adresse…'), { target: { value: 'DUP' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
+    fireEvent.click(screen.getByRole('button', { name: /Destinataires/ }));
+    expect((screen.getByPlaceholderText('Rechercher nom, prénom, adresse…') as HTMLInputElement).value).toBe('DUP');
+    expect(screen.getByText('DUPONT')).not.toBeNull();
+  });
+});
+

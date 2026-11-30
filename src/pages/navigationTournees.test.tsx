@@ -53,7 +53,10 @@ describe('Navigation vers « Gérer les tournées »', () => {
     await waitFor(() => expect(window.location.hash).toBe('#/admin'));
     expect(screen.getByText('Gérer les tournées')).not.toBeNull();
 
+    // Retour : PARAMÈTRES, puis la liste des destinataires.
     fireEvent.click(screen.getByRole('button', { name: /Retour/ }));
+    expect(await screen.findByText('Paramètres')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Destinataires/ }));
     expect(await screen.findByText('DUPONT')).not.toBeNull();
 
     allerA('#/database/tournees');

@@ -164,7 +164,8 @@ describe('Base de données — cloisonnement de tous les écrans', () => {
 
   it('gestion des rues : uniquement les rues de la tournée active', async () => {
     await ouvrir();
-    fireEvent.click(screen.getByRole('button', { name: /GÉRER LES RUES/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
+    fireEvent.click(screen.getByRole('button', { name: /Gérer les rues/ }));
     expect(screen.getByText('Rue Alpha')).not.toBeNull();
     expect(screen.queryByText('Rue Bravo')).toBeNull();
   });
@@ -202,7 +203,8 @@ describe('Base de données — cloisonnement de tous les écrans', () => {
 
   it('suppression collective : nom de la tournée dans la confirmation, seule cette tournée vidée', async () => {
     await ouvrir();
-    fireEvent.click(screen.getByRole('button', { name: 'SUPPRIMER TOUS LES DESTINATAIRES' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
+    fireEvent.click(screen.getByRole('button', { name: /Supprimer tous les destinataires/ }));
     expect(screen.getByText('Supprimer tous les destinataires de la tournée « Tournée principale » ?')).not.toBeNull();
     expect(screen.getByText(/les 2 destinataires de la tournée « Tournée principale »/)).not.toBeNull();
     fireEvent.click(
@@ -242,9 +244,10 @@ describe('Base de données — cloisonnement de tous les écrans', () => {
     expect((await lireBrut('persons')).some((p) => p.nom === 'TARDIF')).toBe(false);
   });
 
-  it('accès « GÉRER LES TOURNÉES » depuis les outils', async () => {
+  it('accès « Gérer les tournées » depuis la page PARAMÈTRES (roue dentée)', async () => {
     await ouvrir();
-    fireEvent.click(screen.getByRole('button', { name: 'GÉRER LES TOURNÉES (2)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
+    fireEvent.click(screen.getByRole('button', { name: /Gérer les tournées\s*2/ }));
     expect(screen.getByText('Gérer les tournées')).not.toBeNull();
   });
 });

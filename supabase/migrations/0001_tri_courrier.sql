@@ -185,6 +185,9 @@ create table tri.pierres_tombales (
   tournee_id uuid,
   seq bigint not null,
   supprime_le timestamptz not null,
+  -- 'purge' : fin de la corbeille ; 'effacement' : suppression DÉFINITIVE
+  -- d'une tournée par l'administrateur (aucune valeur conservée nulle part).
+  motif text not null default 'purge' check (motif in ('purge', 'effacement')),
   primary key (table_nom, id)
 );
 create index pierres_tombales_seq on tri.pierres_tombales (seq);
@@ -470,7 +473,7 @@ begin
 end $$;
 
 create function public.admin_appareils() returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
+language plpgsql security definer set search_path = '' as $$
 begin
   perform tri.exiger_admin();
   return coalesce((
@@ -502,7 +505,7 @@ end $$;
 
 -- Alertes (non bloquantes) : téléphones aux modifications anormalement nombreuses.
 create function public.admin_alertes() returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_cfg tri.config := tri.config();
 begin
@@ -578,7 +581,8 @@ begin
     raise exception 'table-inconnue';
   end if;
   if v is null then
-    select jsonb_build_object('id', id, 'tournee_id', tournee_id, 'seq', seq, 'supprime', true, 'definitif', true)
+    select jsonb_build_object('id', id, 'tournee_id', tournee_id, 'seq', seq, 'supprime', true, 'definitif', true,
+                              'efface', motif = 'effacement')
       into v from tri.pierres_tombales where table_nom = p_table and id = p_id;
     return v;
   end if;
@@ -594,8 +598,10 @@ end $$;
 -- -----------------------------------------------------------------------------
 -- Lecture incrémentale (curseur serveur)
 -- -----------------------------------------------------------------------------
+-- Pas STABLE : PostgREST exécuterait la fonction en LECTURE SEULE, or
+-- `tri.exiger_acces()` met à jour la date de dernier accès de l'appareil.
 create function public.changements_depuis(p_curseur bigint, p_limite integer default 500) returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
+language plpgsql security definer set search_path = '' as $$
 declare
   v_limite integer := least(greatest(coalesce(p_limite, 500), 1), 1000);
   v_lignes jsonb;
@@ -866,6 +872,67 @@ end $$;
 
 -- Lot d'opérations : UNE transaction, écritures sérialisées (curseur fiable),
 -- garde-fou de suppression massive, idempotence par opération.
+-- Vrai si l'opération vise une fiche effacée, ou une tournée effacée.
+create function tri.est_efface(p_op jsonb) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from tri.pierres_tombales p
+    where p.motif = 'effacement' and (
+      (p.table_nom = p_op ->> 'table' and p.id = tri.uuid_ou_null(p_op ->> 'id'))
+      or (p.table_nom = 'tournees' and p.id = tri.uuid_ou_null(p_op -> 'valeurs' ->> 'tournee_id'))
+      or (p.table_nom = 'tournees' and p.id = tri.uuid_ou_null(p_op -> 'apres' ->> 'tournee_id'))
+    )
+  )
+$$;
+
+-- SUPPRESSION DÉFINITIVE d'une tournée (ADMIN) : tournée, rues, destinataires
+-- et données associées (historique des conflits, garde-fous) EFFACÉS sans
+-- corbeille ni copie. Seuls des identifiants subsistent (pierres tombales
+-- « effacement ») pour que les téléphones, y compris hors connexion,
+-- l'appliquent à leur prochaine synchronisation et ne la recréent jamais.
+-- La dernière tournée active ne peut pas être supprimée.
+create function public.admin_supprimer_tournee_definitivement(p_tournee uuid) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_nom text;
+  v_supprime timestamptz;
+  v_n integer;
+begin
+  perform tri.exiger_admin();
+  perform pg_advisory_xact_lock(424242);
+  select nom, supprime_le into v_nom, v_supprime from tri.tournees where id = p_tournee for update;
+  if not found then
+    if exists (select 1 from tri.pierres_tombales where table_nom = 'tournees' and id = p_tournee and motif = 'effacement') then
+      return jsonb_build_object('statut', 'deja-efface');
+    end if;
+    raise exception 'tournee-introuvable';
+  end if;
+  if v_supprime is null and (select count(*) from tri.tournees where supprime_le is null) <= 1 then
+    raise exception 'derniere-tournee';
+  end if;
+  select count(*) into v_n from tri.destinataires where tournee_id = p_tournee and supprime_le is null;
+  insert into tri.pierres_tombales (table_nom, id, tournee_id, seq, supprime_le, motif)
+    select 'destinataires', id, tournee_id, 0, now(), 'effacement' from tri.destinataires where tournee_id = p_tournee
+    union all select 'rues', id, tournee_id, 0, now(), 'effacement' from tri.rues where tournee_id = p_tournee
+    union all select 'tournees', id, id, 0, now(), 'effacement' from tri.tournees where id = p_tournee
+    on conflict (table_nom, id) do nothing;
+  -- Toutes les pierres tombales de la tournée (y compris d'anciennes purges)
+  -- deviennent des effacements, avec un nouveau numéro de séquence : chaque
+  -- téléphone les reçoit à sa prochaine synchronisation (fiches d'abord).
+  update tri.pierres_tombales p
+    set motif = 'effacement', supprime_le = now(), seq = nextval('tri.seq_modifications')
+    from (select table_nom, id from tri.pierres_tombales where tournee_id = p_tournee
+          order by case table_nom when 'destinataires' then 0 when 'rues' then 1 else 2 end) o
+    where p.table_nom = o.table_nom and p.id = o.id;
+  delete from tri.destinataires where tournee_id = p_tournee;
+  delete from tri.rues where tournee_id = p_tournee;
+  delete from tri.tournees where id = p_tournee;
+  delete from tri.conflits where tournee_id = p_tournee;
+  delete from tri.suppressions where tournee_id = p_tournee;
+  delete from tri.autorisations_suppression where tournee_id = p_tournee;
+  return jsonb_build_object('statut', 'efface', 'nom', v_nom, 'destinataires', v_n);
+end $$;
+
 create function public.appliquer_operations(p_lot jsonb) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -904,6 +971,17 @@ begin
     if found then
       v_resultats := v_resultats || jsonb_build_array(
         v_res || jsonb_build_object('rejoue', true, 'ligne', tri.ligne(v_op ->> 'table', (v_op ->> 'id')::uuid))
+      );
+      continue;
+    end if;
+    -- Tournée SUPPRIMÉE DÉFINITIVEMENT (ou fiche lui appartenant) : opération
+    -- écartée SANS conserver aucune valeur, jamais recréée (même envoyée par
+    -- un téléphone resté hors connexion).
+    if tri.est_efface(v_op) then
+      v_res := jsonb_build_object('op_id', v_op_id, 'statut', 'efface');
+      insert into tri.operations (op_id, resultat) values (v_op_id, v_res);
+      v_resultats := v_resultats || jsonb_build_array(
+        v_res || jsonb_build_object('ligne', tri.ligne(v_op ->> 'table', (v_op ->> 'id')::uuid))
       );
       continue;
     end if;
@@ -953,7 +1031,7 @@ end $$;
 -- Historique des conflits, corbeille, restauration
 -- -----------------------------------------------------------------------------
 create function public.conflits_depuis(p_id bigint) returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
+language plpgsql security definer set search_path = '' as $$
 begin
   perform tri.exiger_acces();
   return coalesce((
@@ -964,7 +1042,7 @@ begin
 end $$;
 
 create function public.corbeille(p_tournee uuid) returns jsonb
-language plpgsql stable security definer set search_path = '' as $$
+language plpgsql security definer set search_path = '' as $$
 begin
   perform tri.exiger_admin();
   return coalesce((
@@ -1073,6 +1151,7 @@ begin
     'public.admin_revoquer_appareil(uuid)',
     'public.admin_revoquer_tous()',
     'public.admin_alertes()',
+    'public.admin_supprimer_tournee_definitivement(uuid)',
     'public.changements_depuis(bigint, integer)',
     'public.autoriser_suppression_massive(uuid, integer)',
     'public.appliquer_operations(jsonb)',

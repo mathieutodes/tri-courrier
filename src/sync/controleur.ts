@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import {
   countTournee,
+  deleteTournee,
   getPersons,
   getRues,
   listTournees,
@@ -8,7 +9,7 @@ import {
   surModificationLocale,
   updatePerson,
 } from '../db/database';
-import { chargerTournees, definirFiltreTournees } from '../db/tourneeStore';
+import { changerTournee, chargerTournees, definirFiltreTournees, getEtatTournees } from '../db/tourneeStore';
 import { refreshPersons } from '../db/personStore';
 import { refreshRues } from '../db/rueStore';
 import type { Tournee } from '../types/tournee';
@@ -271,7 +272,18 @@ async function tourneesVides(ids: string[]): Promise<string[]> {
  *    (ex. « Tournée principale » créée à l'installation) est simplement
  *    masquée dès qu'une autre tournée est visible — elle n'est pas supprimée.
  */
-async function actualiserEtatPersistant(): Promise<EtatPersistant | null> {
+let fileActualisation: Promise<unknown> = Promise.resolve();
+
+function actualiserEtatPersistant(): Promise<EtatPersistant | null> {
+  // Exécutions SÉRIALISÉES : chaque recalcul part de l'état courant, après le
+  // précédent ; un recalcul ancien ne peut jamais terminer après un récent et
+  // rétablir un filtre périmé.
+  const r = fileActualisation.then(actualiserEtatPersistantMaintenant, actualiserEtatPersistantMaintenant);
+  fileActualisation = r.catch(() => {});
+  return r;
+}
+
+async function actualiserEtatPersistantMaintenant(): Promise<EtatPersistant | null> {
   if (!moteur) return null;
   const e = await moteur.lireEtat();
   const relie = e.curseur !== null;
@@ -549,6 +561,52 @@ export async function envoyerDonneesTelephone(ids: string[]): Promise<void> {
   await actualiserEtatPersistant();
 }
 
+// ---------- Suppression définitive d'une tournée ----------
+
+/**
+ * SUPPRESSION DÉFINITIVE (ADMIN) : tournée, rues et destinataires effacés
+ * sans export, sans copie, sans corbeille. Mode serveur : effacement par le
+ * serveur (permissions vérifiées côté serveur), puis propagation à tous les
+ * téléphones à leur prochaine synchronisation. La dernière tournée ne peut
+ * jamais être supprimée. Une connexion est nécessaire en mode serveur.
+ */
+export async function supprimerTourneeDefinitivement(tourneeId: string, nom: string): Promise<void> {
+  const { tournees, activeId } = getEtatTournees();
+  if (tournees.length <= 1) throw new Error('Impossible de supprimer la dernière tournée.');
+  const locale = etat.mode === 'local' || !serveur || etat.donneesNonEnvoyees.includes(tourneeId)
+    || (moteur ? (await moteur.lireEtat()).tourneesNonPartagees.includes(tourneeId) : true);
+  if (!locale) {
+    if (!etat.admin.actif) throw new Error('Session administrateur requise.');
+    try {
+      await serveur!.supprimerTourneeDefinitivement(tourneeId);
+    } catch (e) {
+      if (e instanceof ErreurServeur && e.code === 'reseau') {
+        throw new Error('Connexion Internet nécessaire pour une suppression définitive.');
+      }
+      if (e instanceof ErreurServeur && e.code === 'admin-requis') {
+        throw new Error('Session administrateur expirée : reconnectez-vous.');
+      }
+      throw new Error(e instanceof Error && /derniere-tournee/.test(e.message)
+        ? 'Impossible de supprimer la dernière tournée.'
+        : 'Le serveur n’a pas pu supprimer la tournée. Rien n’a été modifié.');
+    }
+  }
+  if (activeId === tourneeId) {
+    const autre = tournees.find((t) => t.id !== tourneeId);
+    if (autre) await changerTournee(autre.id);
+  }
+  if (locale) {
+    // Tournée jamais envoyée (ou mode local) : effacement local direct.
+    await deleteTournee(tourneeId, nom);
+  } else if (moteur) {
+    // Les pierres tombales reçues effacent tout localement, sans copie.
+    await moteur.synchroniser().catch(() => {});
+  }
+  await chargerTournees().catch(() => {});
+  await Promise.all([refreshPersons().catch(() => {}), refreshRues().catch(() => {})]);
+  await actualiserEtatPersistant();
+}
+
 // ---------- Anomalies ----------
 
 export async function historiqueConflits(): Promise<ConflitLocal[]> {
@@ -581,6 +639,7 @@ export function __resetControleurForTests(): void {
   moteur = null;
   serveur = null;
   cleFiltreAppliquee = 'libre';
+  fileActualisation = Promise.resolve();
 }
 
 /** Tests uniquement. */

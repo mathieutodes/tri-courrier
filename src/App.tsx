@@ -16,14 +16,14 @@ import { useEtatControleur } from './sync/controleur';
  * Administration : `#/admin` (et `#/admin/<vue>`), derrière la porte ADMIN.
  * Les anciennes adresses `#/database…` mènent à l'ADMIN.
  */
-type VueAdmin = 'tournees' | 'anomalies' | 'telephones' | 'envoi';
+type VueAdmin = 'parametres' | 'tournees' | 'anomalies' | 'telephones' | 'envoi';
 
 type Route =
   | { kind: 'search' }
   | { kind: 'fiche'; personId: string | null }
   | { kind: 'admin'; vue?: VueAdmin };
 
-const VUES_ADMIN = new Set<string>(['tournees', 'anomalies', 'telephones', 'envoi']);
+const VUES_ADMIN = new Set<string>(['parametres', 'tournees', 'anomalies', 'telephones', 'envoi']);
 
 function parseRoute(): Route {
   const hash = window.location.hash.replace(/^#/, '');
