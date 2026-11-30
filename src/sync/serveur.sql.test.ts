@@ -1,3 +1,4 @@
+import { loadEnv } from 'vite';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { MOT_DE_PASSE_ADMIN_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
 
@@ -194,6 +195,27 @@ describe('Inscription des téléphones par lien individuel', () => {
   });
 });
 
+const MDP_ADMIN_LOCAL = loadEnv('test', process.cwd(), 'TRI_').TRI_MDP_ADMIN_ESSAI ?? '';
+
+/** Configure le mot de passe par la procédure SQL réelle, puis l'utilise. */
+async function verifierMotDePasseCourt(mdp: string) {
+  await s.admin('select tri.definir_mot_de_passe_admin($1)', [mdp]);
+  const [cfg] = await s.admin('select admin_hash from tri.config');
+  expect(String(cfg.admin_hash)).toMatch(/^\$2a\$12\$/);
+  expect(String(cfg.admin_hash)).not.toContain(mdp);
+  // Mauvais mot de passe refusé, bon mot de passe accepté (session de 12 h).
+  expect(await s.rpc(TEL2, 'admin_ouvrir_session', [`${mdp}x`])).toEqual({ ok: false, raison: 'mot-de-passe-invalide' });
+  const r = (await s.rpc(TEL1, 'admin_ouvrir_session', [mdp])) as { ok: boolean; admin_jusqua: string };
+  expect(r.ok).toBe(true);
+  const duree = Date.parse(r.admin_jusqua) - Date.now();
+  expect(duree).toBeGreaterThan(11.9 * 3600_000);
+  expect(duree).toBeLessThanOrEqual(12 * 3600_000 + 5000);
+  expect(await s.rpc(TEL1, 'etat_acces')).toMatchObject({ autorise: true, admin: true });
+  // Limitation des tentatives toujours active (5 échecs par téléphone).
+  for (let i = 0; i < 4; i++) await s.rpc(TEL2, 'admin_ouvrir_session', ['mauvais']);
+  expect(await s.rpc(TEL2, 'admin_ouvrir_session', [mdp])).toEqual({ ok: false, raison: 'trop-de-tentatives' });
+}
+
 describe('Session administrateur', () => {
   it('premier appareil administrateur : le mot de passe inscrit le téléphone et ouvre 12 h de session', async () => {
     expect(await s.rpc(TEL1, 'etat_acces')).toMatchObject({ autorise: false, admin: false });
@@ -224,11 +246,22 @@ describe('Session administrateur', () => {
     expect(await s.rpc(destId(2), 'admin_ouvrir_session', [MOT_DE_PASSE_ADMIN_TEST])).toEqual({ ok: false, raison: 'verrouillage-temporaire' });
   });
 
-  it('mot de passe : 16 caractères minimum, stocké uniquement haché (bcrypt)', async () => {
-    await expect(s.admin(`select tri.definir_mot_de_passe_admin('quinze-caracter')`)).rejects.toThrow(/entre 16 et 200/);
+  it('mot de passe : aucune longueur minimale, non vide, stocké uniquement haché (bcrypt)', async () => {
+    await expect(s.admin(`select tri.definir_mot_de_passe_admin('   ')`)).rejects.toThrow(/vide/);
+    await expect(s.admin(`select tri.definir_mot_de_passe_admin(null)`)).rejects.toThrow(/vide/);
     const [cfg] = await s.admin('select admin_hash from tri.config');
     expect(String(cfg.admin_hash)).toMatch(/^\$2a\$12\$/);
     expect(String(cfg.admin_hash)).not.toContain(MOT_DE_PASSE_ADMIN_TEST);
+  });
+
+  it('mot de passe court (11 lettres minuscules) : configuré, accepté, bcrypt, session de 12 h, tentatives limitées', async () => {
+    await verifierMotDePasseCourt('fictifcourt');
+  });
+
+  // Le mot de passe définitif n'est JAMAIS écrit dans le code : il est lu dans
+  // `.env.local` (non versionné, variable TRI_MDP_ADMIN_ESSAI) lorsqu'il existe.
+  it.skipIf(!MDP_ADMIN_LOCAL)('mot de passe ADMIN de .env.local : configuré et accepté par le schéma serveur', async () => {
+    await verifierMotDePasseCourt(MDP_ADMIN_LOCAL);
   });
 
   it('changer le mot de passe ferme toutes les sessions administrateur', async () => {

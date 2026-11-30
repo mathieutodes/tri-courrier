@@ -43,8 +43,8 @@ describe('Mot de passe local', () => {
     expect(hacherMotDePasse('mot-de-passe-fictif', 'sel1', 10)).toBe(hacherMotDePasse('mot-de-passe-fictif', 'sel1', 10));
   });
 
-  it('initialisation unique, 12 caractères minimum ; le mot de passe n’est jamais stocké en clair', () => {
-    expect(() => definirMotDePasseLocal('trop-court')).toThrow(/12 caractères/);
+  it('initialisation unique, mot de passe non vide (aucune longueur minimale) ; jamais stocké en clair', () => {
+    expect(() => definirMotDePasseLocal('   ')).toThrow(/vide/);
     expect(motDePasseLocalDefini()).toBe(false);
     const debut = Date.now();
     const jusqua = definirMotDePasseLocal('mot-de-passe-local-fictif', debut);

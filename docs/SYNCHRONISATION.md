@@ -28,7 +28,7 @@ validation de l'employeur.
 | Identité technique du téléphone | Session **anonyme** Supabase (« Anonymous sign-ins »), créée automatiquement : invisible, sans e-mail ni nom |
 | Inscription d'un téléphone | **Lien individuel** créé dans ADMIN › Téléphones (`public.admin_creer_invitation`) : **usage unique**, valable **15 minutes**. Le jeton n'est renvoyé qu'une fois ; seul son **hachage SHA-256** est conservé. Ouvert sur le téléphone (`#/inscription/<jeton>`), il l'inscrit (`public.inscrire_appareil`) puis disparaît de l'adresse. Sans réseau, le lien est gardé et l'inscription se fait au retour de la connexion |
 | QR code | Non affiché : il faudrait une dépendance supplémentaire, non validée. Le lien peut être copié ou partagé (feuille de partage du téléphone) |
-| Mot de passe administrateur | **16 caractères minimum**, défini uniquement dans l'éditeur SQL (`tri.definir_mot_de_passe_admin`), stocké en **bcrypt** (coût 12), vérifié par le serveur. Le changer ferme toutes les sessions administrateur |
+| Mot de passe administrateur | **Aucune longueur minimale** (choix validé ; non vide, 200 caractères au plus), défini uniquement dans l'éditeur SQL (`tri.definir_mot_de_passe_admin`), stocké en **bcrypt** (coût 12), vérifié par le serveur. Le changer ferme toutes les sessions administrateur. La limitation des tentatives est alors la principale protection : un mot de passe plus long reste conseillé |
 | Session administrateur | **12 heures** (`duree_session_admin`), liée au téléphone. Bouton « Se déconnecter » dans ADMIN |
 | Premier appareil administrateur | Ouvrir la session ADMIN avec le mot de passe **inscrit** le téléphone (aucun lien nécessaire) : voir la procédure ci-dessous |
 | Limitation des tentatives | Mot de passe : 5 échecs par téléphone en 15 min, 20 au total en 1 h. Liens : 5 échecs par téléphone en 15 min, 100 au total en 1 h. Un vrai lien/mot de passe est refusé pendant le blocage |
@@ -40,7 +40,7 @@ validation de l'employeur.
 **Procédure d'initialisation du premier appareil administrateur**
 
 1. Dans l'éditeur SQL Supabase (accès réservé au propriétaire du projet) :
-   `select tri.definir_mot_de_passe_admin('…16 caractères minimum…');`
+   `select tri.definir_mot_de_passe_admin('…mot de passe choisi…');`
    Le mot de passe est choisi hors de l'application et n'est jamais transmis
    par message.
 2. Sur le téléphone de l'administrateur : ouvrir l'application, bouton
@@ -54,7 +54,7 @@ Tant qu'aucun mot de passe n'est défini, **aucune** session administrateur
 n'est possible (`mot-de-passe-non-configure`).
 
 **Mode local (aucun serveur)** : la page ADMIN est protégée par un mot de passe
-**local** (12 caractères minimum), créé à la première ouverture sans modifier
+**local** (non vide, sans longueur minimale), créé à la première ouverture sans modifier
 aucune donnée. Seul un hachage salé et itéré (SHA-256 ×20 000) est conservé
 dans le stockage du navigateur ; session de 12 h. **Ce n'est pas une sécurité
 serveur** : c'est une protection d'affichage contre l'ouverture par mégarde.
@@ -124,7 +124,7 @@ nouveau : aucune donnée n'est touchée.
 **Administration** (éditeur SQL Supabase, aucune interface dans l'application) :
 
 ```sql
-select tri.definir_mot_de_passe_admin('mot de passe de 16 caractères minimum');
+select tri.definir_mot_de_passe_admin('mot de passe choisi');
 update tri.config set duree_session_admin = '12 hours';
 update tri.config set duree_invitation = '15 minutes';
 update tri.config set seuil_alerte_modifications = 200;  -- alerte, jamais bloquante
@@ -270,7 +270,7 @@ explication.
     direct aux tables et fonctions internes.
   - Inscription : lien à usage unique, expiration, hachage seul, limitation
     des tentatives, retrait d'un téléphone ou de tous, inactivité.
-  - Session ADMIN : premier appareil, 12 h, mot de passe ≥ 16 caractères en
+  - Session ADMIN : premier appareil, 12 h, mot de passe court accepté, en
     bcrypt, tentatives limitées, déconnexion et expiration.
   - Permissions par opération : facteur autorisé sur les destinataires,
     refusé (`admin-requis`) pour suppressions, tournées et rues, y compris

@@ -1,4 +1,5 @@
 import { useEtatControleur } from '../sync/controleur';
+import LogoMarque from './LogoMarque';
 
 /**
  * Téléphone non inscrit ou révoqué, sans aucune donnée utilisable : aucune
@@ -9,8 +10,10 @@ export default function EcranVerrouille() {
   const s = useEtatControleur();
   return (
     <div className="screen center-screen">
-      <img src={`${import.meta.env.BASE_URL}logo.png`} alt="" className="home-logo" />
-      <h1 className="home-title">TRI COURRIER</h1>
+      <LogoMarque className="home-logo" />
+      <h1 className="home-title">
+        TRI <span className="home-title-accent">COURRIER</span>
+      </h1>
       <p className="etat-app-texte">
         {s.acces === 'revoque'
           ? 'Ce téléphone n’a plus accès aux tournées. Demandez un nouveau lien d’inscription à l’administrateur. Vos données et vos modifications en attente sont conservées.'

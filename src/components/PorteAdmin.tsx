@@ -5,7 +5,6 @@ import {
   ouvrirSessionAdmin,
   useEtatControleur,
 } from '../sync/controleur';
-import { LONGUEUR_MIN_LOCAL } from '../sync/adminLocal';
 import { BackIcon } from './icons';
 
 function heure(iso: string | null): string {
@@ -88,7 +87,7 @@ export default function PorteAdmin({ children }: { children: ReactNode }) {
           </span>
           <p className="etat-base-ligne">
             {creation
-              ? `Première ouverture : choisissez le mot de passe administrateur de ce téléphone (${LONGUEUR_MIN_LOCAL} caractères minimum). Vos données ne sont pas modifiées.`
+              ? 'Première ouverture : choisissez le mot de passe administrateur de ce téléphone. Vos données ne sont pas modifiées.'
               : s.mode === 'local'
                 ? 'Protection locale de la page ADMIN de ce téléphone.'
                 : 'Le mot de passe est vérifié par le serveur (connexion Internet nécessaire). Session de 12 heures.'}

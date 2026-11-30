@@ -1,8 +1,10 @@
 /* =========================================================================
-   Tri Courrier — DESIGN SYSTEM
-   Référence graphique : application iOS moderne, fond bleu glacier / blanc
-   très clair, grandes cartes blanches arrondies, ombres douces et diffuses,
-   accent bleu iOS, icônes sur petites surfaces bleu pâle. « Liquid Glass »
+   Tri Courrier — DESIGN SYSTEM (identité claire, inspirée d'iOS)
+   Fond gris clair système, grandes cartes blanches arrondies, verre dépoli
+   discret, ombres douces et naturelles. Accent JAUNE La Poste utilisé avec
+   parcimonie, TOUJOURS en remplissage avec texte noir : jamais de texte
+   jaune sur blanc, jamais de texte blanc sur jaune. Liens et éléments
+   interactifs sur fond clair : texte foncé. « Liquid Glass »
    ne veut pas dire tout transparent : le `backdrop-filter` est réservé à une
    poignée d'éléments "hero" non répétés (capsule de recherche, carte
    résultat, bandeau réexpédition, modales) — jamais sur une liste qui peut
@@ -14,6 +16,29 @@
 :root {
   color-scheme: light;
 
+  /* ---- Palette ---- */
+  --c-fond: #f2f2f7; /* fond principal (gris système iOS) */
+  --c-carte: #ffffff; /* cartes et champs */
+  --c-jaune: #ffd500; /* accent La Poste : remplissages uniquement */
+  --c-jaune-appui: #ecc400;
+  --c-jaune-doux: rgba(255, 213, 0, 0.24); /* pastilles (texte foncé dessus) */
+  --c-texte: #1c1c1e; /* texte principal */
+  --c-texte-2: #636366; /* texte secondaire */
+  --c-sur-jaune: #000000; /* texte et pictogrammes sur jaune */
+  --c-rouge: #d70015; /* réexpédition, erreurs, destructif (lisible sur blanc) */
+  --c-rouge-pale: #fff1f0; /* fond très pâle de la réexpédition */
+  --c-rouge-bord: rgba(215, 0, 21, 0.22);
+  --c-alerte: #c93400; /* alertes (orange foncé, lisible sur blanc) */
+  --c-alerte-point: #ff9f0a;
+  --c-succes: #248a3d; /* confirmations */
+
+  /* PANNEAU / COLONNE / LOGEMENT : chiffres noirs sur fond jaune */
+  --couleur-emplacement: var(--c-sur-jaune);
+  --fond-emplacement: var(--c-jaune);
+
+  --fab-size: 56px;
+  --logo-accueil: 100px;
+
   /* ---- Fond général de l'app : bleu clair UNIFORME, seule source de
      vérité pour TOUTES les pages (Recherche, Résultat, Base de données,
      formulaires, gestion des rues, états vides…). Correspond à la teinte
@@ -21,29 +46,29 @@
      aucun dégradé nulle part : une couleur pleine, identique du haut jusqu'en
      bas, y compris sur les pages qui défilent. Ne change jamais les fonds
      des cartes, qui restent définis séparément (`--surface`, `--glass-*`). */
-  --app-bg: #d1e3fb;
+  --app-bg: var(--c-fond);
   --bg-0: var(--app-bg);
 
   /* ---- Neutres / texte ---- */
-  --text-primary: #0c1526; /* texte principal, bleu nuit quasi noir */
-  --text-secondary: #5c6b84; /* gris bleuté secondaire */
-  --text-tertiary: #96a2b6; /* gris bleuté tertiaire (placeholders) */
+  --text-primary: var(--c-texte);
+  --text-secondary: var(--c-texte-2);
+  --text-tertiary: #6e6e73; /* placeholders : lisibles sur blanc */
   --text: var(--text-primary);
   --text-2: var(--text-secondary);
   --text-3: var(--text-tertiary);
-  --border-soft: rgba(20, 33, 61, 0.075); /* bordures blanches / bleu-gris extrêmement fines */
-  --border-strong: rgba(20, 33, 61, 0.13);
+  --border-soft: rgba(60, 60, 67, 0.16); /* séparateurs gris clair */
+  --border-strong: rgba(60, 60, 67, 0.28);
   --border: var(--border-soft);
 
   /* ---- Surfaces "cartes" — le langage visuel central du design ---- */
   --surface: #ffffff;
-  --surface-soft: #f3f7fc; /* fond doux (badges neutres, champs, bascules) */
+  --surface-soft: #f2f2f7; /* fond doux (badges neutres, bascules) */
   --surface-2: var(--surface-soft);
   /* Petite surface colorée derrière une icône (avatar identité, carte, rue…) */
-  --surface-blue: rgba(10, 132, 255, 0.12);
-  --surface-red: rgba(255, 59, 48, 0.09);
-  --icon-blue: #0a84ff;
-  --icon-red: #d70015;
+  --surface-blue: var(--c-jaune-doux); /* pastille derrière une icône */
+  --surface-red: var(--c-rouge-pale);
+  --icon-blue: var(--c-texte); /* pictogrammes foncés */
+  --icon-red: var(--c-rouge);
 
   /* ---- Système "glass" ----
      Utilisé AVEC MODÉRATION : uniquement sur un petit nombre d'éléments
@@ -51,29 +76,29 @@
      remarque, modales). Jamais sur les listes longues (voir plus bas "zones
      volontairement SANS flou — performance iPhone"). Les cartes de liste
      restent des surfaces blanches quasi opaques STATIQUES (aucun blur). */
-  --glass-bg: rgba(247, 251, 255, 0.72); /* surface "hero" — blanc bleuté translucide + blur */
-  --glass-bg-strong: rgba(250, 252, 255, 0.94); /* surface dense (appbar, inputs) */
-  --glass-bg-light: rgba(249, 252, 255, 0.97); /* cartes de liste — PAS de blur (perf) */
+  --glass-bg: rgba(255, 255, 255, 0.78); /* verre blanc translucide + flou */
+  --glass-bg-strong: rgba(255, 255, 255, 0.94); /* surface dense (champs) */
+  --glass-bg-light: #ffffff; /* cartes de liste — PAS de blur (perf) */
   --glass-border: var(--border-soft);
-  --glass-border-soft: rgba(255, 255, 255, 0.6);
-  --glass-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 16px -10px rgba(15, 23, 42, 0.14);
-  --glass-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 16px 34px -18px rgba(15, 23, 42, 0.22);
+  --glass-border-soft: rgba(255, 255, 255, 0.7); /* liseré lumineux */
+  --glass-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 16px -10px rgba(0, 0, 0, 0.16);
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 16px 34px -18px rgba(0, 0, 0, 0.22);
   --blur-md: 20px;
   --blur-sm: 12px;
 
   /* ---- Accent bleu iOS : actions principales ---- */
-  --ios-blue: #0a84ff;
-  --ios-blue-press: #006edc;
-  --accent-blue: var(--ios-blue);
-  --accent-blue-press: var(--ios-blue-press);
+  --ios-blue: var(--c-texte); /* liens / éléments interactifs : texte foncé */
+  --ios-blue-press: #000000;
+  --accent-blue: var(--c-texte);
+  --accent-blue-press: #000000;
   --accent-blue-text: #ffffff;
-  --accent-blue-soft: var(--surface-blue);
+  --accent-blue-soft: var(--c-jaune-doux);
 
   /* ---- Barre supérieure (appbar) : OPAQUE volontairement (voir plus bas) —
      jamais de glass ni de backdrop-filter ici, pour une coupure franche et
      nette avec le contenu qui défile derrière. ---- */
-  --appbar-bg: #f6f9fd;
-  --appbar-shadow: 0 1px 0 rgba(15, 23, 42, 0.06), 0 2px 10px -6px rgba(15, 23, 42, 0.12);
+  --appbar-bg: rgba(242, 242, 247, 0.86);
+  --appbar-shadow: 0 1px 0 rgba(60, 60, 67, 0.12);
 
   /* ---- Accent des chiffres d'emplacement (PANNEAU/COLONNE/LOGEMENT) : bleu
      iOS uniforme — l'ancienne palette de 16 couleurs par colonne a été
@@ -81,10 +106,10 @@
      le même langage couleur. `--card-accent` reste surchargeable par
      instance (voir SearchResultView) uniquement pour marquer « une colonne
      est renseignée » — la valeur elle-même ne varie plus jamais. ---- */
-  --accent: #1c2433;
-  --card-accent: var(--ios-blue);
+  --accent: var(--c-texte);
+  --card-accent: var(--couleur-emplacement);
 
-  --danger: #d92d20;
+  --danger: var(--c-rouge);
   --danger-btn: #d92d20;
   --danger-surface: #fef3f2;
   --danger-border: #fda29b;
@@ -122,8 +147,8 @@
   --control-h: 52px;
 
   /* ---- Focus : anneau bleu doux ---- */
-  --focus-border: var(--ios-blue);
-  --focus-ring: 0 0 0 4px var(--surface-blue);
+  --focus-border: #3a3a3c;
+  --focus-ring: 0 0 0 4px rgba(255, 213, 0, 0.45);
 
   /* ---- Ombres génériques ---- */
   --shadow-sm: var(--glass-shadow-sm);
@@ -323,8 +348,8 @@ body {
      "inset" qui simulait un contour lumineux en haut de la carte a été
      retiré (voir REMARQUE ci-dessus : plus aucun liseré, même blanc). */
   box-shadow:
-    0 1px 2px rgba(30, 60, 120, 0.04),
-    0 22px 44px -26px rgba(30, 60, 120, 0.28);
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 18px 40px -24px rgba(0, 0, 0, 0.22);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
 }
@@ -502,12 +527,12 @@ body {
 .btn-primary {
   background: var(--accent-blue);
   color: var(--accent-blue-text);
-  box-shadow: 0 8px 20px -8px rgba(10, 132, 255, 0.55);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 6px 14px -8px rgba(0, 0, 0, 0.28);
 }
 
 .btn-primary:active {
   background: var(--accent-blue-press);
-  box-shadow: 0 4px 12px -6px rgba(10, 132, 255, 0.5);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
 }
 
 /* Action secondaire : surface blanche/glass, texte bleu, bordure légère — se
@@ -1156,11 +1181,11 @@ body {
    system) : pastille et icône nettement plus chaleureuses/lumineuses. */
 .reexpedition-banner .avatar-red {
   background: rgba(255, 59, 48, 0.18);
-  color: #ff3b30;
+  color: var(--c-rouge);
 }
 
 .reexpedition-banner svg {
-  color: #ff3b30;
+  color: var(--c-rouge);
 }
 
 .reexpedition-banner-text {
@@ -1173,7 +1198,7 @@ body {
 .reexpedition-banner-title {
   /* Typographie partagée avec PANNEAU/COLONNE/LOGEMENT et REMARQUE — voir
      la règle commune plus haut. Seule la couleur change ici. */
-  color: #ff3b30;
+  color: var(--c-rouge);
 }
 
 .reexpedition-banner-subtitle {
@@ -1261,7 +1286,7 @@ body {
   border-radius: var(--radius-pill);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.35),
-    0 12px 26px -10px rgba(10, 132, 255, 0.5);
+    0 8px 20px -12px rgba(0, 0, 0, 0.25);
 }
 
 /* =========================================================================
@@ -1422,7 +1447,7 @@ body {
   color: #ffffff;
   border: none;
   border-radius: var(--radius-pill);
-  box-shadow: 0 6px 16px -8px rgba(10, 132, 255, 0.55);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 6px 14px -8px rgba(0, 0, 0, 0.3);
   cursor: pointer;
   transition: transform var(--t-fast), background var(--t-fast);
 }
@@ -1570,7 +1595,7 @@ body {
 .logement-badge,
 .panneau-badge {
   background: var(--surface-blue);
-  border: 1px solid rgba(10, 132, 255, 0.22);
+  border: 1px solid rgba(160, 128, 0, 0.35);
   color: var(--ios-blue);
 }
 
@@ -1954,14 +1979,14 @@ select.input {
      (Dynamic Island / home indicator) sur un iPhone. */
   padding: calc(var(--safe-top) + var(--s-5)) calc(var(--safe-right) + var(--s-5))
     calc(var(--safe-bottom) + var(--s-5)) calc(var(--safe-left) + var(--s-5));
-  background: rgba(15, 23, 42, 0.38);
+  background: rgba(0, 0, 0, 0.28);
   backdrop-filter: blur(var(--blur-md));
   -webkit-backdrop-filter: blur(var(--blur-md));
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .modal-backdrop {
-    background: rgba(15, 23, 42, 0.55);
+    background: rgba(0, 0, 0, 0.45);
   }
 }
 
@@ -2029,7 +2054,7 @@ select.input {
   width: 56px;
   height: 56px;
   z-index: 20;
-  box-shadow: 0 6px 20px rgba(10, 132, 255, 0.28);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.12), 0 10px 24px -8px rgba(0, 0, 0, 0.3);
 }
 
 /* Espace pour que le bouton flottant ne masque pas le bas de la Base de données */
@@ -2138,7 +2163,7 @@ select.input {
   font-size: 11px;
   letter-spacing: 0.01em;
   background: var(--accent-blue-soft);
-  border: 1px solid rgba(10, 132, 255, 0.22);
+  border: 1px solid rgba(160, 128, 0, 0.35);
   color: var(--accent-blue);
 }
 
@@ -2295,7 +2320,7 @@ body.app-lecture-seule .home-add-btn {
 }
 
 .indicateur-sync.is-attente .indicateur-sync-point {
-  background: #ff9f0a;
+  background: var(--c-alerte-point);
 }
 
 .indicateur-sync.is-alerte .indicateur-sync-point {
@@ -2341,4 +2366,293 @@ body.app-lecture-seule .home-add-btn {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+/* =========================================================================
+   IDENTITÉ CLAIRE — compléments centralisés (marque, accent jaune, contrastes,
+   verre). Règles de contraste :
+   - jaune = REMPLISSAGE uniquement, avec texte/pictogramme NOIR dessus ;
+   - aucun texte jaune sur blanc, aucun texte blanc sur jaune ;
+   - liens et éléments interactifs sur fond clair : texte foncé.
+   ========================================================================= */
+
+:root {
+  /* Verre (Liquid Glass) — discret */
+  --verre-fond: rgba(255, 255, 255, 0.72);
+  --verre-fond-dense: rgba(255, 255, 255, 0.92);
+  --verre-bord: rgba(255, 255, 255, 0.75);
+  --verre-contour: rgba(60, 60, 67, 0.14);
+  --verre-ombre: 0 1px 2px rgba(0, 0, 0, 0.05), 0 10px 28px -16px rgba(0, 0, 0, 0.22);
+  --verre-flou: blur(20px) saturate(180%);
+  --t-verre: 180ms cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+/* ---- Marque : tuile jaune ≈ 100 × 100 px, proportions conservées ---- */
+.logo-marque {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--logo-accueil);
+  height: var(--logo-accueil);
+  padding: 14px;
+  border-radius: 23px;
+  background: var(--c-jaune);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 10px 24px -14px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+
+.logo-marque-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.home-logo {
+  width: var(--logo-accueil);
+  height: var(--logo-accueil);
+  align-self: center;
+}
+
+/* Titre intégralement noir */
+.home-title,
+.home-title-accent {
+  color: var(--c-texte);
+}
+
+.home-inner-active .home-title,
+.home-inner-active .home-title-accent {
+  color: var(--c-texte-2);
+}
+
+/* Cadenas ADMIN : pictogramme discret */
+.home-admin {
+  width: 44px;
+  padding: 0;
+  color: var(--c-texte-2);
+}
+
+/* ---- Verre : surfaces flottantes et cartes du résultat ---- */
+.icon-btn,
+.tournee-selector,
+.search-field,
+.card-hero,
+.modal {
+  border-color: var(--verre-contour);
+  box-shadow: inset 0 1px 0 var(--verre-bord), var(--verre-ombre);
+}
+
+.search-field {
+  background: var(--verre-fond-dense);
+  border-radius: var(--radius-pill);
+}
+
+.search-field-icon {
+  color: var(--c-texte-2);
+}
+
+/* Champs : blancs, bordure grise nette, focus foncé + halo jaune */
+.input {
+  background: var(--c-carte);
+  border-color: var(--border-strong);
+}
+
+.input:focus {
+  background: var(--c-carte);
+}
+
+.input::placeholder,
+.search-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+/* ---- Boutons ---- */
+.btn {
+  border-radius: var(--radius-pill);
+  transition:
+    transform var(--t-verre),
+    background var(--t),
+    border-color var(--t),
+    opacity var(--t-fast),
+    box-shadow var(--t);
+}
+
+.btn:active,
+.icon-btn:active,
+.suggestion:active,
+.tournee-selector:active {
+  transform: scale(0.97);
+}
+
+/* Action principale : jaune, texte noir */
+.btn-primary {
+  background: var(--c-jaune);
+  color: var(--c-sur-jaune);
+  border-color: rgba(0, 0, 0, 0.06);
+}
+
+.btn-primary:active {
+  background: var(--c-jaune-appui);
+}
+
+/* Action secondaire : blanc, texte foncé, contour visible */
+.btn-secondary {
+  background: var(--c-carte);
+  color: var(--c-texte);
+  border-color: var(--border-strong);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.btn-danger {
+  background: var(--c-rouge);
+}
+
+/* Liens d'action : texte foncé (jamais jaune sur blanc), soulignement discret */
+.link-btn {
+  color: var(--c-texte);
+  text-decoration: underline;
+  text-decoration-color: rgba(60, 60, 67, 0.35);
+  text-underline-offset: 3px;
+}
+
+.link-btn.danger {
+  color: var(--c-rouge);
+  text-decoration-color: var(--c-rouge-bord);
+}
+
+/* Boutons ronds « + » : jaune, symbole noir */
+.db-add-btn,
+.home-add-btn {
+  background: var(--c-jaune);
+  color: var(--c-sur-jaune);
+  border: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.home-add-btn {
+  width: var(--fab-size);
+  height: var(--fab-size);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.6),
+    0 2px 4px rgba(0, 0, 0, 0.12),
+    0 10px 24px -8px rgba(0, 0, 0, 0.3);
+}
+
+.home-add-btn:active {
+  background: var(--c-jaune-appui);
+  transform: scale(0.94);
+}
+
+/* Sélections actives (filtre, bascule, tournée active) : pastille jaune
+   pâle, texte foncé */
+.filter-btn.active,
+.mode-toggle-btn.active,
+.tournee-active-badge {
+  background: var(--c-jaune-doux);
+  color: var(--c-texte);
+  border-color: rgba(160, 128, 0, 0.35);
+}
+
+/* ---- Page de résultat ---- */
+.result-nav-back,
+.result-menu-btn,
+.result-popover-item {
+  color: var(--c-texte);
+}
+
+/* Carte d'emplacement : fond jaune, libellés et chiffres noirs (grandes
+   dimensions conservées). */
+.result-card {
+  background: var(--fond-emplacement);
+  border-color: rgba(0, 0, 0, 0.06);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.result-card .rfig-label,
+.result-card .rfig-num,
+.result-card .rfig-num-neutral {
+  color: var(--couleur-emplacement);
+}
+
+.result-card .rfig-divider {
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.result-card .result-card-icon {
+  background: rgba(0, 0, 0, 0.08);
+  color: var(--c-sur-jaune);
+}
+
+/* Réexpédition : rouge sur fond rouge très pâle */
+.reexpedition-banner {
+  background: var(--c-rouge-pale);
+  border: 1px solid var(--c-rouge-bord);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.reexpedition-banner-title,
+.reexpedition-banner .avatar-red {
+  color: var(--c-rouge);
+}
+
+.reexpedition-banner .avatar-red {
+  background: rgba(215, 0, 21, 0.1);
+}
+
+/* APPORTER UNE PRÉCISION / NOUVELLE RECHERCHE : style iOS clair, mêmes
+   dimensions (classe commune `.result-secondary`). */
+.result-secondary,
+.result-secondary:active {
+  background: var(--verre-fond-dense);
+  color: var(--c-texte);
+  border: 1px solid var(--verre-contour);
+  box-shadow: inset 0 1px 0 var(--verre-bord), var(--verre-ombre);
+  backdrop-filter: var(--verre-flou);
+  -webkit-backdrop-filter: var(--verre-flou);
+}
+
+.result-secondary:active {
+  background: var(--c-carte);
+}
+
+/* ---- Pastilles d'emplacement (listes) : jaune, texte noir ---- */
+.colonne-badge,
+.logement-badge,
+.panneau-badge {
+  background: var(--c-jaune);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  color: var(--c-sur-jaune);
+}
+
+.reexpedition-badge {
+  color: var(--c-rouge);
+  background: var(--c-rouge-pale);
+}
+
+/* ---- Indicateur de synchronisation ---- */
+.indicateur-sync-point {
+  background: var(--c-succes);
+}
+
+.indicateur-sync.is-attente .indicateur-sync-point {
+  background: var(--c-alerte-point);
+}
+
+/* ---- Alternative opaque ---- */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --verre-fond: #ffffff;
+    --verre-fond-dense: #ffffff;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-bg: #ffffff;
+    --glass-bg-strong: #ffffff;
+    --verre-fond: #ffffff;
+    --verre-fond-dense: #ffffff;
+    --verre-flou: none;
+  }
 }

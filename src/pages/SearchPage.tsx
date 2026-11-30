@@ -15,7 +15,8 @@ import { useEtatControleur } from '../sync/controleur';
 import type { Person } from '../types/person';
 import { normalizeText } from '../utils/normalizeText';
 import SearchResultView from '../components/SearchResultView';
-import { PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
+import { LockIcon, PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
+import LogoMarque from '../components/LogoMarque';
 
 type Phase =
   | { kind: 'idle' }
@@ -175,7 +176,7 @@ export default function SearchPage() {
         onClick={() => navigate('admin')}
         aria-label="Administration"
       >
-        ADMIN
+        <LockIcon size={20} />
       </button>
 
       <button
@@ -184,18 +185,14 @@ export default function SearchPage() {
         onClick={() => { window.location.hash = '/fiche/nouvelle'; }}
         aria-label="Ajouter une personne"
       >
-        <PlusIcon size={20} />
+        <PlusIcon size={26} />
       </button>
 
       <div className={`home-inner${hasQuery ? ' home-inner-active' : ''}`}>
-        {!hasQuery && (
-          <img
-            src={`${import.meta.env.BASE_URL}logo.png`}
-            alt=""
-            className="home-logo"
-          />
-        )}
-        <h1 className="home-title">TRI COURRIER</h1>
+        {!hasQuery && <LogoMarque className="home-logo" />}
+        <h1 className="home-title">
+          TRI <span className="home-title-accent">COURRIER</span>
+        </h1>
 
         <form
           className="search-form"

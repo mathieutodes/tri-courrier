@@ -21,6 +21,7 @@ import {
 } from './adaptateursIndexedDB';
 import {
   definirMotDePasseLocal,
+  definirMotDePasseLocalEssai,
   fermerSessionLocale,
   motDePasseLocalDefini,
   sessionLocaleJusqua,
@@ -165,6 +166,7 @@ function ecrireStockage(cle: string, v: string | null): void {
 export async function demarrerSynchronisation(options: OptionsDemarrage = {}): Promise<void> {
   const config = options.config ?? lireConfiguration();
   if (config.mode === 'local') {
+    if (import.meta.env.DEV && __MDP_ADMIN_ESSAI__) definirMotDePasseLocalEssai(__MDP_ADMIN_ESSAI__);
     const jusqua = sessionLocaleJusqua();
     maj({
       ...ETAT_INITIAL,

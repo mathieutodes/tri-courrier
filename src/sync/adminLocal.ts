@@ -13,7 +13,7 @@
 const CLE_HACHAGE = 'tri-courrier.admin-local.v1';
 const CLE_SESSION = 'tri-courrier.admin-local.session';
 export const DUREE_SESSION_MS = 12 * 60 * 60 * 1000;
-export const LONGUEUR_MIN_LOCAL = 12;
+export const LONGUEUR_MIN_LOCAL = 1;
 const ITERATIONS = 20000;
 
 // ---------- SHA-256 (FIPS 180-4) ----------
@@ -133,8 +133,8 @@ function nouveauSel(): string {
 /** Initialisation (une seule fois) : n'efface et ne bloque aucune donnée. */
 export function definirMotDePasseLocal(motDePasse: string, maintenant = Date.now()): string {
   if (motDePasseLocalDefini()) throw new Error('Le mot de passe administrateur est déjà défini.');
-  if (motDePasse.length < LONGUEUR_MIN_LOCAL) {
-    throw new Error(`Le mot de passe doit contenir au moins ${LONGUEUR_MIN_LOCAL} caractères.`);
+  if (motDePasse.trim().length < LONGUEUR_MIN_LOCAL) {
+    throw new Error('Le mot de passe ne peut pas être vide.');
   }
   const sel = nouveauSel();
   const stocke: Stocke = { sel, hachage: hacherMotDePasse(motDePasse, sel), iterations: ITERATIONS };
@@ -146,6 +146,17 @@ function ouvrirSession(maintenant: number): string {
   const jusqua = new Date(maintenant + DUREE_SESSION_MS).toISOString();
   ecrire(CLE_SESSION, jusqua);
   return jusqua;
+}
+
+/**
+ * Essais en développement uniquement : (re)définit le mot de passe local
+ * fourni par `.env.local`, sans exigence de longueur et sans ouvrir de
+ * session. Jamais appelé dans le build de production.
+ */
+export function definirMotDePasseLocalEssai(motDePasse: string): void {
+  const sel = nouveauSel();
+  const stocke: Stocke = { sel, hachage: hacherMotDePasse(motDePasse, sel), iterations: ITERATIONS };
+  ecrire(CLE_HACHAGE, JSON.stringify(stocke));
 }
 
 /** Vérifie le mot de passe local ; renvoie la fin de session, ou `null`. */

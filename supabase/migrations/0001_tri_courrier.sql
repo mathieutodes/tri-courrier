@@ -519,13 +519,16 @@ begin
 end $$;
 
 -- ADMINISTRATION (éditeur SQL Supabase uniquement, aucun droit client) :
---   select tri.definir_mot_de_passe_admin('mot de passe de 16 caractères minimum');
+--   select tri.definir_mot_de_passe_admin('mot de passe choisi');
+-- Aucune longueur minimale imposée (choix validé) ; mot de passe non vide,
+-- 200 caractères au plus. Toujours haché en bcrypt (coût 12), jamais stocké
+-- en clair ; tentatives limitées et session de 12 h inchangées.
 -- Toutes les sessions administrateur ouvertes sont fermées.
 create function tri.definir_mot_de_passe_admin(p_nouveau text) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
-  if p_nouveau is null or length(p_nouveau) < 16 or length(p_nouveau) > 200 then
-    raise exception 'Le mot de passe administrateur doit contenir entre 16 et 200 caractères.';
+  if p_nouveau is null or btrim(p_nouveau) = '' or length(p_nouveau) > 200 then
+    raise exception 'Le mot de passe administrateur ne peut pas être vide (200 caractères au plus).';
   end if;
   update tri.config set admin_hash = extensions.crypt(p_nouveau, extensions.gen_salt('bf', 12));
   update tri.appareils set admin_jusqua = null;

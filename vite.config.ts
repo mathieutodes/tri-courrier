@@ -1,6 +1,6 @@
 /// <reference types="vitest/config" />
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 // Base configurable pour GitHub Pages :
@@ -10,21 +10,30 @@ import { VitePWA } from 'vite-plugin-pwa';
 const base = process.env.BASE_PATH ?? '/';
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ command, mode }) => ({
   base,
+  // Mot de passe ADMIN d'ESSAI (modes local et simulé) : lu dans un fichier
+  // `.env.local` NON versionné (variable `TRI_MDP_ADMIN_ESSAI`, sans préfixe
+  // VITE_ donc jamais exposée automatiquement). Injecté UNIQUEMENT par le
+  // serveur de développement : chaîne vide pour le build et les tests.
+  define: {
+    __MDP_ADMIN_ESSAI__: JSON.stringify(
+      command === 'serve' && mode !== 'test' ? (loadEnv(mode, process.cwd(), 'TRI_').TRI_MDP_ADMIN_ESSAI ?? '') : '',
+    ),
+  },
   plugins: [
     react(),
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
-      includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png'],
+      includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'marque/*.svg'],
       manifest: {
         name: 'Tri Courrier',
         short_name: 'Tri Courrier',
         description: 'Retrouver rapidement la colonne de boîte aux lettres d’un destinataire.',
         lang: 'fr',
-        theme_color: '#d1e3fb',
-        background_color: '#d1e3fb',
+        theme_color: '#f2f2f7',
+        background_color: '#f2f2f7',
         display: 'standalone',
         orientation: 'portrait',
         start_url: '.',
@@ -51,4 +60,4 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.{ts,tsx}'],
   },
-});
+}));

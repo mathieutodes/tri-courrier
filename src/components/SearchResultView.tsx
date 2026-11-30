@@ -19,7 +19,7 @@ import {
 // par numéro de colonne a été retirée. `--card-accent` reste injecté en
 // style inline uniquement pour marquer « une colonne est renseignée » (voir
 // `cardStyle` plus bas et le test correspondant) ; sa valeur ne varie plus.
-const COLONNE_ACCENT = 'var(--ios-blue)';
+const COLONNE_ACCENT = 'var(--couleur-emplacement)';
 
 interface Props {
   person: Person;

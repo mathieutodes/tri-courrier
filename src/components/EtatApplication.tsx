@@ -3,6 +3,7 @@ import { getDB } from '../db/connection';
 import { useEtatBase } from '../db/messages';
 import { chargerTournees, useTourneesState } from '../db/tourneeStore';
 import { isDataLayerError } from '../db/errors';
+import LogoMarque from './LogoMarque';
 
 interface Props {
   children: ReactNode;
@@ -144,7 +145,7 @@ export default function EtatApplication({ children, onReessayer = recharger }: P
   if (ecran) {
     return (
       <div className="screen center-screen etat-app" role={ecran.action ? 'alert' : 'status'} aria-live="polite">
-        <img src={`${import.meta.env.BASE_URL}logo.png`} alt="" className="home-logo" />
+        <LogoMarque className="home-logo" />
         {ecran.attente && <span className="etat-app-spinner" aria-hidden="true" />}
         <p className="big-note">{ecran.titre}</p>
         <p className="etat-app-texte">{ecran.texte}</p>

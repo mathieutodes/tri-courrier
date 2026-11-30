@@ -86,7 +86,7 @@ describe('SearchPage — NOUVELLE RECHERCHE depuis l’écran résultat', () => 
     fireEvent.click(screen.getByRole('button', { name: /nouvelle recherche/i }));
 
     // Retour à l'accueil.
-    expect(screen.getByText('TRI COURRIER')).not.toBeNull();
+    expect(screen.getByRole('heading', { name: 'TRI COURRIER' })).not.toBeNull();
     expect(screen.queryByText('DUPONT Jean')).toBeNull();
     // Recherche précédente vidée (plus de suggestions affichées).
     expect(searchInput().value).toBe('');
