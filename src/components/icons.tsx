@@ -351,3 +351,23 @@ export function SendIcon({ size = 22 }: IconProps) {
     </svg>
   );
 }
+
+/** Liste de vérification (VÉRIFICATION ADRESSE). */
+export function ChecklistIcon({ size = 22 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M3.5 6.5l1.6 1.6L8 5.2M3.5 12.5l1.6 1.6L8 11.2M3.5 18.5l1.6 1.6L8 17.2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M11 6.5h9.5M11 12.5h9.5M11 18.5h9.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** Document exporté (EXPORTER LES LISTES). */
+export function DocumentIcon({ size = 22 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M6.5 2.5h7.5l5 5v12.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V4a1.5 1.5 0 0 1 1.5-1.5z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <path d="M13.5 2.5V8h5.5M8.5 12.5h7M8.5 16.5h7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}

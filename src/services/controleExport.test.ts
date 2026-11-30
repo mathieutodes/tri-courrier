@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Boite } from '../types/boite';
 import type { Person } from '../types/person';
 import { boitesDeLAdresse, comparerEmplacements, comparerNoms, signatureOccupants } from './controle';
-import { genererExcel, genererPdf, nomFichierListe, nomOnglet, preparerExport } from './exportListes';
+import { derniereMiseEnPage, genererExcel, genererPdf, lettreDe, nomFichierListe, nomOnglet, preparerExport } from './exportListes';
 
 /** Contrôle d'adresse et exports (données FICTIVES). */
 
@@ -119,14 +119,16 @@ describe('Exports', () => {
     expect(nomFichierListe(une, 'xlsx')).toBe('Tournee_21_8_Rue_des_Lilas_2026-11-30.xlsx');
   });
 
-  it('PDF A4 : vrai PDF, plusieurs pages, chaque adresse sur une nouvelle page', async () => {
+  it('PDF A4 compact : vrai PDF, pied de page, aucun texte tronqué', async () => {
     const d = preparerExport('Tournée 21', 'toutes', persons, boites, []);
     const texte = await (await genererPdf(d)).text();
     expect(texte.startsWith('%PDF-')).toBe(true);
-    const pages = (texte.match(/\/Type \/Page\b/g) ?? []).length;
-    expect(pages).toBeGreaterThanOrEqual(4); // 1 page + ≥ 3 pages pour 181 lignes
     expect(texte).toContain('Usage professionnel interne');
-    expect(texte).not.toContain('{total_pages}');
+    expect(texte).toContain('P. Panneau');
+    // Chaque nom apparaît en entier (jamais de « … »).
+    const pdfTexte = (v: string) => v.replace(/[()\\]/g, (c) => `\\${c}`);
+    for (const l of d.adresses.flatMap((a) => a.lignes)) expect(texte).toContain(`(${pdfTexte(l.nom)})`);
+    expect(texte).not.toContain('…');
   });
 
   it('Excel : vrai .xlsx relisible, onglets, filtres, ligne figée, textes jamais interprétés comme formules', async () => {
@@ -150,3 +152,54 @@ describe('Exports', () => {
     expect([nomOnglet('X'.repeat(40), pris), nomOnglet('X'.repeat(40), pris)]).toEqual(['X'.repeat(31), `${'X'.repeat(27)} (2)`]);
   });
 });
+
+describe('PDF : annuaire alphabétique compact', () => {
+  const prenoms = ['Léa', 'Jean', 'Hugo', 'Marie', 'Paul', 'Lucas', 'Julie', 'Zoé'];
+  const nomsBase = ['ANDRÉ', 'ARNAUD', 'BERNARD', 'BLANC', 'BONNET', 'CHEVALIER', 'DAVID', 'DUBOIS', 'DUPONT', 'DURAND',
+    'ÉMILE', 'FAURE', 'GARNIER', 'GIRARD', 'LEFEBVRE', 'MARTIN', 'MOREAU', 'PETIT', 'ROUSSEAU', "D'ARTOIS"];
+  // Données fictives représentatives : 30 immeubles de 4 à 30 destinataires.
+  const tous = Array.from({ length: 30 }, (_, a) =>
+    Array.from({ length: 4 + ((a * 7) % 27) }, (_, i) =>
+      p(nomsBase[(a + i * 3) % nomsBase.length], {
+        prenom: prenoms[(a + i) % prenoms.length],
+        adresse: `${a + 1} Rue Fictive`,
+        numeroRue: a + 1,
+        panneau: a % 3 === 0 ? null : 1 + (i % 2),
+        colonne: 1 + (i % 16),
+        logement: a % 4 === 0 ? String(100 + i) : null,
+      }),
+    ),
+  ).flat();
+
+  /** Textes du PDF dans l'ordre de dessin (= ordre de lecture). */
+  async function textes(): Promise<string[]> {
+    const d = preparerExport('Tournée 21', 'toutes', tous, [], []);
+    const brut = await (await genererPdf(d)).text();
+    return [...brut.matchAll(/\((.*?)\) Tj/g)].map((m) => m[1]);
+  }
+
+  it('lettres regroupées sans accent ; tri alphabétique par adresse ; ordre de lecture naturel', async () => {
+    expect([lettreDe('ÉMILE'), lettreDe("D'ARTOIS"), lettreDe('ÇA'), lettreDe('123')]).toEqual(['E', 'D', 'C', '#']);
+    const t = await textes();
+    // Pour la première adresse : bandeaux dans l'ordre alphabétique, sans doublon hors « (suite) ».
+    const debut = t.indexOf('1 Rue Fictive');
+    const fin = t.indexOf('2 Rue Fictive');
+    const segment = t.slice(debut, fin);
+    const lettres = segment.filter((x) => /^[A-Z]( \(suite\))?$/.test(x)).filter((x) => !x.includes('suite'));
+    expect(lettres).toEqual([...lettres].sort());
+    expect(new Set(lettres).size).toBe(lettres.length);
+    expect(lettres).not.toContain('É');
+    // Adresses dans l'ordre (rue puis numéro), lues en continu.
+    const ordre = t.filter((x) => /^\d+ Rue Fictive$/.test(x)).map((x) => Number.parseInt(x, 10));
+    expect(ordre).toEqual(Array.from({ length: 30 }, (_, i) => i + 1));
+  });
+
+  it('nombre de feuilles fortement réduit par rapport à l’ancien format (une page par adresse)', async () => {
+    await textes();
+    expect(derniereMiseEnPage).not.toBeNull();
+    const ancien = 30; // ancien format : au moins une page par adresse
+    expect(derniereMiseEnPage!.pages).toBeLessThanOrEqual(Math.ceil(ancien / 3));
+    expect(derniereMiseEnPage!.colonnes).toBeGreaterThanOrEqual(2);
+  });
+});
+

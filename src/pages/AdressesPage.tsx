@@ -50,7 +50,7 @@ export default function AdressesPage() {
           <BackIcon size={20} />
           <span>Recherche</span>
         </button>
-        <span className="appbar-title">Mise à jour par adresse</span>
+        <span className="appbar-title">Vérification adresse</span>
         <button
           type="button"
           className="icon-btn appbar-action"

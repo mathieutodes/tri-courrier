@@ -15,7 +15,7 @@ import { useEtatControleur } from '../sync/controleur';
 import type { Person } from '../types/person';
 import { normalizeText } from '../utils/normalizeText';
 import SearchResultView from '../components/SearchResultView';
-import { LockIcon, PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
+import { ChecklistIcon, DocumentIcon, LockIcon, PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
 import LogoMarque from '../components/LogoMarque';
 
 type Phase =
@@ -227,11 +227,17 @@ export default function SearchPage() {
 
         {!hasQuery && (
           <div className="home-modules">
-            <button type="button" className="btn btn-secondary" onClick={() => (window.location.hash = '/adresses')}>
-              MISE À JOUR PAR ADRESSE
+            <button type="button" className="home-module-carte" onClick={() => (window.location.hash = '/adresses')}>
+              <span className="home-module-icone" aria-hidden="true">
+                <ChecklistIcon size={26} />
+              </span>
+              <span className="home-module-libelle">VÉRIFICATION ADRESSE</span>
             </button>
-            <button type="button" className="btn btn-secondary" onClick={() => (window.location.hash = '/exporter')}>
-              EXPORTER LES LISTES
+            <button type="button" className="home-module-carte" onClick={() => (window.location.hash = '/exporter')}>
+              <span className="home-module-icone" aria-hidden="true">
+                <DocumentIcon size={26} />
+              </span>
+              <span className="home-module-libelle">EXPORTER LES LISTES</span>
             </button>
           </div>
         )}

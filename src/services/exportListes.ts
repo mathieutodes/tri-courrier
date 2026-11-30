@@ -132,101 +132,317 @@ export async function partagerFichier(blob: Blob, nomFichier: string): Promise<v
 }
 
 // ---------------------------------------------------------------------------
-// PDF A4 portrait
+// PDF A4 portrait — « annuaire de travail » compact
 // ---------------------------------------------------------------------------
 
 const JAUNE: [number, number, number] = [255, 213, 0];
+const MM_PAR_PT = 0.3528;
+
+// Géométrie (mm) : marges compatibles avec les imprimantes courantes.
+const PAGE_L = 210;
+const PAGE_H = 297;
+const MARGE = 8;
+const ENTETE_H = 8;
+const PIED_H = 6;
+const ECART_COLONNES = 5;
+const HAUT = MARGE + ENTETE_H;
+const BAS = PAGE_H - MARGE - PIED_H;
+
+// Typographie
+const PT_LIGNE = 9.5;
+const INTERLIGNE = PT_LIGNE * MM_PAR_PT * 1.22;
+const MARGE_LIGNE = 0.45;
+const LETTRE_H = 4.4;
+const ADRESSE_H = 10.6; // titre + infos + intitulés
+const ADRESSE_ESPACE = 2.2; // séparation avec l'adresse précédente
+const SUITE_H = 7.4; // rappel de l'adresse en haut de colonne
+const ESPACE_PRENOM = 1.3; // espace entre NOM et Prénom
+
+/** Lettre de regroupement : É avec E, Ç avec C ; « # » si le nom ne commence pas par une lettre. */
+export function lettreDe(nom: string): string {
+  const sans = nom.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
+  return /[A-Z]/.exec(sans)?.[0] ?? '#';
+}
+
+interface Champ {
+  cle: 'panneau' | 'colonne' | 'logement';
+  intitule: string;
+  largeur: number;
+}
+
+interface LignePdf {
+  nom: string;
+  prenom: string;
+  valeurs: string[];
+  /** Lignes de texte du nom (sans jamais tronquer). */
+  lignesNom: { texte: string; gras: boolean }[];
+  hauteur: number;
+}
+
+interface AdressePdf {
+  a: AdresseExport;
+  champs: Champ[];
+  groupes: { lettre: string; lignes: LignePdf[] }[];
+}
+
+type Doc = import('jspdf').jsPDF;
+
+function texteLargeur(doc: Doc, texte: string, gras: boolean, pt: number): number {
+  doc.setFont('helvetica', gras ? 'bold' : 'normal');
+  doc.setFontSize(pt);
+  return doc.getTextWidth(texte);
+}
+
+/** Prépare une adresse pour une largeur de colonne : champs visibles, lignes de nom. */
+function preparerAdresse(doc: Doc, a: AdresseExport, largeurColonne: number): { adresse: AdressePdf; replis: number } {
+  const champs: Champ[] = (
+    [
+      ['panneau', 'P.'],
+      ['colonne', 'C.'],
+      ['logement', 'L.'],
+    ] as const
+  )
+    // Colonne masquée seulement si AUCUN destinataire de l'adresse n'a de valeur.
+    .filter(([cle]) => a.lignes.some((l) => l[cle] !== null && l[cle] !== ''))
+    .map(([cle, intitule]) => {
+      const valeurs = a.lignes.map((l) => (l[cle] === null ? '' : String(l[cle])));
+      const largeur = Math.max(texteLargeur(doc, intitule, true, 7), ...valeurs.map((v) => texteLargeur(doc, v, false, PT_LIGNE)));
+      return { cle, intitule, largeur: largeur + 2.4 };
+    });
+  const largeurNom = largeurColonne - champs.reduce((n, c) => n + c.largeur, 0) - 1.5;
+  let replis = 0;
+  const groupes: AdressePdf['groupes'] = [];
+  for (const l of a.lignes) {
+    const nomComplet = l.prenom ? `${l.nom} ${l.prenom}` : l.nom;
+    let lignesNom: LignePdf['lignesNom'];
+    if (texteLargeur(doc, l.nom, true, PT_LIGNE) + (l.prenom ? ESPACE_PRENOM + texteLargeur(doc, l.prenom, false, PT_LIGNE) : 0) <= largeurNom) {
+      lignesNom = [{ texte: nomComplet, gras: true }];
+    } else {
+      replis++;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(PT_LIGNE);
+      const nom = (doc.splitTextToSize(l.nom, largeurNom) as string[]).map((texte) => ({ texte, gras: true }));
+      doc.setFont('helvetica', 'normal');
+      const prenom = l.prenom
+        ? (doc.splitTextToSize(l.prenom, largeurNom) as string[]).map((texte) => ({ texte, gras: false }))
+        : [];
+      lignesNom = [...nom, ...prenom];
+    }
+    const ligne: LignePdf = {
+      nom: l.nom,
+      prenom: l.prenom,
+      valeurs: champs.map((c) => (l[c.cle] === null ? '' : String(l[c.cle]))),
+      lignesNom,
+      hauteur: lignesNom.length * INTERLIGNE + 2 * MARGE_LIGNE,
+    };
+    const lettre = lettreDe(l.nom);
+    const dernier = groupes.at(-1);
+    if (dernier && dernier.lettre === lettre) dernier.lignes.push(ligne);
+    else groupes.push({ lettre, lignes: [ligne] });
+  }
+  return { adresse: { a, champs, groupes }, replis };
+}
+
+interface Curseur {
+  page: number;
+  colonne: number;
+  y: number;
+}
+
+/**
+ * Mise en page en flux continu (ordre de lecture : colonne par colonne, de
+ * haut en bas). Si `dessiner` est faux, ne fait que mesurer : renvoie le
+ * nombre de pages.
+ */
+function composer(doc: Doc, adresses: AdressePdf[], nbColonnes: number, dessiner: boolean): number {
+  const largeurColonne = (PAGE_L - 2 * MARGE - (nbColonnes - 1) * ECART_COLONNES) / nbColonnes;
+  const c: Curseur = { page: 1, colonne: 0, y: HAUT };
+  const x = () => MARGE + c.colonne * (largeurColonne + ECART_COLONNES);
+  const nouvelleColonne = () => {
+    c.colonne++;
+    if (c.colonne >= nbColonnes) {
+      c.colonne = 0;
+      c.page++;
+      if (dessiner) doc.addPage();
+    }
+    c.y = HAUT;
+  };
+  const enHaut = () => c.y === HAUT;
+
+  const intitules = (adr: AdressePdf, y: number) => {
+    if (!dessiner) return;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(90, 90, 90);
+    let xd = x() + largeurColonne;
+    for (let i = adr.champs.length - 1; i >= 0; i--) {
+      const ch = adr.champs[i];
+      xd -= ch.largeur;
+      doc.text(ch.intitule, xd + ch.largeur / 2, y, { align: 'center' });
+    }
+    doc.setTextColor(0, 0, 0);
+  };
+
+  const titreAdresse = (adr: AdressePdf) => {
+    if (!enHaut()) {
+      if (dessiner) {
+        doc.setDrawColor(200, 200, 200);
+        doc.setLineWidth(0.2);
+        doc.line(x(), c.y + 0.8, x() + largeurColonne, c.y + 0.8);
+      }
+      c.y += ADRESSE_ESPACE;
+    }
+    if (dessiner) {
+      doc.setFillColor(...JAUNE);
+      doc.rect(x(), c.y + 0.6, 1.2, 4.4, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      const lignes = doc.splitTextToSize(adr.a.adresse.adresse, largeurColonne - 3) as string[];
+      doc.text(lignes[0] ?? '', x() + 2.6, c.y + 4.3);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      const infos = [
+        `${adr.a.lignes.length} destinataire${adr.a.lignes.length > 1 ? 's' : ''}`,
+        adr.a.adresse.dernierControleComplet ? `contrôle complet le ${dateFr(adr.a.adresse.dernierControleComplet)}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      doc.text(infos, x() + 2.6, c.y + 7.6);
+    }
+    intitules(adr, c.y + 10.2);
+    c.y += ADRESSE_H;
+  };
+
+  const suiteAdresse = (adr: AdressePdf) => {
+    if (dessiner) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      const lignes = doc.splitTextToSize(`${adr.a.adresse.adresse} (suite)`, largeurColonne) as string[];
+      doc.text(lignes[0] ?? '', x(), c.y + 3.6);
+    }
+    intitules(adr, c.y + 6.9);
+    c.y += SUITE_H;
+  };
+
+  const bandeau = (lettre: string, suite: boolean) => {
+    if (dessiner) {
+      doc.setFillColor(232, 232, 232);
+      doc.rect(x(), c.y + 0.3, largeurColonne, LETTRE_H - 0.6, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.text(suite ? `${lettre} (suite)` : lettre, x() + 1.5, c.y + 3.2);
+    }
+    c.y += LETTRE_H;
+  };
+
+  const ligne = (adr: AdressePdf, l: LignePdf) => {
+    if (dessiner) {
+      doc.setFontSize(PT_LIGNE);
+      l.lignesNom.forEach((t, i) => {
+        const yl = c.y + MARGE_LIGNE + INTERLIGNE * (i + 0.78);
+        if (i === 0 && l.lignesNom.length === 1 && l.prenom) {
+          doc.setFont('helvetica', 'bold');
+          doc.text(l.nom, x(), yl);
+          const w = doc.getTextWidth(l.nom) + ESPACE_PRENOM;
+          doc.setFont('helvetica', 'normal');
+          doc.text(l.prenom, x() + w, yl);
+        } else {
+          doc.setFont('helvetica', t.gras ? 'bold' : 'normal');
+          doc.text(t.texte, x(), yl);
+        }
+      });
+      doc.setFont('helvetica', 'normal');
+      let xd = x() + largeurColonne;
+      for (let i = adr.champs.length - 1; i >= 0; i--) {
+        const ch = adr.champs[i];
+        xd -= ch.largeur;
+        const v = l.valeurs[i];
+        doc.text(v === '' ? '–' : v, xd + ch.largeur / 2, c.y + MARGE_LIGNE + INTERLIGNE * 0.78, { align: 'center' });
+      }
+    }
+    c.y += l.hauteur;
+  };
+
+  for (const adr of adresses) {
+    const premier = adr.groupes[0]?.lignes[0];
+    if (!premier) continue;
+    // Jamais un titre d'adresse seul en bas : il faut la place du titre, d'une lettre et d'une ligne.
+    const besoin = (enHaut() ? 0 : ADRESSE_ESPACE) + ADRESSE_H + LETTRE_H + premier.hauteur;
+    if (c.y + besoin > BAS) nouvelleColonne();
+    titreAdresse(adr);
+    for (const g of adr.groupes) {
+      g.lignes.forEach((l, i) => {
+        const besoinLigne = (i === 0 ? LETTRE_H : 0) + l.hauteur;
+        if (c.y + besoinLigne > BAS) {
+          nouvelleColonne();
+          suiteAdresse(adr);
+          if (i > 0) bandeau(g.lettre, true); // groupe continué : titre répété
+        }
+        if (i === 0) bandeau(g.lettre, false);
+        ligne(adr, l);
+      });
+    }
+  }
+  return c.page;
+}
+
+export interface MiseEnPagePdf {
+  colonnes: number;
+  pages: number;
+}
+
+/** Choix automatique de la disposition : le moins de pages, sans dégrader la lisibilité. */
+function choisirDisposition(doc: Doc, adresses: AdresseExport[]): { mise: MiseEnPagePdf; preparees: AdressePdf[] } {
+  let meilleur: { mise: MiseEnPagePdf; preparees: AdressePdf[] } | null = null;
+  const total = adresses.reduce((n, a) => n + a.lignes.length, 0) || 1;
+  for (const colonnes of [1, 2, 3]) {
+    const largeur = (PAGE_L - 2 * MARGE - (colonnes - 1) * ECART_COLONNES) / colonnes;
+    const preparations = adresses.map((a) => preparerAdresse(doc, a, largeur));
+    const replis = preparations.reduce((n, p) => n + p.replis, 0) / total;
+    // Lisibilité : 2 colonnes si peu de noms passent à la ligne, 3 seulement s'il n'y en a presque aucun.
+    if (colonnes === 2 && replis > 0.12) continue;
+    if (colonnes === 3 && replis > 0.02) continue;
+    const preparees = preparations.map((p) => p.adresse);
+    const pages = composer(doc, preparees, colonnes, false);
+    if (!meilleur || pages < meilleur.mise.pages) meilleur = { mise: { colonnes, pages }, preparees };
+  }
+  return meilleur as { mise: MiseEnPagePdf; preparees: AdressePdf[] };
+}
+
+/** Dernière disposition choisie (vérifications). */
+export let derniereMiseEnPage: MiseEnPagePdf | null = null;
 
 export async function genererPdf(d: DonneesExport): Promise<Blob> {
   const { jsPDF } = await import('jspdf');
-  const { autoTable } = await import('jspdf-autotable');
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const L = doc.internal.pageSize.getWidth();
-  const H = doc.internal.pageSize.getHeight();
-  const M = 12;
-  const totalPages = '{total_pages}';
-  const avecLignes = d.adresses.filter((a) => a.lignes.length > 0);
-  const liste = avecLignes.length > 0 ? avecLignes : d.adresses.slice(0, 1);
-
-  liste.forEach((a, index) => {
-    if (index > 0) doc.addPage();
-    const entete = () => {
-      doc.setFillColor(...JAUNE);
-      doc.rect(M, M, 3, 18, 'F');
-      doc.setTextColor(0, 0, 0);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
-      doc.text('TRI COURRIER', M + 6, M + 3.2);
-      doc.setFont('helvetica', 'normal');
-      doc.text(d.tournee, M + 30, M + 3.2);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(16);
-      doc.text(doc.splitTextToSize(a.adresse.adresse, L - 2 * M - 8)[0] ?? '', M + 6, M + 10.5);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.5);
-      const infos = [
-        `${a.lignes.length} destinataire${a.lignes.length > 1 ? 's' : ''}`,
-        a.adresse.dernierControleComplet ? `Dernier contrôle complet : ${dateFr(a.adresse.dernierControleComplet)}` : null,
-        `Généré le ${dateFr(d.genereLe)}`,
-      ].filter(Boolean);
-      doc.text(infos.join('   ·   '), M + 6, M + 16.5);
-    };
-    autoTable(doc, {
-      startY: M + 22,
-      margin: { top: M + 22, left: M, right: M, bottom: M + 8 },
-      head: [['NOM Prénom', 'Panneau', 'Colonne', 'Logement']],
-      body: a.lignes.map((l) => [`${l.nom}\u0000${l.prenom}`, l.panneau ?? '–', l.colonne ?? '–', l.logement || '–']),
-      showHead: 'everyPage',
-      rowPageBreak: 'avoid',
-      theme: 'plain',
-      styles: { font: 'helvetica', fontSize: 9.5, cellPadding: { top: 1.6, bottom: 1.6, left: 2, right: 2 }, textColor: 0 },
-      headStyles: { fontStyle: 'bold', fontSize: 8.5, textColor: 0, lineWidth: { bottom: 0.4 }, lineColor: 0 },
-      alternateRowStyles: { fillColor: [244, 244, 244] },
-      columnStyles: {
-        0: { cellWidth: 'auto' },
-        1: { cellWidth: 20, halign: 'center' },
-        2: { cellWidth: 20, halign: 'center' },
-        3: { cellWidth: 24, halign: 'center' },
-      },
-      didParseCell: (h) => {
-        if (h.section === 'body' && h.column.index === 0) {
-          // Hauteur calculée sur le texte complet ; dessin personnalisé ensuite.
-          h.cell.text = [String(h.cell.raw).replace('\u0000', ' ')];
-        }
-      },
-      willDrawCell: (h) => {
-        if (h.section === 'body' && h.column.index === 0) h.cell.text = [];
-      },
-      didDrawCell: (h) => {
-        if (h.section !== 'body' || h.column.index !== 0) return;
-        const [nom, prenom] = String(h.cell.raw).split('\u0000');
-        const x = h.cell.x + 2;
-        const y = h.cell.y + h.cell.height / 2 + 1.2;
-        const largeur = h.cell.width - 4;
-        doc.setFontSize(9.5);
-        doc.setFont('helvetica', 'bold');
-        let n = nom;
-        while (n.length > 1 && doc.getTextWidth(n) > largeur) n = n.slice(0, -2) + '…';
-        doc.text(n, x, y);
-        const w = doc.getTextWidth(n + ' ');
-        doc.setFont('helvetica', 'normal');
-        let p = prenom ?? '';
-        while (p.length > 1 && w + doc.getTextWidth(p) > largeur) p = p.slice(0, -2) + '…';
-        if (w < largeur) doc.text(p, x + w, y);
-      },
-      didDrawPage: () => {
-        entete();
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(7.5);
-        doc.setTextColor(80, 80, 80);
-        doc.text('Usage professionnel interne', M, H - M + 2);
-        const numero = `Page ${doc.getCurrentPageInfo().pageNumber} / ${totalPages}`;
-        doc.text(numero, L - M, H - M + 2, { align: 'right' });
-        doc.setTextColor(0, 0, 0);
-      },
-    });
-  });
-  doc.putTotalPages(totalPages);
+  const { mise, preparees } = choisirDisposition(doc, d.adresses.filter((a) => a.lignes.length > 0));
+  derniereMiseEnPage = mise;
+  composer(doc, preparees, mise.colonnes, true);
+  const pages = doc.getNumberOfPages();
+  for (let p = 1; p <= pages; p++) {
+    doc.setPage(p);
+    // En-tête général compact
+    doc.setFillColor(...JAUNE);
+    doc.rect(MARGE, MARGE, 2.2, 4.6, 'F');
+    doc.setTextColor(0, 0, 0);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.text('TRI COURRIER', MARGE + 3.8, MARGE + 3.7);
+    const wTitre = doc.getTextWidth('TRI COURRIER  ');
+    doc.setFont('helvetica', 'normal');
+    doc.text(d.tournee, MARGE + 3.8 + wTitre, MARGE + 3.7);
+    doc.setFontSize(7.5);
+    doc.text(`Généré le ${dateFr(d.genereLe)}`, PAGE_L - MARGE, MARGE + 3.7, { align: 'right' });
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.3);
+    doc.line(MARGE, MARGE + 6, PAGE_L - MARGE, MARGE + 6);
+    // Pied de page discret
+    doc.setFontSize(7);
+    doc.setTextColor(80, 80, 80);
+    doc.text('P. Panneau · C. Colonne · L. Logement — Usage professionnel interne', MARGE, PAGE_H - MARGE + 1);
+    doc.text(`Page ${p} / ${pages}`, PAGE_L - MARGE, PAGE_H - MARGE + 1, { align: 'right' });
+    doc.setTextColor(0, 0, 0);
+  }
   return doc.output('blob');
 }
 

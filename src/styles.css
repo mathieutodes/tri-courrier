@@ -2833,14 +2833,52 @@ body.app-lecture-seule .home-add-btn {
 .home-modules {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: var(--s-2);
+  gap: var(--s-3);
+  margin-top: var(--s-2);
 }
 
-.home-modules .btn {
-  min-height: 48px;
-  padding: 0 var(--s-2);
+/* Fonctions secondaires importantes : deux cartes identiques, blanches
+   (Liquid Glass), pictogramme noir sur pastille jaune clair. */
+.home-module-carte {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 108px;
+  padding: 12px 8px;
+  background: var(--verre-fond-dense);
+  border: 1px solid var(--verre-contour);
+  border-radius: 22px;
+  box-shadow: inset 0 1px 0 var(--verre-bord), var(--verre-ombre);
+  backdrop-filter: var(--verre-flou);
+  -webkit-backdrop-filter: var(--verre-flou);
+  color: var(--c-texte);
+  cursor: pointer;
+  transition: transform var(--t-verre);
+}
+
+.home-module-carte:active {
+  transform: scale(0.97);
+}
+
+.home-module-icone {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  background: rgba(255, 213, 0, 0.32);
+  color: var(--c-sur-jaune);
+}
+
+.home-module-libelle {
   font-size: 13px;
-  line-height: 1.15;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  text-align: center;
 }
 
 .adresses-liste {
