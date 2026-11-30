@@ -6,7 +6,7 @@ import { __resetPersonStoreForTests } from '../db/personStore';
 import { __resetRueStoreForTests } from '../db/rueStore';
 import { MoteurSync } from './moteur';
 import { depotIndexedDB, metaIndexedDB } from './adaptateursIndexedDB';
-import { CODE_TEST, serveurDeTest, type ServeurPglite } from './test/serveurPglite';
+import { CODE_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
 import { Telephone, TransportPglite, uuid } from './test/simulation';
 import type { PersonInput } from '../types/person';
 

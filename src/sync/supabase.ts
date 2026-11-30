@@ -1,0 +1,224 @@
+import {
+  ErreurServeur,
+  type ConflitServeur,
+  type Operation,
+  type PageChangements,
+  type ResultatOperation,
+  type ServeurSync,
+} from './contrats';
+
+/**
+ * Adaptateur RÉEL Supabase (sans dépendance : appels `fetch` directs).
+ *
+ * - Session ANONYME créée automatiquement et invisiblement (aucun e-mail,
+ *   aucun nom, aucun mot de passe), rafraîchie automatiquement et mémorisée
+ *   sur l'appareil (stockage local du navigateur).
+ * - Toutes les données passent par les fonctions serveur (`/rest/v1/rpc/…`)
+ *   dans le CORPS des requêtes POST : aucune donnée dans les adresses web
+ *   (donc dans les journaux d'accès).
+ * - Seules l'URL et la clé « anon » (publiques par conception) sont utilisées.
+ * - Les messages d'erreur ne reprennent jamais les données envoyées.
+ */
+
+export interface ConfigSupabase {
+  url: string;
+  cleAnon: string;
+}
+
+export interface SessionStockee {
+  access_token: string;
+  refresh_token: string;
+  /** Expiration (secondes depuis 1970). */
+  expires_at: number;
+}
+
+export interface StockageSession {
+  lire(): SessionStockee | null;
+  ecrire(session: SessionStockee | null): void;
+}
+
+const CLE_SESSION = 'tri-courrier.session-sync.v1';
+
+/** Session mémorisée sur l'appareil (stockage local, propre à l'origine du site). */
+export const stockageSessionLocal: StockageSession = {
+  lire() {
+    try {
+      const brut = localStorage.getItem(CLE_SESSION);
+      return brut ? (JSON.parse(brut) as SessionStockee) : null;
+    } catch {
+      return null;
+    }
+  },
+  ecrire(session) {
+    try {
+      if (session) localStorage.setItem(CLE_SESSION, JSON.stringify(session));
+      else localStorage.removeItem(CLE_SESSION);
+    } catch {
+      // stockage indisponible : la session ne survivra pas au redémarrage
+    }
+  },
+};
+
+interface ReponseAuth {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  expires_at?: number;
+}
+
+const CODES_CONNUS = new Set(['acces-refuse', 'session-requise', 'suppression-massive']);
+
+export class ClientSupabase implements ServeurSync {
+  private readonly config: ConfigSupabase;
+  private readonly stockage: StockageSession;
+  private readonly fetchImpl: typeof fetch;
+  private readonly maintenant: () => number;
+  private rafraichissement: Promise<void> | null = null;
+
+  constructor(
+    config: ConfigSupabase,
+    stockage: StockageSession = stockageSessionLocal,
+    fetchImpl: typeof fetch = (...a) => fetch(...a),
+    maintenant: () => number = () => Date.now(),
+  ) {
+    this.config = { url: config.url.replace(/\/+$/, ''), cleAnon: config.cleAnon };
+    this.stockage = stockage;
+    this.fetchImpl = fetchImpl;
+    this.maintenant = maintenant;
+  }
+
+  aUneSession(): boolean {
+    return this.stockage.lire() !== null;
+  }
+
+  /** Oublie la session de l'appareil (une nouvelle sera créée au besoin). */
+  oublierSession(): void {
+    this.stockage.ecrire(null);
+  }
+
+  private async requete(chemin: string, init: RequestInit, jeton?: string): Promise<Response> {
+    try {
+      return await this.fetchImpl(`${this.config.url}${chemin}`, {
+        ...init,
+        headers: {
+          apikey: this.config.cleAnon,
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${jeton ?? this.config.cleAnon}`,
+          ...(init.headers ?? {}),
+        },
+      });
+    } catch {
+      throw new ErreurServeur('reseau', 'Serveur injoignable.');
+    }
+  }
+
+  private enregistrer(r: ReponseAuth): void {
+    if (!r.access_token || !r.refresh_token) {
+      throw new ErreurServeur('session-requise', 'Session refusée par le serveur.');
+    }
+    const expiresAt = r.expires_at ?? Math.floor(this.maintenant() / 1000) + (r.expires_in ?? 3600);
+    this.stockage.ecrire({ access_token: r.access_token, refresh_token: r.refresh_token, expires_at: expiresAt });
+  }
+
+  /** Crée la session anonyme si l'appareil n'en a pas encore (réseau requis). */
+  async ouvrirSession(): Promise<void> {
+    if (this.stockage.lire()) return;
+    const rep = await this.requete('/auth/v1/signup', { method: 'POST', body: JSON.stringify({ data: {} }) });
+    if (!rep.ok) {
+      throw new ErreurServeur(
+        rep.status === 429 ? 'autre' : 'session-requise',
+        rep.status === 429 ? 'Trop de tentatives, réessayez plus tard.' : 'Ouverture de session refusée.',
+      );
+    }
+    this.enregistrer((await rep.json()) as ReponseAuth);
+  }
+
+  private async rafraichir(): Promise<void> {
+    this.rafraichissement ??= (async () => {
+      try {
+        const s = this.stockage.lire();
+        if (!s) throw new ErreurServeur('session-requise', 'Session absente.');
+        const rep = await this.requete('/auth/v1/token?grant_type=refresh_token', {
+          method: 'POST',
+          body: JSON.stringify({ refresh_token: s.refresh_token }),
+        });
+        if (!rep.ok) {
+          if (rep.status >= 500) throw new ErreurServeur('autre', 'Serveur momentanément indisponible.');
+          // Session révoquée ou expirée côté serveur : elle est oubliée.
+          this.stockage.ecrire(null);
+          throw new ErreurServeur('session-requise', 'Session expirée.');
+        }
+        this.enregistrer((await rep.json()) as ReponseAuth);
+      } finally {
+        this.rafraichissement = null;
+      }
+    })();
+    return this.rafraichissement;
+  }
+
+  private async jetonValide(): Promise<string> {
+    let s = this.stockage.lire();
+    if (!s) throw new ErreurServeur('session-requise', 'Session absente.');
+    if (s.expires_at * 1000 - this.maintenant() < 60_000) {
+      await this.rafraichir();
+      s = this.stockage.lire();
+      if (!s) throw new ErreurServeur('session-requise', 'Session absente.');
+    }
+    return s.access_token;
+  }
+
+  private async rpc<T>(fonction: string, args: Record<string, unknown>, deuxiemeEssai = false): Promise<T> {
+    const jeton = await this.jetonValide();
+    const rep = await this.requete(`/rest/v1/rpc/${fonction}`, { method: 'POST', body: JSON.stringify(args) }, jeton);
+    if (rep.status === 401 && !deuxiemeEssai) {
+      await this.rafraichir();
+      return this.rpc<T>(fonction, args, true);
+    }
+    if (!rep.ok) {
+      let corps: { message?: string; details?: string | null } = {};
+      try {
+        corps = (await rep.json()) as typeof corps;
+      } catch {
+        // corps illisible
+      }
+      const message = corps.message ?? '';
+      if (CODES_CONNUS.has(message)) {
+        let detail: Record<string, unknown> | null = null;
+        try {
+          detail = corps.details ? (JSON.parse(corps.details) as Record<string, unknown>) : null;
+        } catch {
+          detail = null;
+        }
+        throw new ErreurServeur(message as 'acces-refuse', message, detail);
+      }
+      if (rep.status === 401) throw new ErreurServeur('session-requise', 'Session expirée.');
+      throw new ErreurServeur(
+        rep.status >= 500 ? 'reseau' : 'autre',
+        rep.status >= 500 ? 'Serveur momentanément indisponible.' : `Requête refusée (${rep.status}).`,
+      );
+    }
+    return (await rep.json()) as T;
+  }
+
+  async validerCode(code: string) {
+    await this.ouvrirSession();
+    return this.rpc<{ ok: boolean; raison?: string; essais_restants?: number }>('valider_code', { p_code: code });
+  }
+
+  changementsDepuis(curseur: number, limite: number): Promise<PageChangements> {
+    return this.rpc<PageChangements>('changements_depuis', { p_curseur: curseur, p_limite: limite });
+  }
+
+  async appliquerOperations(lot: { operations: Operation[]; jetons_suppression: string[] }): Promise<ResultatOperation[]> {
+    const r = await this.rpc<{ resultats: ResultatOperation[] }>('appliquer_operations', { p_lot: lot });
+    return r.resultats;
+  }
+
+  autoriserSuppressionMassive(tourneeId: string, nombre: number) {
+    return this.rpc<{ jeton: string }>('autoriser_suppression_massive', { p_tournee: tourneeId, p_nombre: nombre });
+  }
+
+  conflitsDepuis(id: number): Promise<ConflitServeur[]> {
+    return this.rpc<ConflitServeur[]>('conflits_depuis', { p_id: id });
+  }
+}

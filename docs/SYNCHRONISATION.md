@@ -116,26 +116,79 @@ update tri.config set duree_inactivite_max = '90 days';
   visible. Il n'y a pas de dépendance à une tâche de fond, que Safari iOS
   suspend.
 
-## 5. Politique hors connexion et perte de téléphone (à valider)
+## 5. Intégration dans l'application
 
-- **Travail quotidien :** les données téléchargées restent utilisables hors
-  connexion **sans limite de durée**. Les modifications sont conservées et
-  envoyées dès que la connexion et l'autorisation reviennent.
-- **Code renouvelé :** la synchronisation s'arrête (« accès requis »). Les
-  données et les modifications locales sont **conservées**, puis envoyées
-  après saisie du nouveau code.
-- **Téléphone perdu :** il faut renouveler le code, ce qui coupe toute
-  synchronisation future de ce téléphone. Les données déjà présentes sur le
-  téléphone restent protégées uniquement par son code de déverrouillage.
-  **Aucun effacement à distance n'est possible** sans gestion de flotte (MDM).
-  Recommandé : code de déverrouillage, Face ID et verrouillage automatique
-  court.
-- **Option possible (non activée) :** verrouiller l'affichage des données
-  locales tant que le nouveau code n'a pas été saisi. Cela protège mieux en
-  cas de vol, mais ce serait la seule situation où le travail dépend d'une
-  connexion.
+**Modes** (`src/sync/configuration.ts`) :
+- **local** (par défaut, aucune variable) : rien ne démarre, l'application est
+  strictement identique à la version sans synchronisation.
+- **supabase** : `VITE_SUPABASE_URL` (https) et `VITE_SUPABASE_ANON_KEY` fournies
+  au build (variables GitHub Actions, déjà prévues dans `deploy.yml` sur la
+  branche de sauvegarde). Le client est dans `src/sync/supabase.ts` : appels
+  `fetch` directs, sans dépendance.
+- **simule** (développement uniquement) : `VITE_SYNC_MODE=simule npm run dev`.
+  - Serveur simulé dans le navigateur (vrai schéma SQL, PGlite), persistant.
+  - Code commun de test : `code-commun-fictif-2027`.
+  - Un seul appareil : rien n'est réellement partagé.
+  - Jamais inclus dans la version publiée (vérifié sur `dist/`).
 
-## 6. Hébergement à 0 €
+**Écrans :**
+- **Accès commun :** titre, champ du code, VALIDER. Aucun nom, aucun e-mail.
+  Le lien « Continuer sans synchronisation » donne accès aux tournées locales
+  du téléphone.
+- **Indicateur discret** sur l'accueil, à gauche du bouton Base de données.
+  Il distingue synchronisé, en cours, hors connexion, en attente, erreur,
+  conflit, accès requis et confirmation requise. Un appui ouvre le détail
+  (date de dernière synchronisation, synchronisation manuelle, code,
+  anomalies, partage).
+- **Gérer les tournées :** badges « PARTAGÉE » / « LOCALE » et section
+  Synchronisation.
+- **Partager des tournées :**
+  - choix explicite, puis aperçu (comptes, références de rue invalides,
+    conflits de nom à renommer) ;
+  - copie de sécurité locale vérifiée, puis envoi ;
+  - les anciens identifiants non conformes sont ré-identifiés atomiquement,
+    relations comprises.
+- **Anomalies :**
+  - suppressions massives : confirmer, ou annuler en rétablissant les fiches ;
+  - noms de tournée déjà utilisés : renommer, réessayer ;
+  - références de rue invalides : retirer la rue ;
+  - refus du serveur : réessayer ;
+  - conflits : valeur retenue et valeur écartée, possibilité de rétablir la
+    valeur écartée ;
+  - fiches supprimées ailleurs : les recréer ;
+  - historique consultable.
+
+## 6. Verrouillage, hors connexion et perte de téléphone
+
+- **Travail quotidien :** jamais dépendant du serveur. Les données
+  téléchargées restent utilisables hors connexion sans limite de durée.
+- **Révocation** (code renouvelé, session expirée ou appareil inactif plus de
+  90 jours) :
+  - dès que le serveur la signale, les tournées **partagées** sont
+    **verrouillées** (masquées), et ce verrouillage est mémorisé : il persiste
+    au redémarrage, même hors connexion ;
+  - les tournées locales restent utilisables ;
+  - aucune donnée ni modification en attente n'est supprimée : tout est envoyé
+    après saisie du nouveau code.
+- **Simple absence de réseau :** **jamais** de verrouillage.
+- **Limites de la protection locale sur iPhone :**
+  - un téléphone **qui reste hors connexion** après une révocation ne peut pas
+    l'apprendre : ses données partagées restent visibles jusqu'à sa prochaine
+    connexion au serveur ;
+  - les données sont stockées en clair dans le stockage du navigateur (non
+    chiffrées par l'application). Elles sont protégées uniquement par le code
+    de déverrouillage de l'iPhone, qui active le chiffrement matériel de
+    l'appareil ;
+  - le verrouillage **masque** les données dans l'application ; il ne les
+    efface pas, conformément à la règle « aucune suppression ». Une personne
+    disposant du téléphone déverrouillé et d'outils de développement pourrait
+    les lire ;
+  - aucun effacement à distance n'est possible sans gestion de flotte (MDM).
+- **Recommandé :** code de déverrouillage, Face ID et verrouillage
+  automatique court sur chaque téléphone ; renouveler le code commun dès la
+  perte d'un téléphone.
+
+## 7. Hébergement à 0 €
 
 - **Supabase gratuit :** région UE (Francfort ou Paris), 500 Mo de base
   (largement suffisant), 5 Go de trafic par mois.
@@ -148,7 +201,7 @@ update tri.config set duree_inactivite_max = '90 days';
 - **GitHub Pages** est conservé pour l'application.
 - **Données réelles : aucune avant la validation de l'employeur (RGPD).**
 
-## 7. Tests (`src/sync`)
+## 8. Tests (`src/sync`)
 
 - `serveur.sql.test.ts` : le **vrai SQL** dans PostgreSQL en mémoire (PGlite).
   - Accès : sans authentification, rôle `anon`, session non autorisée, code

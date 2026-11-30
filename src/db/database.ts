@@ -13,6 +13,7 @@ import { cleDoublon } from '../utils/doublons';
 import { empreinteDonnees, empreinteTournee, type DonneesCompletes } from './empreintes';
 import {
   META_TOURNEE_ACTIVE,
+  estUuid,
   newId,
   type CompteurEnregistrements,
   type StoredPerson,
@@ -51,6 +52,7 @@ async function transaction<Mode extends IDBTransactionMode, R>(
   stores: Stores,
   mode: Mode,
   travail: (tx: Tx<Mode>) => Promise<R>,
+  silencieux = false,
 ): Promise<R> {
   const db = await getDB();
   const tx = db.transaction(stores, mode) as unknown as Tx<Mode>;
@@ -58,6 +60,7 @@ async function transaction<Mode extends IDBTransactionMode, R>(
   try {
     const resultat = await travail(tx);
     await tx.done;
+    if (mode === 'readwrite' && !silencieux) notifierModificationLocale();
     return resultat;
   } catch (e) {
     try {
@@ -67,6 +70,26 @@ async function transaction<Mode extends IDBTransactionMode, R>(
     }
     throw e;
   }
+}
+
+// ---------- Signal « modification locale » (déclencheur de synchronisation) ----------
+
+const ecouteursModification = new Set<() => void>();
+
+function notifierModificationLocale(): void {
+  for (const e of ecouteursModification) e();
+}
+
+/**
+ * Prévenu après chaque écriture faite PAR L'UTILISATEUR (ajout, modification,
+ * suppression, import, rues, tournées…). Jamais pour les données reçues du
+ * serveur ni pour la préférence « tournée active ».
+ */
+export function surModificationLocale(ecouteur: () => void): () => void {
+  ecouteursModification.add(ecouteur);
+  return () => {
+    ecouteursModification.delete(ecouteur);
+  };
 }
 
 function exigerIdTournee(tourneeId: unknown): asserts tourneeId is string {
@@ -358,7 +381,7 @@ export async function setTourneeActiveId(tourneeId: string): Promise<void> {
   return transaction(['tournees', 'meta'], 'readwrite', async (tx) => {
     await exigerTournee(tx, tourneeId);
     await tx.objectStore('meta').put(tourneeId, META_TOURNEE_ACTIVE);
-  });
+  }, true);
 }
 
 // ---------- Personnes ----------
@@ -1004,6 +1027,52 @@ export async function appliquerChangementsSynchronises(c: ChangementsSynchronise
     if ((await tx.objectStore('tournees').count()) === 0) {
       throw new DataLayerError('derniere-tournee', 'La synchronisation ne peut pas supprimer la dernière tournée.');
     }
+  }, true);
+}
+
+/**
+ * Ré-identifie une tournée dont des identifiants ne sont pas des UUID
+ * (données créées hors contexte sécurisé par une ancienne version) avant son
+ * PARTAGE : nouveaux UUID pour la tournée, ses rues et ses destinataires,
+ * relations destinataire -> rue reconstruites, préférence « tournée active »
+ * suivie. Une seule transaction ; aucune donnée n'est perdue. Renvoie
+ * l'identifiant (éventuellement nouveau) de la tournée.
+ */
+export async function reidentifierTourneeSiNecessaire(tourneeId: string): Promise<string> {
+  exigerIdTournee(tourneeId);
+  exigerEcrituresAutorisees();
+  return transaction(['tournees', 'persons', 'rues', 'meta'], 'readwrite', async (tx) => {
+    const tournee = await exigerTournee(tx, tourneeId);
+    const rues = await tx.objectStore('rues').index('tourneeId').getAll(tourneeId);
+    const persons = await tx.objectStore('persons').index('tourneeId').getAll(tourneeId);
+    const conforme =
+      estUuid(tournee.id) && rues.every((r) => estUuid(r.id)) && persons.every((p) => estUuid(p.id));
+    if (conforme) return tourneeId;
+    const nouvelleTournee = estUuid(tournee.id) ? tournee.id : newId();
+    const idRue = new Map(rues.map((r) => [r.id, estUuid(r.id) ? r.id : newId()]));
+    if (nouvelleTournee !== tournee.id) {
+      await tx.objectStore('tournees').add({ ...tournee, id: nouvelleTournee });
+    }
+    for (const r of rues) {
+      await tx.objectStore('rues').delete(r.id);
+      await tx.objectStore('rues').put({ ...r, id: idRue.get(r.id) as string, tourneeId: nouvelleTournee });
+    }
+    for (const p of persons) {
+      await tx.objectStore('persons').delete(p.id);
+      await tx.objectStore('persons').put({
+        ...p,
+        id: estUuid(p.id) ? p.id : newId(),
+        tourneeId: nouvelleTournee,
+        rueId: p.rueId ? (idRue.get(p.rueId) ?? p.rueId) : (p.rueId ?? null),
+      });
+    }
+    if (nouvelleTournee !== tournee.id) {
+      await tx.objectStore('tournees').delete(tournee.id);
+      if ((await tx.objectStore('meta').get(META_TOURNEE_ACTIVE)) === tournee.id) {
+        await tx.objectStore('meta').put(nouvelleTournee, META_TOURNEE_ACTIVE);
+      }
+    }
+    return nouvelleTournee;
   });
 }
 

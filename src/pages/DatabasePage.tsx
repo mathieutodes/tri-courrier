@@ -14,6 +14,8 @@ import {
 import { useTourneeActive, useTourneesState } from '../db/tourneeStore';
 import { messageErreur } from '../db/messages';
 import TourneeManager from '../components/TourneeManager';
+import PartageTournees from '../components/PartageTournees';
+import AnomaliesSync from '../components/AnomaliesSync';
 import {
   addRueSynced,
   areRuesLoaded,
@@ -50,6 +52,8 @@ type View =
   | { kind: 'edit'; tourneeId: string; person: Person; autoFocusRemarque?: boolean }
   | { kind: 'rues' }
   | { kind: 'tournees' }
+  | { kind: 'partage' }
+  | { kind: 'anomalies' }
   | { kind: 'sauvegarde' }
   // L'import choisit lui-même sa tournée de destination (voir ImportView).
   | { kind: 'import'; fichier: FichierImport; nomFichier: string };
@@ -68,12 +72,15 @@ interface Props {
   openAdd?: boolean;
   /** Ouvre directement « Gérer les tournées » (bandeau lecture seule). */
   openTournees?: boolean;
+  /** Ouverture directe d'un écran de synchronisation (indicateur de l'accueil). */
+  ouvrirVue?: 'partage' | 'anomalies';
 }
 
 export default function DatabasePage({
   editPersonId = null,
   openAdd = false,
   openTournees = false,
+  ouvrirVue,
 }: Props) {
   const personsState = usePersonsState();
   const tourneeActive = useTourneeActive();
@@ -86,7 +93,13 @@ export default function DatabasePage({
   const persons = useMemo(() => (pret ? personsState.persons : []), [pret, personsState.persons]);
   const rues = useRues();
   const [view, setView] = useState<View>(
-    openAdd ? { kind: 'add', tourneeId: tid } : openTournees ? { kind: 'tournees' } : { kind: 'list' },
+    openAdd
+      ? { kind: 'add', tourneeId: tid }
+      : openTournees
+        ? { kind: 'tournees' }
+        : ouvrirVue
+          ? { kind: ouvrirVue }
+          : { kind: 'list' },
   );
 
   // Lien « Voir les détails » (bandeau lecture seule) vers #/database/tournees
@@ -95,14 +108,15 @@ export default function DatabasePage({
   // `openTournees` à vrai (ajustement d'état pendant le rendu, motif
   // recommandé par React), puis on consomme le lien pour qu'un nouveau clic
   // change à nouveau l'adresse.
-  const [openTourneesPrecedent, setOpenTourneesPrecedent] = useState(openTournees);
-  if (openTournees !== openTourneesPrecedent) {
-    setOpenTourneesPrecedent(openTournees);
-    if (openTournees) setView({ kind: 'tournees' });
+  const lien = openTournees ? 'tournees' : (ouvrirVue ?? null);
+  const [lienPrecedent, setLienPrecedent] = useState(lien);
+  if (lien !== lienPrecedent) {
+    setLienPrecedent(lien);
+    if (lien) setView({ kind: lien });
   }
   useEffect(() => {
-    if (openTournees) navigate('database');
-  }, [openTournees]);
+    if (lien) navigate('database');
+  }, [lien]);
   // Évite de ré-imposer la vue « Modifier » si l'utilisateur revient ensuite
   // volontairement sur la liste (Retour) : un ID donné n'est consommé qu'UNE
   // SEULE fois.
@@ -390,7 +404,21 @@ export default function DatabasePage({
   }
 
   if (view.kind === 'tournees') {
-    return <TourneeManager onBack={() => setView({ kind: 'list' })} />;
+    return (
+      <TourneeManager
+        onBack={() => setView({ kind: 'list' })}
+        onPartage={() => setView({ kind: 'partage' })}
+        onAnomalies={() => setView({ kind: 'anomalies' })}
+      />
+    );
+  }
+
+  if (view.kind === 'partage') {
+    return <PartageTournees onBack={() => setView({ kind: 'tournees' })} />;
+  }
+
+  if (view.kind === 'anomalies') {
+    return <AnomaliesSync onBack={() => setView({ kind: 'list' })} />;
   }
 
   if (view.kind === 'sauvegarde') {

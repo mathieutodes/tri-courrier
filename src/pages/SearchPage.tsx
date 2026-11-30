@@ -10,6 +10,8 @@ import {
 import { getTourneeActiveSnapshot, useTourneeActive } from '../db/tourneeStore';
 import { messageErreur } from '../db/messages';
 import TourneeSelector from '../components/TourneeSelector';
+import IndicateurSync from '../components/IndicateurSync';
+import { useEtatControleur } from '../sync/controleur';
 import type { Person } from '../types/person';
 import { normalizeText } from '../utils/normalizeText';
 import SearchResultView from '../components/SearchResultView';
@@ -51,6 +53,8 @@ export default function SearchPage() {
     personsState.tourneeId === tourneeActive.id;
   const allPersons = useMemo(() => (pret ? personsState.persons : []), [pret, personsState.persons]);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Indicateur de synchronisation (hook appelé AVANT tout retour conditionnel).
+  const synchronisation = useEtatControleur().mode !== 'local';
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -155,9 +159,14 @@ export default function SearchPage() {
   const hasQuery = query.trim() !== '';
 
   return (
-    <div className="screen home">
+    <div className={`screen home${synchronisation ? ' avec-sync' : ''}`}>
       <div className="home-tournee">
         <TourneeSelector onAvantChangement={avantChangementTournee} onErreur={setNotice} />
+      </div>
+
+      {/* Indicateur discret (absent en mode local), à gauche du bouton Base de données. */}
+      <div className="home-sync">
+        <IndicateurSync />
       </div>
 
       <button

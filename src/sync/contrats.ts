@@ -131,6 +131,9 @@ export interface LotEnAttente {
 }
 
 export interface ConflitLocal {
+  id: string;
+  /** Traité par l'utilisateur (consulté, rétabli, ignoré…). */
+  traite: boolean;
   le: string;
   origine: 'serveur' | 'local';
   table: string;

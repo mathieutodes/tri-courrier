@@ -90,8 +90,26 @@ function versErreur(e: unknown): ErreurSql {
 /** Serveur partagé par un fichier de test (réinitialisé entre les tests). */
 export async function serveurDeTest(): Promise<ServeurPglite> {
   instance ??= demarrer();
-  const pg = await instance;
+  return envelopper(await instance);
+}
 
+/**
+ * Serveur simulé DANS LE NAVIGATEUR (mode de test, développement uniquement),
+ * persistant dans IndexedDB : il survit aux rechargements de la page.
+ * Code commun de test : `CODE_TEST`. Un seul appareil (pas de partage réel).
+ */
+export async function ouvrirServeurNavigateur(dataDir = 'idb://tri-courrier-serveur-simule'): Promise<ServeurPglite> {
+  const pg = await PGlite.create({ dataDir, extensions: { pgcrypto } });
+  const deja = (await pg.query<{ ok: boolean }>(`select to_regclass('tri.config') is not null as ok`)).rows[0].ok;
+  if (!deja) {
+    await pg.exec(ENVIRONNEMENT_SUPABASE);
+    await pg.exec(migration);
+    await pg.query(`select tri.definir_code($1)`, [CODE_TEST]);
+  }
+  return envelopper(pg);
+}
+
+function envelopper(pg: PGlite): ServeurPglite {
   async function sousRole<T>(
     session: string | null,
     role: 'authenticated' | 'anon',

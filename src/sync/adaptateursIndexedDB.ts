@@ -17,7 +17,7 @@ import { etatInitial, type ChangementsLocaux, type DepotLocal, type EtatPersista
  */
 
 export const depotIndexedDB: DepotLocal = {
-  lire: lireToutesLesDonnees,
+  lire: () => lireToutesLesDonnees(),
 
   async appliquer(c: ChangementsLocaux): Promise<void> {
     await appliquerChangementsSynchronises(c);
@@ -45,8 +45,21 @@ export const depotIndexedDB: DepotLocal = {
 
 export const SYNC_DB_NAME = 'tri-courrier-sync';
 
+/** Accès commun, mémorisé sur l'appareil (jamais le code lui-même). */
+export interface EtatAccesStocke {
+  /** Le code commun a été validé au moins une fois sur cet appareil. */
+  autorise: boolean;
+  /** Le serveur a signalé une révocation : tournées partagées verrouillées. */
+  revoque: boolean;
+}
+
+export interface StockageAcces {
+  lire(): Promise<EtatAccesStocke>;
+  ecrire(e: EtatAccesStocke): Promise<void>;
+}
+
 interface SyncDB extends DBSchema {
-  etat: { key: string; value: EtatPersistant };
+  etat: { key: string; value: EtatPersistant | EtatAccesStocke };
 }
 
 function ouvrir(): Promise<IDBPDatabase<SyncDB>> {
@@ -62,7 +75,7 @@ export const metaIndexedDB: MetaSync = {
   async charger(): Promise<EtatPersistant> {
     const db = await ouvrir();
     try {
-      return { ...etatInitial(), ...((await db.get('etat', 'courant')) ?? {}) };
+      return { ...etatInitial(), ...(((await db.get('etat', 'courant')) as EtatPersistant | undefined) ?? {}) };
     } finally {
       db.close();
     }
@@ -71,6 +84,26 @@ export const metaIndexedDB: MetaSync = {
     const db = await ouvrir();
     try {
       await db.put('etat', etat, 'courant');
+    } finally {
+      db.close();
+    }
+  },
+};
+
+export const stockageAccesIndexedDB: StockageAcces = {
+  async lire(): Promise<EtatAccesStocke> {
+    const db = await ouvrir();
+    try {
+      const v = (await db.get('etat', 'acces')) as EtatAccesStocke | undefined;
+      return { autorise: v?.autorise === true, revoque: v?.revoque === true };
+    } finally {
+      db.close();
+    }
+  },
+  async ecrire(e: EtatAccesStocke): Promise<void> {
+    const db = await ouvrir();
+    try {
+      await db.put('etat', { autorise: e.autorise, revoque: e.revoque }, 'acces');
     } finally {
       db.close();
     }

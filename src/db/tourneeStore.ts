@@ -35,7 +35,11 @@ import { DataLayerError } from './errors';
 export interface EtatTournees {
   tournees: Tournee[];
   activeId: string | null;
-  statut: 'chargement' | 'pret' | 'erreur';
+  /**
+   * `verrouille` : des tournées existent mais AUCUNE n'est visible (tournées
+   * partagées masquées après révocation de l'accès commun).
+   */
+  statut: 'chargement' | 'pret' | 'erreur' | 'verrouille';
   erreur: unknown;
 }
 
@@ -86,9 +90,35 @@ export function participerAuChangementDeTournee(p: ParticipantChangement): () =>
   };
 }
 
+/**
+ * Filtre de visibilité (verrouillage des tournées partagées quand l'accès
+ * commun est révoqué). Les données restent intactes : elles sont seulement
+ * masquées. `null` = tout est visible.
+ */
+let filtre: ((t: Tournee) => boolean) | null = null;
+
+export async function definirFiltreTournees(f: ((t: Tournee) => boolean) | null): Promise<void> {
+  filtre = f;
+  // Pas encore chargé : le filtre s'appliquera au premier chargement (sans
+  // ouvrir la base ici, pour ne pas devancer les écrans de mise à jour).
+  if (etat.statut === 'chargement' && !enCours) return;
+  const avant = etat.activeId;
+  await chargerTournees().catch(() => {});
+  if (etat.activeId !== avant) {
+    for (const p of participants) p.avant();
+    if (etat.activeId) await setTourneeActiveId(etat.activeId).catch(() => {});
+    await Promise.all([...participants].map((p) => p.apres()));
+  }
+}
+
 async function charger(): Promise<void> {
   try {
-    const [tournees, memorisee] = await Promise.all([listTournees(), getTourneeActiveId()]);
+    const [toutes, memorisee] = await Promise.all([listTournees(), getTourneeActiveId()]);
+    const tournees = filtre ? toutes.filter(filtre) : toutes;
+    if (tournees.length === 0 && toutes.length > 0) {
+      maj({ tournees: [], activeId: null, statut: 'verrouille', erreur: null });
+      return;
+    }
     const existe = (id: string | null) => id !== null && tournees.some((t) => t.id === id);
     const activeId = existe(etat.activeId)
       ? etat.activeId
@@ -234,6 +264,7 @@ export async function restaurerACoteSynced(
 /** Tests uniquement. */
 export function __resetTourneeStoreForTests(): void {
   etat = ETAT_INITIAL;
+  filtre = null;
   enCours = null;
   sequenceChangement = 0;
   ecouteurs.clear();

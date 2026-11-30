@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { CODE_TEST, serveurDeTest, type ServeurPglite } from './test/serveurPglite';
+import { CODE_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
 import { Telephone, uuid } from './test/simulation';
 
 /**

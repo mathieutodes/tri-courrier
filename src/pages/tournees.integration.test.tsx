@@ -14,7 +14,7 @@ import {
 } from '../db/testSupport';
 import { createTournee, setTourneeActiveId } from '../db/database';
 import { __resetPersonStoreForTests } from '../db/personStore';
-import { __resetRueStoreForTests } from '../db/rueStore';
+import { __resetRueStoreForTests, getRuesSnapshot } from '../db/rueStore';
 import { __resetTourneeStoreForTests, changerTournee, getEtatTournees } from '../db/tourneeStore';
 import SearchPage from './SearchPage';
 import DatabasePage from './DatabasePage';
@@ -140,6 +140,8 @@ describe('Base de données — cloisonnement de tous les écrans', () => {
   async function ouvrir() {
     render(<DatabasePage />);
     await screen.findByText('DUPONT');
+    // Les rues se chargent indépendamment des destinataires : on attend aussi.
+    await waitFor(() => expect(getRuesSnapshot().length).toBeGreaterThan(0));
   }
 
   it('liste, nom de la tournée et compteur : uniquement la tournée active', async () => {

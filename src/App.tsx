@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import SearchPage from './pages/SearchPage';
 import DatabasePage from './pages/DatabasePage';
 import EtatApplication from './components/EtatApplication';
+import PorteAcces from './components/PorteAcces';
 
 /**
  * Routage minimal par hash, compatible GitHub Pages / PWA (aucun serveur,
@@ -17,6 +18,8 @@ type Route =
   | { kind: 'database' }
   | { kind: 'database-add' }
   | { kind: 'database-tournees' }
+  | { kind: 'database-partage' }
+  | { kind: 'database-anomalies' }
   | { kind: 'database-edit'; personId: string };
 
 function parseRoute(): Route {
@@ -27,6 +30,8 @@ function parseRoute(): Route {
   }
   if (hash === '/database/add') return { kind: 'database-add' };
   if (hash === '/database/tournees') return { kind: 'database-tournees' };
+  if (hash === '/database/partage') return { kind: 'database-partage' };
+  if (hash === '/database/anomalies') return { kind: 'database-anomalies' };
   if (hash === '/database') return { kind: 'database' };
   return { kind: 'search' };
 }
@@ -59,15 +64,25 @@ export default function App() {
   // sauvegarde, migration, blocage, échec : voir EtatApplication).
   return (
     <EtatApplication>
-      {route.kind === 'search' ? (
-        <SearchPage />
-      ) : (
-        <DatabasePage
-          editPersonId={route.kind === 'database-edit' ? route.personId : null}
-          openAdd={route.kind === 'database-add'}
-          openTournees={route.kind === 'database-tournees'}
-        />
-      )}
+      {/* Accès commun (synchronisation configurée uniquement). */}
+      <PorteAcces>
+        {route.kind === 'search' ? (
+          <SearchPage />
+        ) : (
+          <DatabasePage
+            editPersonId={route.kind === 'database-edit' ? route.personId : null}
+            openAdd={route.kind === 'database-add'}
+            openTournees={route.kind === 'database-tournees'}
+            ouvrirVue={
+              route.kind === 'database-partage'
+                ? 'partage'
+                : route.kind === 'database-anomalies'
+                  ? 'anomalies'
+                  : undefined
+            }
+          />
+        )}
+      </PorteAcces>
     </EtatApplication>
   );
 }

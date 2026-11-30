@@ -1,0 +1,76 @@
+import {
+  ErreurServeur,
+  type ConflitServeur,
+  type Operation,
+  type PageChangements,
+  type ResultatOperation,
+  type ServeurSync,
+} from '../contrats';
+import { ErreurSql, type ServeurPglite } from './serveurPglite';
+
+export type Panne = 'reseau-coupe' | 'reponse-perdue';
+
+/**
+ * Transport vers le serveur PGlite (tests et mode de test du navigateur),
+ * avec injection de pannes réseau. Même contrat que l'adaptateur Supabase.
+ */
+export class TransportPglite implements ServeurSync {
+  horsLigne = false;
+  /** Panne appliquée au PROCHAIN appel d'envoi d'opérations seulement. */
+  prochainePanneEnvoi: Panne | null = null;
+  appelsEnvoi = 0;
+  /** Action exécutée juste avant l'envoi (ex. saisie pendant une synchronisation). */
+  pendantEnvoi: (() => void) | null = null;
+  private readonly serveur: ServeurPglite;
+  session: string;
+
+  constructor(serveur: ServeurPglite, session: string) {
+    this.serveur = serveur;
+    this.session = session;
+  }
+
+  private async rpc<T>(fn: string, args: unknown[]): Promise<T> {
+    if (this.horsLigne) throw new ErreurServeur('reseau', 'Réseau indisponible');
+    try {
+      return (await this.serveur.rpc(this.session, fn, args)) as T;
+    } catch (e) {
+      if (e instanceof ErreurSql) {
+        if (e.message === 'suppression-massive') {
+          throw new ErreurServeur('suppression-massive', e.message, e.detail ? JSON.parse(e.detail) : null);
+        }
+        if (e.message === 'acces-refuse' || e.message === 'session-requise') {
+          throw new ErreurServeur(e.message, e.message);
+        }
+      }
+      throw new ErreurServeur('autre', e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  validerCode(code: string) {
+    return this.rpc<{ ok: boolean; raison?: string; essais_restants?: number }>('valider_code', [code]);
+  }
+
+  changementsDepuis(curseur: number, limite: number): Promise<PageChangements> {
+    return this.rpc<PageChangements>('changements_depuis', [curseur, limite]);
+  }
+
+  async appliquerOperations(lot: { operations: Operation[]; jetons_suppression: string[] }): Promise<ResultatOperation[]> {
+    this.appelsEnvoi++;
+    this.pendantEnvoi?.();
+    this.pendantEnvoi = null;
+    const panne = this.prochainePanneEnvoi;
+    this.prochainePanneEnvoi = null;
+    if (panne === 'reseau-coupe') throw new ErreurServeur('reseau', 'Réseau coupé avant l’envoi');
+    const r = await this.rpc<{ resultats: ResultatOperation[] }>('appliquer_operations', [JSON.stringify(lot)]);
+    if (panne === 'reponse-perdue') throw new ErreurServeur('reseau', 'Réponse perdue');
+    return r.resultats;
+  }
+
+  autoriserSuppressionMassive(tourneeId: string, nombre: number) {
+    return this.rpc<{ jeton: string }>('autoriser_suppression_massive', [tourneeId, nombre]);
+  }
+
+  conflitsDepuis(id: number): Promise<ConflitServeur[]> {
+    return this.rpc<ConflitServeur[]>('conflits_depuis', [id]);
+  }
+}

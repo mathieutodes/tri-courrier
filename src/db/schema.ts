@@ -134,9 +134,29 @@ export function creerSchemaV3(
   if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
 }
 
+/**
+ * UUID v4 TOUJOURS conforme (exigé par le serveur de synchronisation),
+ * même hors contexte sécurisé (adresse http du réseau local), où
+ * `crypto.randomUUID` n'existe pas : `crypto.getRandomValues` y est disponible.
+ */
 export function newId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+  const o = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(o);
+  } else {
+    for (let i = 0; i < 16; i++) o[i] = Math.floor(Math.random() * 256);
+  }
+  o[6] = (o[6] & 0x0f) | 0x40;
+  o[8] = (o[8] & 0x3f) | 0x80;
+  const h = [...o].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function estUuid(v: unknown): v is string {
+  return typeof v === 'string' && UUID_RE.test(v);
 }

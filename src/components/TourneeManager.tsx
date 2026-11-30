@@ -19,9 +19,12 @@ import {
   type PrerequisSuppression,
 } from '../services/sauvegardeSession';
 import { BackIcon, RouteIcon } from './icons';
+import { useEtatControleur } from '../sync/controleur';
 
 interface Props {
   onBack: () => void;
+  onPartage?: () => void;
+  onAnomalies?: () => void;
 }
 
 /**
@@ -62,7 +65,11 @@ function dateHeure(iso: string | undefined): string {
  * La suppression est présente mais DÉSACTIVÉE (voir constante ci-dessus) ;
  * la dernière tournée ne peut de toute façon jamais être supprimée.
  */
-export default function TourneeManager({ onBack }: Props) {
+export default function TourneeManager({ onBack, onPartage, onAnomalies }: Props) {
+  const sync = useEtatControleur();
+  const avecSync = sync.mode !== 'local' && sync.relie;
+  const nonPartagees = new Set(sync.tourneesNonPartagees);
+  const anomalies = sync.sync.conflitsNonLus + Object.keys(sync.sync.confirmations).length;
   const { tournees, activeId } = useTourneesState();
   const base = useEtatBase();
   const [compteurs, setCompteurs] = useState<Record<string, CompteurEnregistrements>>({});
@@ -270,9 +277,14 @@ export default function TourneeManager({ onBack }: Props) {
                         </span>
                       </div>
                     </div>
-                    {estActive && (
+                    {(estActive || avecSync) && (
                       <span className="card-meta">
-                        <span className="tournee-active-badge">TOURNÉE ACTIVE</span>
+                        {estActive && <span className="tournee-active-badge">TOURNÉE ACTIVE</span>}
+                        {avecSync && (
+                          <span className={`tournee-partage-badge${nonPartagees.has(t.id) ? '' : ' is-partagee'}`}>
+                            {nonPartagees.has(t.id) ? 'LOCALE' : 'PARTAGÉE'}
+                          </span>
+                        )}
                       </span>
                     )}
                     <div className="row-actions">
@@ -319,6 +331,26 @@ export default function TourneeManager({ onBack }: Props) {
             : ''}
           Supprimer une tournée exige une sauvegarde complète vérifiée et l’export de la tournée.
         </p>
+
+        {sync.mode !== 'local' && (
+          <div className="form-card card">
+            <span className="form-card-title">Synchronisation</span>
+            <p className="etat-base-ligne">
+              Les tournées « partagées » sont communes à toute l’équipe ; les tournées « locales »
+              restent sur ce téléphone tant que vous ne choisissez pas de les partager.
+            </p>
+            {onPartage && sync.relie && sync.tourneesNonPartagees.length > 0 && (
+              <button type="button" className="btn btn-secondary btn-block" onClick={onPartage}>
+                PARTAGER DES TOURNÉES
+              </button>
+            )}
+            {onAnomalies && (
+              <button type="button" className="btn btn-secondary btn-block" onClick={onAnomalies}>
+                ANOMALIES DE SYNCHRONISATION{anomalies > 0 ? ` (${anomalies})` : ''}
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="form-card card etat-base-card">
           <span className="form-card-title">État des données</span>

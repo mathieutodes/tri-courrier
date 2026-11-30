@@ -42,6 +42,11 @@ export default defineConfig({
       },
     }),
   ],
+  // Mode de test de la synchronisation (VITE_SYNC_MODE=simule, développement
+  // uniquement) : PGlite charge son WebAssembly lui-même.
+  optimizeDeps: {
+    exclude: ['@electric-sql/pglite'],
+  },
   test: {
     environment: 'node',
     include: ['src/**/*.test.{ts,tsx}'],

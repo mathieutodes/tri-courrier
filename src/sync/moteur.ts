@@ -1,4 +1,5 @@
 import { canonicalJSON } from '../db/integrity';
+import { estUuid, newId } from '../db/schema';
 import {
   changementsNonVides,
   changementsVides,
@@ -111,6 +112,8 @@ export class MoteurSync {
   private readonly o: Required<Omit<OptionsMoteur, 'seuils'>> & { seuils: SeuilsSuppression };
   private enCours: Promise<void> | null = null;
   private relancer = false;
+  /** File unique : un cycle et une action utilisateur n'écrivent jamais l'état en même temps. */
+  private file: Promise<unknown> = Promise.resolve();
   private ecouteurs = new Set<() => void>();
   private etatCourant: EtatSync = {
     statut: 'non-relie',
@@ -123,7 +126,7 @@ export class MoteurSync {
 
   constructor(options: OptionsMoteur) {
     this.o = {
-      genererId: () => crypto.randomUUID(),
+      genererId: newId,
       horloge: () => new Date(),
       taillePage: 500,
       tailleLot: 500,
@@ -161,17 +164,91 @@ export class MoteurSync {
       this.relancer = true;
       return this.enCours;
     }
-    this.enCours = (async () => {
-      try {
-        do {
-          this.relancer = false;
-          await this.cycleProtege();
-        } while (this.relancer);
-      } finally {
-        this.enCours = null;
-      }
-    })();
+    this.enCours = this.enFile(async () => {
+      do {
+        this.relancer = false;
+        await this.cycleProtege();
+      } while (this.relancer);
+    }).finally(() => {
+      this.enCours = null;
+    });
     return this.enCours;
+  }
+
+  private enFile<T>(travail: () => Promise<T>): Promise<T> {
+    const p = this.file.then(travail);
+    this.file = p.then(
+      () => undefined,
+      () => undefined,
+    );
+    return p;
+  }
+
+  /** Lecture de l'état persistant (tournées non partagées, refus…). */
+  lireEtat(): Promise<EtatPersistant> {
+    return this.enFile(() => this.o.meta.charger());
+  }
+
+  /**
+   * PARTAGE EXPLICITE de tournées locales (choisies par l'utilisateur) :
+   * elles seront envoyées au serveur au prochain cycle.
+   */
+  async partagerTournees(ids: string[]): Promise<void> {
+    await this.enFile(async () => {
+      const e = await this.o.meta.charger();
+      const a = new Set(ids);
+      e.tourneesNonPartagees = e.tourneesNonPartagees.filter((t) => !a.has(t));
+      await this.o.meta.enregistrer(e);
+    });
+    await this.synchroniser();
+  }
+
+  /** Renvoyer une saisie refusée (après correction, ou pour réessayer). */
+  async reessayer(table: TableSync, id: string): Promise<void> {
+    await this.enFile(async () => {
+      const e = await this.o.meta.charger();
+      delete e.refuses[cle(table, id)];
+      await this.o.meta.enregistrer(e);
+    });
+    await this.synchroniser();
+  }
+
+  async traiterConflit(id: string): Promise<void> {
+    await this.enFile(async () => {
+      const e = await this.o.meta.charger();
+      e.conflits = e.conflits.map((c) => (c.id === id ? { ...c, traite: true } : c));
+      e.conflitsNonLus = e.conflits.filter((c) => !c.traite).length;
+      await this.o.meta.enregistrer(e);
+      this.maj({ conflitsNonLus: e.conflitsNonLus, statut: this.statutApres(e, this.etatCourant.enAttente) });
+    });
+  }
+
+  /**
+   * Annule des suppressions locales retenues (suppression massive non
+   * confirmée) : les fiches sont RÉTABLIES localement à partir de la
+   * dernière version connue du serveur.
+   */
+  async annulerSuppressionsEnAttente(tourneeId: string): Promise<number> {
+    const n = await this.enFile(async () => {
+      const e = await this.o.meta.charger();
+      const lignes = lignesLocales(await this.o.depot.lire());
+      const ch = changementsVides();
+      let compte = 0;
+      for (const table of ['tournees', 'rues', 'destinataires'] as TableSync[]) {
+        for (const [k, b] of Object.entries(e.base)) {
+          if (b.table !== table || lignes.has(k) || tourneeDe(table, b.ligne) !== tourneeId) continue;
+          ecrire(ch, table, b.ligne);
+          if (table === 'destinataires') compte++;
+        }
+      }
+      if (changementsNonVides(ch)) await this.o.depot.appliquer(ch);
+      delete e.confirmations[tourneeId];
+      delete e.jetons[tourneeId];
+      await this.o.meta.enregistrer(e);
+      return compte;
+    });
+    await this.synchroniser();
+    return n;
   }
 
   /** Une écriture locale a eu lieu (le planificateur regroupe les rafales). */
@@ -185,26 +262,32 @@ export class MoteurSync {
    * puis synchronisation.
    */
   async confirmerSuppressionMassive(tourneeId: string): Promise<void> {
-    const e = await this.o.meta.charger();
-    if (!e.confirmations[tourneeId]) return;
-    const nombre = await this.suppressionsEnAttente(e, tourneeId);
-    await this.o.depot.copieDeSecurite(`Avant suppression massive (${nombre} fiche(s))`);
-    const { jeton } = await this.o.serveur.autoriserSuppressionMassive(tourneeId, Math.max(nombre, 1));
-    e.jetons[tourneeId] = jeton;
-    delete e.confirmations[tourneeId];
-    await this.o.meta.enregistrer(e);
-    await this.synchroniser();
+    const fait = await this.enFile(async () => {
+      const e = await this.o.meta.charger();
+      if (!e.confirmations[tourneeId]) return false;
+      const nombre = await this.suppressionsEnAttente(e, tourneeId);
+      await this.o.depot.copieDeSecurite(`Avant suppression massive (${nombre} fiche(s))`);
+      const { jeton } = await this.o.serveur.autoriserSuppressionMassive(tourneeId, Math.max(nombre, 1));
+      e.jetons[tourneeId] = jeton;
+      delete e.confirmations[tourneeId];
+      await this.o.meta.enregistrer(e);
+      return true;
+    });
+    if (fait) await this.synchroniser();
   }
 
   async marquerConflitsLus(): Promise<void> {
-    const e = await this.o.meta.charger();
-    e.conflitsNonLus = 0;
-    await this.o.meta.enregistrer(e);
-    this.maj({ conflitsNonLus: 0, statut: this.statutApres(e, this.etatCourant.enAttente) });
+    await this.enFile(async () => {
+      const e = await this.o.meta.charger();
+      e.conflits = e.conflits.map((c) => ({ ...c, traite: true }));
+      e.conflitsNonLus = 0;
+      await this.o.meta.enregistrer(e);
+      this.maj({ conflitsNonLus: 0, statut: this.statutApres(e, this.etatCourant.enAttente) });
+    });
   }
 
   async historiqueConflits(): Promise<ConflitLocal[]> {
-    return (await this.o.meta.charger()).conflits;
+    return (await this.lireEtat()).conflits;
   }
 
   // ---------- Cycle ----------
@@ -407,6 +490,9 @@ export class MoteurSync {
     for (const [k, { table, ligne }] of locales) {
       const t = tourneeDe(table, ligne);
       if (nonPartagees.has(t)) continue;
+      // Identifiants non conformes (anciennes données) : jamais envoyés ; le
+      // partage les ré-identifie d'abord (voir reidentifierTourneeSiNecessaire).
+      if (!estUuid(ligne.id) || !estUuid(t)) continue;
       const donnees = donneesSync(table, ligne);
       lignes.set(k, donnees);
       if (e.refuses[k] === canonicalJSON(donnees)) continue;
@@ -619,9 +705,12 @@ export class MoteurSync {
     return e;
   }
 
-  private noterConflit(e: EtatPersistant, c: Omit<ConflitLocal, 'le'> & { le?: string }): void {
-    e.conflits = [...e.conflits, { ...c, le: c.le ?? this.o.horloge().toISOString() }].slice(-MAX_CONFLITS_CONSERVES);
-    e.conflitsNonLus++;
+  private noterConflit(e: EtatPersistant, c: Omit<ConflitLocal, 'le' | 'id' | 'traite'> & { le?: string }): void {
+    e.conflits = [
+      ...e.conflits,
+      { ...c, id: this.o.genererId(), traite: false, le: c.le ?? this.o.horloge().toISOString() },
+    ].slice(-MAX_CONFLITS_CONSERVES);
+    e.conflitsNonLus = e.conflits.filter((x) => !x.traite).length;
   }
 
   // ---------- Outils ----------
@@ -652,7 +741,7 @@ export class MoteurSync {
 
   /** Modifications locales non encore acceptées (lot en cours compris). */
   async compterEnAttente(e?: EtatPersistant): Promise<number> {
-    const etat = e ?? (await this.o.meta.charger());
+    const etat = e ?? (await this.lireEtat());
     if (etat.curseur === null) return 0;
     const { operations } = await this.calculerOperations({ ...etat, confirmations: {}, jetons: {} });
     const enLot = new Set((etat.lot?.operations ?? []).map((op) => cle(op.table, op.id)));

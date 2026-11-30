@@ -2258,3 +2258,86 @@ body.app-lecture-seule .home-add-btn {
 .suppression-prerequis .btn {
   margin-top: 6px;
 }
+
+/* =========================================================================
+   Synchronisation (V2) — indicateur discret, accès commun, partage.
+   ========================================================================= */
+
+/* À gauche du bouton Base de données : même ligne, même verre, plus petit. */
+.home-sync {
+  position: absolute;
+  top: calc(var(--safe-top) + 12px);
+  right: calc(var(--safe-right) + 14px + 44px + 8px);
+  z-index: 5;
+}
+
+.home.avec-sync .home-tournee {
+  max-width: calc(100% - var(--safe-left) - var(--safe-right) - 14px - 14px - 44px - 8px - 44px - 12px);
+}
+
+.indicateur-sync {
+  position: relative;
+}
+
+.indicateur-sync-point {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+  background: var(--accent-blue);
+}
+
+.indicateur-sync.is-neutre .indicateur-sync-point {
+  background: var(--text-3);
+}
+
+.indicateur-sync.is-attente .indicateur-sync-point {
+  background: #ff9f0a;
+}
+
+.indicateur-sync.is-alerte .indicateur-sync-point {
+  background: var(--danger);
+}
+
+.indicateur-sync.is-anime svg {
+  animation: etat-app-tourne 1.2s linear infinite;
+}
+
+.sync-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin-top: var(--s-3);
+}
+
+.acces-commun-form {
+  width: 100%;
+  max-width: 420px;
+}
+
+.tournee-partage-badge {
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.01em;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-soft);
+  color: var(--text-2);
+}
+
+.tournee-partage-badge.is-partagee {
+  background: var(--accent-blue-soft);
+  border-color: rgba(10, 132, 255, 0.22);
+  color: var(--accent-blue);
+}
+
+.anomalie-valeurs {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--text-2);
+}

@@ -219,6 +219,15 @@ language sql immutable set search_path = '' as $$
     ), '\s+', ' ', 'g')
 $$;
 
+-- Conversion tolérante : un identifiant mal formé ne fait jamais échouer un lot.
+create function tri.uuid_ou_null(p text) returns uuid
+language plpgsql immutable set search_path = '' as $$
+begin
+  return p::uuid;
+exception when others then
+  return null;
+end $$;
+
 create function tri.horodater() returns trigger
 language plpgsql set search_path = '' as $$
 begin
@@ -487,6 +496,7 @@ declare
 begin
   for v_op in select * from jsonb_array_elements(p_ops) loop
     continue when v_op ->> 'type' <> 'supprimer';
+    continue when tri.uuid_ou_null(v_op ->> 'op_id') is null or tri.uuid_ou_null(v_op ->> 'id') is null;
     continue when exists (select 1 from tri.operations where op_id = (v_op ->> 'op_id')::uuid);
     if v_op ->> 'table' = 'destinataires' then
       select tournee_id into v_tournee from tri.destinataires
@@ -706,7 +716,16 @@ begin
   perform tri.controler_suppressions(v_ops, p_lot -> 'jetons_suppression');
 
   for v_op in select * from jsonb_array_elements(v_ops) loop
-    v_op_id := (v_op ->> 'op_id')::uuid;
+    v_op_id := tri.uuid_ou_null(v_op ->> 'op_id');
+    -- Opération mal formée (identifiants invalides, table inconnue) :
+    -- refusée SEULE, sans bloquer le reste du lot.
+    if v_op_id is null or tri.uuid_ou_null(v_op ->> 'id') is null
+       or coalesce(v_op ->> 'table', '') not in ('tournees', 'rues', 'destinataires') then
+      v_resultats := v_resultats || jsonb_build_array(jsonb_build_object(
+        'op_id', v_op ->> 'op_id', 'statut', 'refuse', 'message', 'operation-invalide', 'ligne', null
+      ));
+      continue;
+    end if;
     select resultat into v_res from tri.operations where op_id = v_op_id;
     if found then
       v_resultats := v_resultats || jsonb_build_array(
@@ -722,7 +741,7 @@ begin
       v_res := jsonb_build_object('statut', 'refuse', 'message', sqlerrm);
       insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
         values (coalesce(v_op ->> 'table', '?'), coalesce((v_op ->> 'id')::uuid, gen_random_uuid()),
-                (v_op -> 'valeurs' ->> 'tournee_id')::uuid, 'refus', v_op, sqlerrm, v_op_id);
+                tri.uuid_ou_null(v_op -> 'valeurs' ->> 'tournee_id'), 'refus', v_op, sqlerrm, v_op_id);
     end;
     v_res := v_res || jsonb_build_object('op_id', v_op_id);
     insert into tri.operations (op_id, resultat) values (v_op_id, v_res);
