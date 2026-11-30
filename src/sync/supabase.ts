@@ -104,10 +104,15 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
     try {
       return await this.fetchImpl(`${this.config.url}${chemin}`, {
         ...init,
+        // Clé publique (« publishable » `sb_publishable_…` ou ancienne clé
+        // « anon ») : TOUJOURS dans l'en-tête `apikey`. `Authorization` est
+        // réservé au jeton de session du téléphone : les nouvelles clés ne
+        // sont pas des JWT et seraient refusées (« Invalid JWT ») dans cet
+        // en-tête.
         headers: {
           apikey: this.config.cleAnon,
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${jeton ?? this.config.cleAnon}`,
+          ...(jeton ? { Authorization: `Bearer ${jeton}` } : {}),
           ...(init.headers ?? {}),
         },
       });

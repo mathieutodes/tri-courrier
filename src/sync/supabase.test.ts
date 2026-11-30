@@ -42,6 +42,21 @@ describe('Session anonyme', () => {
     expect(st.valeur).toMatchObject({ access_token: 'j1', refresh_token: 'r1' });
   });
 
+  it('clé « publishable » (non JWT) : uniquement dans `apikey`, jamais dans `Authorization`', async () => {
+    const CLE_PUBLIQUE = 'sb_publishable_cle-fictive-de-test';
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(reponse(200, { access_token: 'j1', refresh_token: 'r1', expires_in: 3600 }))
+      .mockResolvedValueOnce(reponse(200, { ok: true }));
+    const c = new ClientSupabase({ url: URL_TEST, cleAnon: CLE_PUBLIQUE }, stockageMemoire(), fetchMock as unknown as typeof fetch, () => MAINTENANT);
+    await c.inscrireAppareil('jeton-fictif');
+    const avantSession = (fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
+    expect(avantSession.apikey).toBe(CLE_PUBLIQUE);
+    expect(avantSession.Authorization).toBeUndefined();
+    const avecSession = (fetchMock.mock.calls[1][1] as RequestInit).headers as Record<string, string>;
+    expect(avecSession).toMatchObject({ apikey: CLE_PUBLIQUE, Authorization: 'Bearer j1' });
+  });
+
   it('jeton bientôt expiré : rafraîchi AVANT l’appel', async () => {
     const st = stockageMemoire({ ...sessionValide(), expires_at: MAINTENANT / 1000 + 10 });
     const fetchMock = vi
