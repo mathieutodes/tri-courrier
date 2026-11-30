@@ -2811,3 +2811,10 @@ body.app-lecture-seule .home-add-btn {
   flex: 1 1 auto;
 }
 
+
+/* Inscription par lien collé (téléphone non inscrit). */
+.inscription-lien {
+  width: 100%;
+  max-width: 420px;
+  margin-top: var(--s-3);
+}

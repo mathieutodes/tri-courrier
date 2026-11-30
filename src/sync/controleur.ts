@@ -74,6 +74,13 @@ export interface EtatControleur {
   donneesNonEnvoyees: string[];
   /** Résultat de la dernière tentative d'inscription par lien. */
   messageInscription: { ok: boolean; texte: string } | null;
+  /**
+   * Lien d'inscription ouvert dans SAFARI sur iPhone, hors de l'application
+   * installée : il n'est PAS consommé (Safari et l'application installée ont
+   * des stockages séparés) ; il faut d'abord installer l'application, puis y
+   * coller ce lien.
+   */
+  lienHorsApplication: string | null;
   sync: EtatSync;
 }
 
@@ -95,6 +102,7 @@ const ETAT_INITIAL: EtatControleur = {
   relie: false,
   donneesNonEnvoyees: [],
   messageInscription: null,
+  lienHorsApplication: null,
   sync: SYNC_INITIAL,
 };
 
@@ -215,10 +223,44 @@ export async function demarrerSynchronisation(options: OptionsDemarrage = {}): P
   if (hash.startsWith(PREFIXE_LIEN)) {
     jeton = decodeURIComponent(hash.slice(PREFIXE_LIEN.length));
     if (typeof window !== 'undefined' && !options.hash) window.location.hash = '/';
+    if (navigateurIosHorsApplication()) {
+      maj({ lienHorsApplication: lienDepuisJeton(jeton) });
+      return;
+    }
   } else {
     jeton = lireStockage(CLE_INSCRIPTION_EN_ATTENTE);
   }
   if (jeton) void inscrireAvecJeton(jeton);
+}
+
+/** iPhone / iPad, page ouverte dans Safari (pas dans l'application installée). */
+function navigateurIosHorsApplication(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  return ios && (navigator as Navigator & { standalone?: boolean }).standalone === false;
+}
+
+function lienDepuisJeton(jeton: string): string {
+  const base = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
+  return `${base}${PREFIXE_LIEN}${jeton}`;
+}
+
+/** Jeton extrait d'un lien d'inscription collé (ou du jeton seul). */
+export function jetonDepuisTexte(texte: string): string | null {
+  const t = texte.trim();
+  const m = /#\/inscription\/([0-9a-f]{16,200})/i.exec(t) ?? /^([0-9a-f]{16,200})$/i.exec(t);
+  return m ? m[1].toLowerCase() : null;
+}
+
+/** Inscription par lien COLLÉ dans l'application installée. */
+export async function inscrireAvecLienColle(texte: string): Promise<{ ok: boolean; texte: string }> {
+  const jeton = jetonDepuisTexte(texte);
+  if (!jeton) {
+    const m = { ok: false, texte: 'Ce texte n’est pas un lien d’inscription Tri Courrier.' };
+    maj({ messageInscription: m });
+    return m;
+  }
+  return inscrireAvecJeton(jeton);
 }
 
 function lancerPlanificateur(): void {

@@ -59,6 +59,7 @@ beforeEach(() => {
     relie: true,
     donneesNonEnvoyees: [],
     messageInscription: null,
+    lienHorsApplication: null,
     sync: { ...SYNC },
   };
   mockTournees = { tournees: [{ id: 'T1', nom: 'Tournée 21', creeLe: '' }], activeId: 'T1', statut: 'pret', erreur: null };
@@ -107,7 +108,8 @@ describe('Écran d’explication (téléphone non inscrit ou retiré)', () => {
     mockEtat = { ...mockEtat, acces: 'revoque' };
     render(<EcranVerrouille />);
     expect(screen.getByText(/Vos données et vos modifications en attente sont conservées/)).not.toBeNull();
-    expect(screen.queryByRole('textbox')).toBeNull();
+    // Seule saisie possible : coller le lien d'inscription (iPhone).
+    expect(screen.getAllByRole('textbox').map((x) => x.getAttribute('aria-label'))).toEqual(['Lien d’inscription']);
   });
 });
 
@@ -175,7 +177,8 @@ describe('Indicateur de synchronisation', () => {
     render(<IndicateurSync />);
     fireEvent.click(screen.getByRole('button', { name: /Synchronisation :/ }));
     expect(screen.getByText(/demandez un lien d’inscription/)).not.toBeNull();
-    expect(screen.queryByRole('textbox')).toBeNull();
+    // Seule saisie possible : coller le lien d'inscription (iPhone).
+    expect(screen.getAllByRole('textbox').map((x) => x.getAttribute('aria-label'))).toEqual(['Lien d’inscription']);
     expect(screen.queryByRole('button', { name: 'SYNCHRONISER MAINTENANT' })).toBeNull();
 
     cleanup();

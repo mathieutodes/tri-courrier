@@ -1,5 +1,6 @@
 import { useEtatControleur } from '../sync/controleur';
 import LogoMarque from './LogoMarque';
+import InscriptionParLien from './InscriptionParLien';
 
 /**
  * Téléphone non inscrit ou révoqué, sans aucune donnée utilisable : aucune
@@ -17,13 +18,9 @@ export default function EcranVerrouille() {
       <p className="etat-app-texte">
         {s.acces === 'revoque'
           ? 'Ce téléphone n’a plus accès aux tournées. Demandez un nouveau lien d’inscription à l’administrateur. Vos données et vos modifications en attente sont conservées.'
-          : 'Ce téléphone n’est pas encore inscrit. Ouvrez le lien d’inscription fourni par l’administrateur.'}
+          : 'Ce téléphone n’est pas encore inscrit. Collez ci-dessous le lien d’inscription fourni par l’administrateur.'}
       </p>
-      {s.messageInscription && (
-        <p className={s.messageInscription.ok ? 'etat-app-texte' : 'field-error'} role="status">
-          {s.messageInscription.texte}
-        </p>
-      )}
+      <InscriptionParLien />
       <button type="button" className="link-btn" onClick={() => (window.location.hash = '/admin')}>
         Administration
       </button>

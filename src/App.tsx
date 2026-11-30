@@ -5,6 +5,7 @@ import FichePage from './pages/FichePage';
 import EtatApplication from './components/EtatApplication';
 import EcranVerrouille from './components/EcranVerrouille';
 import PorteAdmin from './components/PorteAdmin';
+import LienHorsApplication from './components/LienHorsApplication';
 import { useTourneesState } from './db/tourneeStore';
 import { useEtatControleur } from './sync/controleur';
 
@@ -78,6 +79,7 @@ export default function App() {
   return (
     <EtatApplication>
       <Contenu route={route} />
+      <LienHorsApplication />
     </EtatApplication>
   );
 }

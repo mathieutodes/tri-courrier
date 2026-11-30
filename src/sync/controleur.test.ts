@@ -14,6 +14,8 @@ import {
   fermerSessionAdmin,
   getEtatControleur,
   inscrireAvecJeton,
+  inscrireAvecLienColle,
+  jetonDepuisTexte,
   ouvrirSessionAdmin,
   synchroniserMaintenant,
 } from './controleur';
@@ -138,6 +140,16 @@ describe('Inscription par lien individuel', () => {
     await admin.sync();
     await attendreSynchro();
     await vi.waitFor(() => expect(getEtatTournees().tournees.map((x) => x.nom)).toEqual(['Tournée Essai 01']));
+  });
+
+  it('lien COLLÉ dans l’application installée (iPhone) : inscription ; texte quelconque refusé', async () => {
+    expect(jetonDepuisTexte('https://exemple.test/#/inscription/A80C533DFFBA2B19')).toBe('a80c533dffba2b19');
+    expect(jetonDepuisTexte('bonjour')).toBeNull();
+    await tourneePrincipale();
+    await lancerApplication();
+    expect(await inscrireAvecLienColle('n’importe quoi')).toMatchObject({ ok: false });
+    expect(await inscrireAvecLienColle(`  https://tri-courrier.test/#/inscription/${await lien()}  `)).toMatchObject({ ok: true });
+    expect(getEtatControleur().acces).toBe('inscrit');
   });
 
   it('lien déjà utilisé : message clair, téléphone non inscrit', async () => {

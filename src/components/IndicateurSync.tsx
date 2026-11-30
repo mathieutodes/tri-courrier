@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { synchroniserMaintenant, useEtatControleur } from '../sync/controleur';
 import { EXPLICATIONS, LIBELLES, statutAffiche, type Statut } from '../sync/libellesSync';
 import { SyncIcon } from './icons';
+import InscriptionParLien from './InscriptionParLien';
 
 function tonalite(s: Statut): string {
   if (s === 'synchronise' || s === 'en-cours' || s === 'non-relie') return 'ok';
@@ -70,6 +71,7 @@ export default function IndicateurSync() {
               </p>
             )}
             {statut === 'erreur' && e.sync.erreur && <p className="hint">Détail : {e.sync.erreur}</p>}
+            <InscriptionParLien />
             <div className="sync-actions">
               {e.acces === 'inscrit' && (
                 <button
