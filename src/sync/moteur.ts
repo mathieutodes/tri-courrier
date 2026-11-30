@@ -14,6 +14,7 @@ import {
 } from './contrats';
 import {
   cle,
+  boiteDepuisLigne,
   destinataireDepuisLigne,
   donneesSync,
   egal,
@@ -90,8 +91,8 @@ export interface OptionsMoteur {
 }
 
 const SEUILS_PAR_DEFAUT: SeuilsSuppression = { suppressions: 20, pourcentage: 10, minimumPourcentage: 5 };
-const ORDRE_CREATION: TableSync[] = ['tournees', 'rues', 'destinataires'];
-const ORDRE_SUPPRESSION: TableSync[] = ['destinataires', 'rues', 'tournees'];
+const ORDRE_CREATION: TableSync[] = ['tournees', 'rues', 'boites', 'destinataires'];
+const ORDRE_SUPPRESSION: TableSync[] = ['destinataires', 'boites', 'rues', 'tournees'];
 const MAX_CONFLITS_CONSERVES = 500;
 
 function tourneeDe(table: TableSync, ligne: Record<string, unknown>): string {
@@ -101,6 +102,7 @@ function tourneeDe(table: TableSync, ligne: Record<string, unknown>): string {
 function ecrire(ch: ChangementsLocaux, table: TableSync, ligne: Record<string, unknown>): void {
   if (table === 'tournees') ch.tournees.ecrire.push(tourneeDepuisLigne(ligne));
   else if (table === 'rues') ch.rues.ecrire.push(rueDepuisLigne(ligne));
+  else if (table === 'boites') ch.boites.ecrire.push(boiteDepuisLigne(ligne));
   else ch.destinataires.ecrire.push(destinataireDepuisLigne(ligne));
 }
 
@@ -211,6 +213,18 @@ export class MoteurSync {
       await this.o.meta.enregistrer(e);
     });
     await this.synchroniser();
+  }
+
+  /**
+   * Retrait d'un occupant (contrôle d'adresse) : mémorisé AVANT la
+   * suppression locale, pour que l'envoi porte la boîte concernée.
+   */
+  async marquerRetrait(destinataireId: string, boiteId: string): Promise<void> {
+    await this.enFile(async () => {
+      const e = await this.o.meta.charger();
+      e.retraits = { ...(e.retraits ?? {}), [destinataireId]: boiteId };
+      await this.o.meta.enregistrer(e);
+    });
   }
 
   async traiterConflit(id: string): Promise<void> {
@@ -513,9 +527,10 @@ export class MoteurSync {
     const nonPartagees = new Set(e.tourneesNonPartagees);
     const lignes = new Map<string, Ligne>();
     const tourneeOp = new Map<string, string>();
-    const creations: Record<TableSync, Operation[]> = { tournees: [], rues: [], destinataires: [] };
+    const creations: Record<TableSync, Operation[]> = { tournees: [], rues: [], destinataires: [], boites: [] };
     const modifications: Operation[] = [];
-    const suppressions: Record<TableSync, Operation[]> = { tournees: [], rues: [], destinataires: [] };
+    const suppressions: Record<TableSync, Operation[]> = { tournees: [], rues: [], destinataires: [], boites: [] };
+    const retraits = e.retraits ?? {};
     const nouvelOp = (op: Operation, tournee: string) => {
       tourneeOp.set(op.op_id, tournee);
       return op;
@@ -558,13 +573,28 @@ export class MoteurSync {
       const t = tourneeDe(b.table, b.ligne);
       if (nonPartagees.has(t)) continue;
       if (b.table !== 'tournees' && tourneesSupprimees.has(t)) continue; // supprimés en cascade
-      suppressions[b.table].push(nouvelOp({ op_id: this.o.genererId(), type: 'supprimer', table: b.table, id: b.ligne.id }, t));
+      // Retrait d'occupant : la boîte CONNUE DU SERVEUR (ou la fiche elle-même
+      // si elle n'en a pas encore), seule vérifiable côté serveur.
+      const retrait =
+        b.table === 'destinataires' && retraits[b.ligne.id]
+          ? String(b.ligne.boite_id ?? b.ligne.id)
+          : undefined;
+      suppressions[b.table].push(
+        nouvelOp(
+          retrait
+            ? { op_id: this.o.genererId(), type: 'supprimer', table: b.table, id: b.ligne.id, retrait_boite: retrait }
+            : { op_id: this.o.genererId(), type: 'supprimer', table: b.table, id: b.ligne.id },
+          t,
+        ),
+      );
     }
 
     // Garde-fou client (le serveur l'impose aussi, avec le cumul).
     const actifs = this.actifsParTournee(e);
     const parTournee = new Map<string, number>();
     for (const op of suppressions.destinataires) {
+      // Retraits individuels d'occupants : plafonnés par le serveur, jamais massifs.
+      if (op.type === 'supprimer' && op.retrait_boite) continue;
       const t = tourneeOp.get(op.op_id) as string;
       parTournee.set(t, (parTournee.get(t) ?? 0) + 1);
     }

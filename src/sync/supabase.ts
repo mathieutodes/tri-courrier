@@ -258,7 +258,7 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
   }
 
   changementsDepuis(curseur: number, limite: number): Promise<PageChangements> {
-    return this.rpc<PageChangements>('changements_depuis', { p_curseur: curseur, p_limite: limite });
+    return this.rpc<PageChangements>('changements_depuis_v2', { p_curseur: curseur, p_limite: limite });
   }
 
   async appliquerOperations(lot: { operations: Operation[]; jetons_suppression: string[] }): Promise<ResultatOperation[]> {

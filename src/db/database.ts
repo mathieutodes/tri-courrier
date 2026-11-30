@@ -85,6 +85,11 @@ function notifierModificationLocale(): void {
  * suppression, import, rues, tournées…). Jamais pour les données reçues du
  * serveur ni pour la préférence « tournée active ».
  */
+/** Signale une écriture utilisateur faite hors de ce module (boîtes aux lettres). */
+export function signalerModificationLocale(): void {
+  notifierModificationLocale();
+}
+
 export function surModificationLocale(ecouteur: () => void): () => void {
   ecouteursModification.add(ecouteur);
   return () => {
@@ -158,6 +163,9 @@ function fromStored(stored: StoredPerson): Person {
     reexpeditionDebut: normalizeStoredCivilDate(stored.reexpeditionDebut),
     reexpeditionFin: normalizeStoredCivilDate(stored.reexpeditionFin),
     remarque: stored.remarque ?? null,
+    // Champ récent : présent UNIQUEMENT s'il est renseigné (fiches et
+    // empreintes existantes inchangées).
+    ...(typeof stored.boiteId === 'string' && stored.boiteId ? { boiteId: stored.boiteId } : {}),
   };
 }
 

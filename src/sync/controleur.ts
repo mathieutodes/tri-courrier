@@ -603,6 +603,22 @@ export async function envoyerDonneesTelephone(ids: string[]): Promise<void> {
   await actualiserEtatPersistant();
 }
 
+// ---------- Contrôle d'adresse : retrait d'un occupant ----------
+
+/**
+ * À appeler AVANT la suppression locale d'un occupant retiré depuis le
+ * contrôle d'adresse : l'envoi au serveur portera sa boîte (exception
+ * contrôlée et plafonnée aux permissions des facteurs).
+ */
+export async function enregistrerRetrait(destinataireId: string, boiteId: string): Promise<void> {
+  if (moteur) await moteur.marquerRetrait(destinataireId, boiteId);
+}
+
+/** Des modifications de ce téléphone ne sont pas encore envoyées au serveur. */
+export function modificationsNonSynchronisees(): boolean {
+  return etat.mode !== 'local' && (etat.sync.enAttente > 0 || etat.sync.statut === 'hors-connexion');
+}
+
 // ---------- Suppression définitive d'une tournée ----------
 
 /**

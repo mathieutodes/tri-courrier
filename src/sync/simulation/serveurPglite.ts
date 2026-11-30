@@ -26,7 +26,7 @@ const ENVIRONNEMENT_SUPABASE = `
 `;
 
 const REINITIALISATION = `
-  truncate tri.destinataires, tri.rues, tri.tournees, tri.pierres_tombales, tri.conflits,
+  truncate tri.destinataires, tri.boites, tri.journal_retraits, tri.rues, tri.tournees, tri.pierres_tombales, tri.conflits,
            tri.operations, tri.suppressions, tri.autorisations_suppression, tri.appareils,
            tri.tentatives restart identity cascade;
   alter sequence tri.seq_modifications restart;
@@ -39,7 +39,7 @@ const REINITIALISATION = `
     duree_inactivite_max = '90 days', duree_session_admin = '12 hours', max_echecs_admin = 5,
     fenetre_echecs_admin = '15 minutes', max_echecs_admin_global = 20,
     fenetre_echecs_admin_global = '1 hour', duree_invitation = '15 minutes',
-    seuil_alerte_modifications = 200, fenetre_alerte_modifications = '1 hour';
+    seuil_alerte_modifications = 200, fenetre_alerte_modifications = '1 hour', max_retraits_jour = 40;
 `;
 
 /** Mot de passe administrateur FICTIF (tests et mode simulé uniquement). */
@@ -66,6 +66,7 @@ const FONCTIONS = new Set([
   'admin_alertes',
   'admin_supprimer_tournee_definitivement',
   'changements_depuis',
+  'changements_depuis_v2',
   'autoriser_suppression_massive',
   'appliquer_operations',
   'conflits_depuis',

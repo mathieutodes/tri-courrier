@@ -61,6 +61,11 @@ export interface Person {
    * uniquement sur l'écran résultat, sous le panneau/colonne/logement.
    */
   remarque: string | null;
+  /**
+   * Boîte aux lettres partagée (contrôle par adresse). Absent ou `null` :
+   * le destinataire forme sa propre boîte. Jamais attribué automatiquement.
+   */
+  boiteId?: string | null;
 }
 
 /** Données d'un formulaire avant validation / création de l'id. */
@@ -77,6 +82,7 @@ export interface PersonInput {
   reexpeditionDebut?: string | null;
   reexpeditionFin?: string | null;
   remarque: string | null;
+  boiteId?: string | null;
 }
 
 export const MIN_COLONNE = 1;

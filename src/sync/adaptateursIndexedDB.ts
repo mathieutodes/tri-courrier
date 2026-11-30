@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { appliquerChangementsSynchronises, lireToutesLesDonnees } from '../db/database';
 import { enregistrerCopieSecuriteVerifiee } from '../db/backupStore';
+import { appliquerBoitesSynchronisees, lireToutesLesBoites } from '../db/boiteStore';
 import { refreshPersons } from '../db/personStore';
 import { refreshRues } from '../db/rueStore';
 import { chargerTournees } from '../db/tourneeStore';
@@ -17,10 +18,16 @@ import { etatInitial, type ChangementsLocaux, type DepotLocal, type EtatPersista
  */
 
 export const depotIndexedDB: DepotLocal = {
-  lire: () => lireToutesLesDonnees(),
+  async lire() {
+    const [donnees, boites] = await Promise.all([lireToutesLesDonnees(), lireToutesLesBoites()]);
+    return { ...donnees, boites };
+  },
 
   async appliquer(c: ChangementsLocaux): Promise<void> {
     await appliquerChangementsSynchronises(c);
+    // Boîtes (base séparée) : après les destinataires ; une tournée supprimée
+    // emporte ses boîtes.
+    await appliquerBoitesSynchronisees(c.boites.ecrire, c.boites.supprimer, c.tournees.supprimer);
     // Les écrans affichent immédiatement les données reçues.
     await chargerTournees().catch(() => {});
     await Promise.all([refreshPersons().catch(() => {}), refreshRues().catch(() => {})]);

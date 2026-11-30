@@ -1,5 +1,6 @@
 import type { DonneesCompletes } from '../db/empreintes';
 import { canonicalJSON } from '../db/integrity';
+import type { Boite, EtatBoite } from '../types/boite';
 import type { Person } from '../types/person';
 import type { Rue } from '../types/rue';
 import type { Tournee } from '../types/tournee';
@@ -10,8 +11,8 @@ import type { Tournee } from '../types/tournee';
  * serveur (snake_case) ; seuls les champs SYNCHRONISÉS sont comparés.
  */
 
-export type TableSync = 'tournees' | 'rues' | 'destinataires';
-export const TABLES: TableSync[] = ['tournees', 'rues', 'destinataires'];
+export type TableSync = 'tournees' | 'rues' | 'destinataires' | 'boites';
+export const TABLES: TableSync[] = ['tournees', 'rues', 'boites', 'destinataires'];
 
 export type Ligne = Record<string, unknown> & { id: string };
 
@@ -34,6 +35,24 @@ export const CHAMPS: Record<TableSync, string[]> = {
     'reexpedition_debut',
     'reexpedition_fin',
     'remarque',
+    'boite_id',
+  ],
+  boites: [
+    'id',
+    'tournee_id',
+    'adresse',
+    'numero_rue',
+    'rue_id',
+    'panneau',
+    'colonne',
+    'logement',
+    'etat',
+    'verifie_le',
+    'signature',
+    'controle_complet_le',
+    'nb_ajoutes',
+    'nb_modifies',
+    'nb_retires',
   ],
 };
 
@@ -52,6 +71,14 @@ export const GROUPES: Record<TableSync, Record<string, string[]>> = {
     localisation: ['colonne', 'panneau', 'logement'],
     reexpedition: ['reexpedition', 'reexpedition_debut', 'reexpedition_fin'],
     remarque: ['remarque'],
+    // Groupe à part : les téléphones à l'ancienne version ne l'écrasent jamais.
+    boite: ['boite_id'],
+  },
+  boites: {
+    adresse: ['adresse', 'numero_rue', 'rue_id'],
+    localisation: ['colonne', 'panneau', 'logement'],
+    verification: ['etat', 'verifie_le', 'signature', 'nb_ajoutes', 'nb_modifies', 'nb_retires'],
+    controle: ['controle_complet_le'],
   },
 };
 
@@ -59,9 +86,13 @@ export function cle(table: TableSync, id: string): string {
   return `${table}:${id}`;
 }
 
+const CHAMPS_DATE_HEURE = new Set(['verifie_le', 'controle_complet_le']);
+
 export function donneesSync(table: TableSync, ligne: Record<string, unknown>): Ligne {
   const out: Record<string, unknown> = {};
-  for (const c of CHAMPS[table]) out[c] = ligne[c] ?? null;
+  for (const c of CHAMPS[table]) {
+    out[c] = table === 'boites' && CHAMPS_DATE_HEURE.has(c) ? dateIso(ligne[c]) : (ligne[c] ?? null);
+  }
   return out as Ligne;
 }
 
@@ -131,6 +162,57 @@ export function ligneDestinataire(p: Person & { tourneeId: string }): Ligne {
     reexpedition_debut: p.reexpeditionDebut ?? null,
     reexpedition_fin: p.reexpeditionFin ?? null,
     remarque: p.remarque,
+    boite_id: p.boiteId ?? null,
+  };
+}
+
+export function ligneBoite(b: Boite): Ligne {
+  return {
+    id: b.id,
+    tournee_id: b.tourneeId,
+    adresse: b.adresse,
+    numero_rue: b.numeroRue,
+    rue_id: b.rueId,
+    panneau: b.panneau,
+    colonne: b.colonne,
+    logement: b.logement,
+    etat: b.etat,
+    verifie_le: b.verifieLe,
+    signature: b.signature,
+    controle_complet_le: b.controleCompletLe,
+    nb_ajoutes: b.nbAjoutes,
+    nb_modifies: b.nbModifies,
+    nb_retires: b.nbRetires,
+  };
+}
+
+const ETATS_BOITE: EtatBoite[] = ['a-verifier', 'confirme', 'modifie'];
+
+/** Dates serveur (timestamptz) normalisées en ISO pour comparaison stable. */
+function dateIso(v: unknown): string | null {
+  if (typeof v !== 'string' || v === '') return null;
+  const t = Date.parse(v);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+}
+
+export function boiteDepuisLigne(l: Record<string, unknown>): Boite {
+  const etat = ETATS_BOITE.includes(l.etat as EtatBoite) ? (l.etat as EtatBoite) : 'a-verifier';
+  return {
+    id: String(l.id),
+    tourneeId: String(l.tournee_id),
+    adresse: String(l.adresse ?? ''),
+    numeroRue: (l.numero_rue as number | null) ?? null,
+    rueId: (l.rue_id as string | null) ?? null,
+    panneau: (l.panneau as number | null) ?? null,
+    colonne: (l.colonne as number | null) ?? null,
+    logement: (l.logement as string | null) ?? null,
+    etat,
+    verifieLe: dateIso(l.verifie_le),
+    signature: (l.signature as string | null) ?? null,
+    controleCompletLe: dateIso(l.controle_complet_le),
+    nbAjoutes: Number(l.nb_ajoutes ?? 0),
+    nbModifies: Number(l.nb_modifies ?? 0),
+    nbRetires: Number(l.nb_retires ?? 0),
   };
 }
 
@@ -158,6 +240,7 @@ export function destinataireDepuisLigne(l: Record<string, unknown>): Person & { 
     reexpeditionDebut: (l.reexpedition_debut as string | null) ?? null,
     reexpeditionFin: (l.reexpedition_fin as string | null) ?? null,
     remarque: (l.remarque as string | null) ?? null,
+    ...(typeof l.boite_id === 'string' && l.boite_id ? { boiteId: l.boite_id } : {}),
   };
 }
 
@@ -169,5 +252,6 @@ export function lignesLocales(d: DonneesCompletes): Map<string, { table: TableSy
   for (const p of d.destinataires) {
     m.set(cle('destinataires', p.id), { table: 'destinataires', ligne: ligneDestinataire(p) });
   }
+  for (const b of d.boites ?? []) m.set(cle('boites', b.id), { table: 'boites', ligne: ligneBoite(b) });
   return m;
 }

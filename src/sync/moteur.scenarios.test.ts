@@ -440,3 +440,37 @@ describe('Suppression DÉFINITIVE d’une tournée', () => {
   });
 });
 
+describe('Contrôle d’adresse : boîtes partagées et retrait d’occupant', () => {
+  it('facteur hors connexion : boîte, rattachement et retrait synchronisés vers les autres téléphones', async () => {
+    const F = new Telephone(s, uuid('a'));
+    const { jeton } = await A.reseau.creerInvitation('Facteur fictif');
+    expect(await F.reseau.inscrireAppareil(jeton)).toEqual({ ok: true });
+    await F.sync();
+    const B1 = uuid('e');
+    const D2 = uuid('d');
+    F.depot.donnees.boites = [
+      { id: B1, tourneeId: T1, adresse: '3 Rue des Essais', numeroRue: 3, rueId: R1, panneau: 1, colonne: 4, logement: null,
+        etat: 'modifie', verifieLe: '2027-03-05T09:00:00.000Z', signature: 'x', controleCompletLe: null, nbAjoutes: 1, nbModifies: 0, nbRetires: 0 },
+    ];
+    F.depot.modifier(D1, { boiteId: B1 } as never);
+    F.depot.ajouter(D2, T1, { nom: 'COLOC', boiteId: B1 } as never);
+    await F.sync();
+    expect(F.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0 });
+    await B.sync();
+    expect(B.depot.donnees.boites?.map((b) => b.id)).toEqual([B1]);
+    expect(B.depot.destinataire(D2)?.boiteId).toBe(B1);
+
+    // Retrait d'UN occupant par le facteur, préparé hors connexion.
+    F.reseau.horsLigne = true;
+    await F.moteur.marquerRetrait(D1, B1);
+    F.depot.supprimer(D1);
+    await F.sync();
+    F.reseau.horsLigne = false;
+    await F.sync();
+    expect(F.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0 });
+    await B.sync();
+    expect(B.depot.destinataire(D1)).toBeUndefined();
+    expect(B.depot.destinataire(D2)).toBeDefined();
+  });
+});
+

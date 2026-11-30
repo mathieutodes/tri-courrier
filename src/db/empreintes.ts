@@ -1,3 +1,4 @@
+import type { Boite } from '../types/boite';
 import type { Person } from '../types/person';
 import type { Rue } from '../types/rue';
 import type { Tournee } from '../types/tournee';
@@ -14,6 +15,8 @@ export interface DonneesCompletes {
   tournees: Tournee[];
   rues: (Rue & { tourneeId: string })[];
   destinataires: (Person & { tourneeId: string })[];
+  /** Boîtes aux lettres (base séparée) : hors empreintes et sauvegardes. */
+  boites?: Boite[];
 }
 
 const parId = <T extends { id: string }>(a: T, b: T) => a.id.localeCompare(b.id);

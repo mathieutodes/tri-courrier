@@ -225,6 +225,17 @@ export default function SearchPage() {
           </button>
         </form>
 
+        {!hasQuery && (
+          <div className="home-modules">
+            <button type="button" className="btn btn-secondary" onClick={() => (window.location.hash = '/adresses')}>
+              MISE À JOUR PAR ADRESSE
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={() => (window.location.hash = '/exporter')}>
+              EXPORTER LES LISTES
+            </button>
+          </div>
+        )}
+
         {notice && (
           <p className="empty-note" role="alert">
             {notice}

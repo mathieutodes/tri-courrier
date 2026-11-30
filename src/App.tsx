@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 import SearchPage from './pages/SearchPage';
 import DatabasePage from './pages/DatabasePage';
 import FichePage from './pages/FichePage';
+import AdressesPage from './pages/AdressesPage';
+import ControleAdressePage from './pages/ControleAdressePage';
+import ExportPage from './pages/ExportPage';
 import EtatApplication from './components/EtatApplication';
 import EcranVerrouille from './components/EcranVerrouille';
 import PorteAdmin from './components/PorteAdmin';
@@ -21,6 +24,9 @@ type VueAdmin = 'parametres' | 'tournees' | 'anomalies' | 'telephones' | 'envoi'
 
 type Route =
   | { kind: 'search' }
+  | { kind: 'adresses' }
+  | { kind: 'adresse'; cle: string }
+  | { kind: 'exporter'; cle: string | null }
   | { kind: 'fiche'; personId: string | null }
   | { kind: 'admin'; vue?: VueAdmin };
 
@@ -28,6 +34,11 @@ const VUES_ADMIN = new Set<string>(['parametres', 'tournees', 'anomalies', 'tele
 
 function parseRoute(): Route {
   const hash = window.location.hash.replace(/^#/, '');
+  if (hash === '/adresses') return { kind: 'adresses' };
+  const adresse = /^\/adresse\/(.+)$/.exec(hash);
+  if (adresse) return { kind: 'adresse', cle: decodeURIComponent(adresse[1]) };
+  const exporter = /^\/exporter(?:\/(.+))?$/.exec(hash);
+  if (exporter) return { kind: 'exporter', cle: exporter[1] ? decodeURIComponent(exporter[1]) : null };
   if (hash === '/fiche/nouvelle' || hash === '/database/add') return { kind: 'fiche', personId: null };
   const fiche = /^\/(?:fiche|database\/edit)\/([^/]+)$/.exec(hash);
   if (fiche) return { kind: 'fiche', personId: decodeURIComponent(fiche[1]) };
@@ -64,6 +75,9 @@ function Contenu({ route }: { route: Route }) {
     return <EcranVerrouille />;
   }
   if (route.kind === 'fiche') return <FichePage key={route.personId ?? 'nouvelle'} personId={route.personId} />;
+  if (route.kind === 'adresses') return <AdressesPage />;
+  if (route.kind === 'adresse') return <ControleAdressePage key={route.cle} cle={route.cle} />;
+  if (route.kind === 'exporter') return <ExportPage key={route.cle ?? 'tout'} cleInitiale={route.cle} />;
   return <SearchPage />;
 }
 

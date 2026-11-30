@@ -1,3 +1,4 @@
+import type { Boite } from '../types/boite';
 import type { DonneesCompletes } from '../db/empreintes';
 import type { Person } from '../types/person';
 import type { Rue } from '../types/rue';
@@ -30,7 +31,14 @@ export type Operation =
       avant: Record<string, unknown>;
       apres: Record<string, unknown>;
     }
-  | { op_id: string; type: 'supprimer'; table: TableSync; id: string };
+  | {
+      op_id: string;
+      type: 'supprimer';
+      table: TableSync;
+      id: string;
+      /** Retrait d'un occupant de SA boîte par un facteur (contrôle d'adresse). */
+      retrait_boite?: string;
+    };
 
 export type StatutOperation = 'applique' | 'deja-applique' | 'conflit-resolu' | 'refuse-supprime' | 'refuse' | 'efface';
 
@@ -128,6 +136,7 @@ export interface ChangementsLocaux {
   tournees: { ecrire: Tournee[]; supprimer: string[] };
   rues: { ecrire: (Rue & { tourneeId: string })[]; supprimer: string[] };
   destinataires: { ecrire: (Person & { tourneeId: string })[]; supprimer: string[] };
+  boites: { ecrire: Boite[]; supprimer: string[] };
 }
 
 export function changementsVides(): ChangementsLocaux {
@@ -135,6 +144,7 @@ export function changementsVides(): ChangementsLocaux {
     tournees: { ecrire: [], supprimer: [] },
     rues: { ecrire: [], supprimer: [] },
     destinataires: { ecrire: [], supprimer: [] },
+    boites: { ecrire: [], supprimer: [] },
   };
 }
 
@@ -203,6 +213,12 @@ export interface EtatPersistant {
   conflits: ConflitLocal[];
   conflitsNonLus: number;
   dernierConflitServeur: number;
+  /**
+   * Retraits d'occupants demandés par CE téléphone (contrôle d'adresse) :
+   * destinataire -> boîte. La suppression envoyée porte cette boîte pour que
+   * le serveur l'autorise à un facteur.
+   */
+  retraits?: Record<string, string>;
 }
 
 export function etatInitial(): EtatPersistant {

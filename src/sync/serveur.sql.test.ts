@@ -600,3 +600,50 @@ describe('Suppression DÉFINITIVE d’une tournée (ADMIN)', () => {
   });
 });
 
+describe('Boîtes aux lettres et retrait d’occupant (contrôle d’adresse)', () => {
+  const B1 = 'eeeeeeee-0000-4000-8000-000000000001';
+  const creerBoite = (id: string, tournee_id: string, extra: Record<string, unknown> = {}) => ({
+    op_id: opId(), type: 'creer', table: 'boites', id,
+    valeurs: { id, tournee_id, adresse: '1 Rue Test', panneau: 1, colonne: 2, logement: null, etat: 'confirme', ...extra },
+  });
+
+  it('facteur : crée une boîte, y rattache des occupants, retire UN occupant (corbeille, journal) ; jamais une suppression générique', async () => {
+    await preparerBase();
+    await lot(FACTEUR, [creerBoite(B1, T1), creerDest(destId(1), T1, { boite_id: B1 }), creerDest(destId(2), T1, { boite_id: B1 }), creerDest(destId(3), T1)]);
+    const r1 = await lot(FACTEUR, [{ ...supprimer('destinataires', destId(1)), retrait_boite: B1 }]);
+    expect(r1[0].statut).toBe('applique');
+    const [d] = await s.admin('select supprime_le is not null as sup from tri.destinataires where id = $1', [destId(1)]);
+    expect(d.sup).toBe(true); // corbeille, pas d'effacement
+    expect(await s.admin('select count(*)::int as n from tri.journal_retraits')).toEqual([{ n: 1 }]);
+    // Destinataire sans boîte : sa propre boîte (identifiant de la fiche).
+    expect((await lot(FACTEUR, [{ ...supprimer('destinataires', destId(3)), retrait_boite: destId(3) }]))[0].statut).toBe('applique');
+    // Mauvaise boîte, suppression sans boîte, suppression d'une boîte : refusées.
+    const refus = await lot(FACTEUR, [
+      { ...supprimer('destinataires', destId(2)), retrait_boite: destId(2) },
+      supprimer('destinataires', destId(2)),
+      supprimer('boites', B1),
+    ]);
+    expect(refus.map((r) => r.message)).toEqual(['admin-requis', 'admin-requis', 'admin-requis']);
+  });
+
+  it('compatibilité : les téléphones pas encore mis à jour ne reçoivent jamais de boîtes', async () => {
+    await preparerBase();
+    await lot(FACTEUR, [creerBoite(B1, T1), creerDest(destId(1), T1, { boite_id: B1 })]);
+    type Page = { changements: { table: string }[] };
+    const ancien = (await s.rpc(FACTEUR, 'changements_depuis', [0, 100])) as Page;
+    const v2 = (await s.rpc(FACTEUR, 'changements_depuis_v2', [0, 100])) as Page;
+    expect(ancien.changements.some((c) => c.table === 'boites')).toBe(false);
+    expect(v2.changements.some((c) => c.table === 'boites')).toBe(true);
+  });
+
+  it('plafond journalier des retraits par téléphone ; boîte d’une autre tournée refusée', async () => {
+    await preparerBase();
+    await s.admin('update tri.config set max_retraits_jour = 1');
+    await lot(FACTEUR, [creerBoite(B1, T1), creerDest(destId(1), T1, { boite_id: B1 }), creerDest(destId(2), T1, { boite_id: B1 })]);
+    expect((await lot(FACTEUR, [{ ...supprimer('destinataires', destId(1)), retrait_boite: B1 }]))[0].statut).toBe('applique');
+    expect((await lot(FACTEUR, [{ ...supprimer('destinataires', destId(2)), retrait_boite: B1 }]))[0].message).toBe('admin-requis');
+    const [c] = await lot(FACTEUR, [creerDest(destId(5), T2, { boite_id: B1 })]);
+    expect(c.statut).toBe('refuse');
+  });
+});
+

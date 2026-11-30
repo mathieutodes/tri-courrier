@@ -2818,3 +2818,268 @@ body.app-lecture-seule .home-add-btn {
   max-width: 420px;
   margin-top: var(--s-3);
 }
+
+/* =========================================================================
+   MISE À JOUR PAR ADRESSE et EXPORT DES LISTES
+   ========================================================================= */
+
+:root {
+  --c-vert: #248a3d;
+  --c-vert-pale: #e8f6ec;
+  --c-orange: #c93400;
+  --c-orange-pale: #fff1e6;
+}
+
+.home-modules {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s-2);
+}
+
+.home-modules .btn {
+  min-height: 48px;
+  padding: 0 var(--s-2);
+  font-size: 13px;
+  line-height: 1.15;
+}
+
+.adresses-liste {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.adresse-carte {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  width: 100%;
+  min-height: 64px;
+  padding: 12px var(--s-4);
+  text-align: left;
+  background: var(--c-carte);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-card);
+  box-shadow: var(--glass-shadow-sm);
+  color: var(--c-texte);
+  cursor: pointer;
+}
+
+.adresse-carte:active {
+  transform: scale(0.99);
+}
+
+.adresse-carte-texte {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.adresse-carte-titre {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.adresse-carte-sous,
+.adresse-carte-date {
+  font-size: 13px;
+  color: var(--c-texte-2);
+}
+
+.adresse-carte-etat {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.adresse-carte-etat.is-encours {
+  color: var(--c-orange);
+}
+
+.adresse-carte-etat.is-ok {
+  color: var(--c-vert);
+}
+
+/* Progression collée sous la barre supérieure. */
+.controle-progression {
+  position: sticky;
+  top: calc(var(--safe-top) + 58px);
+  z-index: 15;
+  padding: 10px calc(var(--safe-right) + var(--s-4)) 12px calc(var(--safe-left) + var(--s-4));
+  background: rgba(242, 242, 247, 0.92);
+  backdrop-filter: var(--verre-flou);
+  -webkit-backdrop-filter: var(--verre-flou);
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.controle-adresse {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 750;
+  color: var(--c-texte);
+}
+
+.controle-compteur {
+  margin: 2px 0 6px;
+  font-size: 14px;
+  color: var(--c-texte-2);
+}
+
+.barre {
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(60, 60, 67, 0.14);
+  overflow: hidden;
+}
+
+.barre > span {
+  display: block;
+  height: 100%;
+  background: var(--c-vert);
+  border-radius: inherit;
+  transition: width var(--t);
+}
+
+.panneau-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.boites-grille {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: var(--s-2);
+}
+
+.boite-carte {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-height: 92px;
+  padding: 10px 12px 12px;
+  text-align: left;
+  background: var(--c-carte);
+  border: 1px solid var(--border-strong);
+  border-left-width: 5px;
+  border-radius: 16px;
+  box-shadow: var(--glass-shadow-sm);
+  color: var(--c-texte);
+  cursor: pointer;
+}
+
+.boite-carte.is-a-verifier {
+  border-left-color: #aeaeb2;
+}
+
+.boite-carte.is-confirme {
+  border-left-color: var(--c-vert);
+  background: var(--c-vert-pale);
+}
+
+.boite-carte.is-modifie {
+  border-left-color: var(--c-orange);
+  background: var(--c-orange-pale);
+}
+
+.boite-carte:active {
+  transform: scale(0.98);
+}
+
+.boite-carte-emplacement {
+  font-size: 14px;
+  font-weight: 750;
+}
+
+.boite-carte-noms {
+  display: flex;
+  flex-direction: column;
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.boite-carte-noms em {
+  color: var(--c-texte-2);
+}
+
+.boite-etat {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.boite-etat.is-confirme {
+  color: var(--c-vert);
+}
+
+.boite-etat.is-modifie {
+  color: var(--c-orange);
+}
+
+.btn-confirmer {
+  background: var(--c-vert);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.btn-confirmer:active {
+  background: #1d7332;
+}
+
+/* Feuille d'actions : en bas de l'écran, à portée du pouce. */
+.feuille-fond {
+  align-items: flex-end;
+}
+
+.feuille {
+  max-width: 520px;
+  max-height: 88vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin-bottom: calc(var(--safe-bottom));
+}
+
+.feuille-occupants {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.emplacement-champs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--s-2);
+}
+
+.occupant-ligne {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s-2);
+}
+
+.rattacher summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.recap {
+  border-color: var(--c-vert);
+}
+
+.export-liste {
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: 4px var(--s-3);
+}
+
