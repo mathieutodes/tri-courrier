@@ -2318,26 +2318,27 @@ body.app-lecture-seule .home-add-btn {
   max-width: 420px;
 }
 
-.tournee-partage-badge {
-  padding: 3px 9px;
-  border-radius: var(--radius-pill);
-  font-weight: 700;
-  font-size: 11px;
-  letter-spacing: 0.01em;
-  background: var(--surface-soft);
-  border: 1px solid var(--border-soft);
-  color: var(--text-2);
-}
-
-.tournee-partage-badge.is-partagee {
-  background: var(--accent-blue-soft);
-  border-color: rgba(10, 132, 255, 0.22);
-  color: var(--accent-blue);
-}
-
 .anomalie-valeurs {
   margin: 4px 0 0;
   padding-left: 18px;
   font-size: 13px;
   color: var(--text-2);
+}
+
+/* Accès ADMIN discret (accueil) et bandeau de session administrateur. */
+.home-admin {
+  width: auto;
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  opacity: 0.7;
+}
+
+.bandeau-admin {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }

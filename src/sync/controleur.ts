@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import {
+  countTournee,
   getPersons,
   getRues,
   listTournees,
@@ -18,37 +19,59 @@ import {
   stockageAccesIndexedDB,
   type StockageAcces,
 } from './adaptateursIndexedDB';
+import {
+  definirMotDePasseLocal,
+  fermerSessionLocale,
+  motDePasseLocalDefini,
+  sessionLocaleJusqua,
+  verifierMotDePasseLocal,
+} from './adminLocal';
 import { lireConfiguration, type Configuration, type ModeSync } from './configuration';
-import { ErreurServeur, type ConflitLocal, type DepotLocal, type EtatPersistant, type MetaSync, type ServeurSync } from './contrats';
+import {
+  ErreurServeur,
+  type AlerteServeur,
+  type AppareilServeur,
+  type ConflitLocal,
+  type DepotLocal,
+  type EtatPersistant,
+  type MetaSync,
+  type ServeurAcces,
+  type ServeurSync,
+} from './contrats';
 import type { TableSync } from './modele';
 import { MoteurSync, type EtatSync } from './moteur';
 import { demarrerPlanificateur } from './planificateur';
 import { ClientSupabase } from './supabase';
 
 /**
- * Point d'entrée de la synchronisation dans l'application.
+ * Point d'entrée de la synchronisation et de l'administration.
  *
- * - Mode `local` (aucune configuration) : NE FAIT RIEN, l'application
- *   fonctionne exactement comme avant.
- * - Accès commun : tant que le code n'a pas été validé, ou dès que le
- *   serveur signale une révocation (code renouvelé, session expirée), les
- *   tournées PARTAGÉES sont verrouillées (masquées). Rien n'est supprimé :
- *   ni données, ni modifications en attente. Une simple absence de réseau
- *   ne verrouille JAMAIS.
+ * - Mode `local` (aucune configuration) : rien ne se synchronise ; la page
+ *   ADMIN est protégée par un mot de passe LOCAL (protection d'affichage).
+ * - Mode serveur : les facteurs n'ont RIEN à saisir. Le téléphone est inscrit
+ *   une fois par l'administrateur (lien individuel à usage unique). Toutes les
+ *   tournées sont communes. La page ADMIN exige le mot de passe vérifié par le
+ *   SERVEUR (session de 12 h), qui impose aussi les permissions.
+ * - Révocation (téléphone retiré, inactif plus de 90 jours…) : dès que le
+ *   serveur la signale, les données synchronisées sont verrouillées (masquées),
+ *   sans rien supprimer. Une coupure réseau ne verrouille JAMAIS.
  */
 
-export type EtatAcces = 'autorise' | 'requis' | 'revoque';
+export type EtatAcces = 'inscrit' | 'non-inscrit' | 'revoque';
 
 export interface EtatControleur {
   mode: ModeSync;
   pret: boolean;
   acces: EtatAcces;
-  /** « Continuer sans synchronisation » choisi pendant cette session. */
-  reporte: boolean;
-  /** Le téléphone a déjà été relié au serveur (première synchronisation faite). */
+  /** Session administrateur (serveur, ou locale en mode local). */
+  admin: { actif: boolean; jusqua: string | null };
+  /** Mode local : le mot de passe ADMIN local reste à créer. */
+  motDePasseLocalAInitialiser: boolean;
   relie: boolean;
-  /** Tournées locales jamais partagées. */
-  tourneesNonPartagees: string[];
+  /** Tournées présentes sur le téléphone avant son inscription, jamais envoyées. */
+  donneesNonEnvoyees: string[];
+  /** Résultat de la dernière tentative d'inscription par lien. */
+  messageInscription: { ok: boolean; texte: string } | null;
   sync: EtatSync;
 }
 
@@ -64,21 +87,30 @@ const SYNC_INITIAL: EtatSync = {
 const ETAT_INITIAL: EtatControleur = {
   mode: 'local',
   pret: false,
-  acces: 'requis',
-  reporte: false,
+  acces: 'non-inscrit',
+  admin: { actif: false, jusqua: null },
+  motDePasseLocalAInitialiser: false,
   relie: false,
-  tourneesNonPartagees: [],
+  donneesNonEnvoyees: [],
+  messageInscription: null,
   sync: SYNC_INITIAL,
 };
+
+const CLE_INSCRIPTION_EN_ATTENTE = 'tri-courrier.inscription-en-attente';
+const PREFIXE_LIEN = '#/inscription/';
 
 let etat: EtatControleur = ETAT_INITIAL;
 const ecouteurs = new Set<() => void>();
 let moteur: MoteurSync | null = null;
-let serveur: ServeurSync | null = null;
+let serveur: (ServeurSync & ServeurAcces) | null = null;
 let depot: DepotLocal = depotIndexedDB;
 let stockageAcces: StockageAcces = stockageAccesIndexedDB;
 let arreterPlanificateur: (() => void) | null = null;
 let avecPlanificateur = true;
+let minuterieAdmin: ReturnType<typeof setTimeout> | null = null;
+let cleFiltreAppliquee = 'libre';
+let revocationEnCours = false;
+let reessaiInscription: (() => void) | null = null;
 
 function maj(partiel: Partial<EtatControleur>): void {
   etat = { ...etat, ...partiel };
@@ -102,19 +134,46 @@ export function useEtatControleur(): EtatControleur {
 
 export interface OptionsDemarrage {
   config?: Configuration;
-  serveur?: ServeurSync;
+  serveur?: ServeurSync & ServeurAcces;
   depot?: DepotLocal;
   meta?: MetaSync;
   stockageAcces?: StockageAcces;
   /** Déclencheurs automatiques (désactivables dans les tests). */
   planificateur?: boolean;
+  /** Adresse courante (pour lire un lien d'inscription). */
+  hash?: string;
+}
+
+function lireStockage(cle: string): string | null {
+  try {
+    return localStorage.getItem(cle);
+  } catch {
+    return null;
+  }
+}
+
+function ecrireStockage(cle: string, v: string | null): void {
+  try {
+    if (v === null) localStorage.removeItem(cle);
+    else localStorage.setItem(cle, v);
+  } catch {
+    // stockage indisponible
+  }
 }
 
 /** À appeler une fois au démarrage, AVANT l'affichage (verrouillage immédiat). */
 export async function demarrerSynchronisation(options: OptionsDemarrage = {}): Promise<void> {
   const config = options.config ?? lireConfiguration();
   if (config.mode === 'local') {
-    maj({ ...ETAT_INITIAL, mode: 'local', pret: true });
+    const jusqua = sessionLocaleJusqua();
+    maj({
+      ...ETAT_INITIAL,
+      mode: 'local',
+      pret: true,
+      admin: { actif: jusqua !== null, jusqua },
+      motDePasseLocalAInitialiser: !motDePasseLocalDefini(),
+    });
+    programmerExpirationAdmin();
     return;
   }
   depot = options.depot ?? depotIndexedDB;
@@ -136,13 +195,27 @@ export async function demarrerSynchronisation(options: OptionsDemarrage = {}): P
   moteur.abonner(surEtatMoteur);
 
   const acces = await stockageAcces.lire();
+  const adminValide = acces.adminJusqua !== null && Date.parse(acces.adminJusqua) > Date.now();
   maj({
     mode: config.mode,
-    acces: acces.revoque ? 'revoque' : acces.autorise ? 'autorise' : 'requis',
+    acces: acces.revoque ? 'revoque' : acces.autorise ? 'inscrit' : 'non-inscrit',
+    admin: { actif: adminValide, jusqua: adminValide ? acces.adminJusqua : null },
   });
   await actualiserEtatPersistant();
   maj({ pret: true });
-  if (etat.acces === 'autorise') lancerPlanificateur();
+  programmerExpirationAdmin();
+  if (etat.acces === 'inscrit') lancerPlanificateur();
+
+  // Lien d'inscription : dans l'adresse (première ouverture) ou en attente du réseau.
+  const hash = options.hash ?? (typeof window !== 'undefined' ? window.location.hash : '');
+  let jeton: string | null = null;
+  if (hash.startsWith(PREFIXE_LIEN)) {
+    jeton = decodeURIComponent(hash.slice(PREFIXE_LIEN.length));
+    if (typeof window !== 'undefined' && !options.hash) window.location.hash = '/';
+  } else {
+    jeton = lireStockage(CLE_INSCRIPTION_EN_ATTENTE);
+  }
+  if (jeton) void inscrireAvecJeton(jeton);
 }
 
 function lancerPlanificateur(): void {
@@ -160,37 +233,81 @@ function arreterSynchronisationAuto(): void {
   arreterPlanificateur = null;
 }
 
-/** Relit l'état persistant du moteur et (re)applique le verrouillage. */
+function programmerExpirationAdmin(): void {
+  if (minuterieAdmin) clearTimeout(minuterieAdmin);
+  minuterieAdmin = null;
+  const j = etat.admin.jusqua;
+  if (!j) return;
+  const reste = Date.parse(j) - Date.now();
+  if (reste <= 0) {
+    maj({ admin: { actif: false, jusqua: null } });
+    return;
+  }
+  minuterieAdmin = setTimeout(() => maj({ admin: { actif: false, jusqua: null } }), Math.min(reste, 2 ** 31 - 1));
+}
+
+/** Tournées jamais envoyées et VIDES (ni destinataire ni rue). */
+async function tourneesVides(ids: string[]): Promise<string[]> {
+  const r = await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const c = await countTournee(id);
+        return c.destinataires + c.rues === 0 ? id : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return r.filter((id): id is string => id !== null);
+}
+
+/**
+ * Relit l'état persistant du moteur et (ré)applique le filtre d'affichage :
+ *  - téléphone révoqué : seules ses propres données jamais envoyées restent
+ *    visibles (les données communes sont verrouillées, jamais supprimées) ;
+ *  - toutes les tournées sont communes : une tournée jamais envoyée et VIDE
+ *    (ex. « Tournée principale » créée à l'installation) est simplement
+ *    masquée dès qu'une autre tournée est visible — elle n'est pas supprimée.
+ */
 async function actualiserEtatPersistant(): Promise<EtatPersistant | null> {
   if (!moteur) return null;
   const e = await moteur.lireEtat();
   const relie = e.curseur !== null;
-  maj({ relie, tourneesNonPartagees: e.tourneesNonPartagees });
-  // Verrouillage : uniquement si relié ET accès non autorisé.
-  const verrouiller = etat.acces !== 'autorise' && relie;
-  const cleFiltre = verrouiller ? `v:${[...e.tourneesNonPartagees].sort().join(',')}` : 'libre';
+  const nonEnvoyees = new Set(e.tourneesNonPartagees);
+  const vides = new Set(relie ? await tourneesVides(e.tourneesNonPartagees) : []);
+  const utiles = e.tourneesNonPartagees.filter((id) => !vides.has(id));
+  maj({ relie, donneesNonEnvoyees: utiles });
+  const verrouiller = etat.acces !== 'inscrit' && relie;
+  let filtre: ((t: Tournee) => boolean) | null = null;
+  let cleFiltre = 'libre';
+  if (verrouiller) {
+    cleFiltre = `v:${[...utiles].sort().join(',')}`;
+    filtre = (t) => nonEnvoyees.has(t.id) && !vides.has(t.id);
+  } else if (relie && vides.size > 0) {
+    const autres = (await listTournees()).some((t) => !vides.has(t.id));
+    if (autres) {
+      cleFiltre = `m:${[...vides].sort().join(',')}`;
+      filtre = (t) => !vides.has(t.id);
+    }
+  }
   if (cleFiltre !== cleFiltreAppliquee) {
     cleFiltreAppliquee = cleFiltre;
-    const nonPartagees = new Set(e.tourneesNonPartagees);
-    await definirFiltreTournees(verrouiller ? (t: Tournee) => nonPartagees.has(t.id) : null);
+    await definirFiltreTournees(filtre);
   }
   return e;
 }
-
-let revocationEnCours = false;
-let cleFiltreAppliquee = 'libre';
 
 function surEtatMoteur(): void {
   if (!moteur) return;
   const s = moteur.etat;
   maj({ sync: s });
-  if (s.statut === 'acces-requis' && etat.acces === 'autorise' && !revocationEnCours) {
-    // Le SERVEUR a refusé l'accès (révocation) : verrouillage persistant.
+  if (s.statut === 'acces-requis' && etat.acces === 'inscrit' && !revocationEnCours) {
+    // Le SERVEUR refuse l'accès (téléphone révoqué, inactif…) : verrouillage persistant.
     revocationEnCours = true;
     arreterSynchronisationAuto();
     void (async () => {
-      await stockageAcces.ecrire({ autorise: false, revoque: true });
-      maj({ acces: 'revoque', reporte: false });
+      await stockageAcces.ecrire({ autorise: false, revoque: true, adminJusqua: null });
+      maj({ acces: 'revoque', admin: { actif: false, jusqua: null } });
       await actualiserEtatPersistant();
     })().finally(() => {
       revocationEnCours = false;
@@ -200,82 +317,187 @@ function surEtatMoteur(): void {
   if (s.statut !== 'en-cours') void actualiserEtatPersistant();
 }
 
-export interface ResultatCode {
+async function devenirInscrit(adminJusqua: string | null): Promise<void> {
+  await stockageAcces.ecrire({ autorise: true, revoque: false, adminJusqua });
+  maj({ acces: 'inscrit', admin: { actif: adminJusqua !== null, jusqua: adminJusqua } });
+  programmerExpirationAdmin();
+  await actualiserEtatPersistant();
+  lancerPlanificateur();
+}
+
+/**
+ * Inscription par lien individuel. En l'absence de réseau, le lien est gardé
+ * et l'inscription est retentée automatiquement au retour de la connexion.
+ */
+export async function inscrireAvecJeton(jeton: string): Promise<{ ok: boolean; texte: string }> {
+  if (!serveur) return { ok: false, texte: 'La synchronisation n’est pas configurée sur ce téléphone.' };
+  let r: { ok: boolean; raison?: string };
+  try {
+    r = await serveur.inscrireAppareil(jeton);
+  } catch (e) {
+    if (e instanceof ErreurServeur && e.code === 'reseau') {
+      ecrireStockage(CLE_INSCRIPTION_EN_ATTENTE, jeton);
+      if (!reessaiInscription && typeof window !== 'undefined') {
+        reessaiInscription = () => {
+          window.removeEventListener('online', reessaiInscription as () => void);
+          reessaiInscription = null;
+          const j = lireStockage(CLE_INSCRIPTION_EN_ATTENTE);
+          if (j) void inscrireAvecJeton(j);
+        };
+        window.addEventListener('online', reessaiInscription);
+      }
+      const m = {
+        ok: false,
+        texte: 'Pas de connexion : l’inscription de ce téléphone se fera automatiquement dès le retour du réseau.',
+      };
+      maj({ messageInscription: m });
+      return m;
+    }
+    const m = { ok: false, texte: 'L’inscription n’a pas pu aboutir. Réessayez avec le même lien dans un instant.' };
+    maj({ messageInscription: m });
+    return m;
+  }
+  ecrireStockage(CLE_INSCRIPTION_EN_ATTENTE, null);
+  if (!r.ok) {
+    const texte =
+      r.raison === 'lien-invalide'
+        ? 'Ce lien d’inscription n’est plus valable (déjà utilisé ou expiré). Demandez-en un nouveau à l’administrateur.'
+        : r.raison === 'trop-de-tentatives' || r.raison === 'verrouillage-temporaire'
+          ? 'Trop de tentatives d’inscription. Patientez puis demandez un nouveau lien.'
+          : 'Inscription refusée.';
+    const m = { ok: false, texte };
+    maj({ messageInscription: m });
+    return m;
+  }
+  await devenirInscrit(etat.admin.jusqua);
+  const m = { ok: true, texte: 'Téléphone inscrit : les tournées vont se synchroniser automatiquement.' };
+  maj({ messageInscription: m });
+  return m;
+}
+
+export function effacerMessageInscription(): void {
+  maj({ messageInscription: null });
+}
+
+// ---------- Session administrateur ----------
+
+export interface ResultatAdmin {
   ok: boolean;
   message?: string;
 }
 
-/** Validation du code commun (réseau requis). */
-export async function validerCode(code: string): Promise<ResultatCode> {
-  if (!serveur) return { ok: false, message: 'La synchronisation n’est pas configurée.' };
-  const propre = code.trim();
-  if (propre === '') return { ok: false, message: 'Saisissez le code commun.' };
-  let r: { ok: boolean; raison?: string; essais_restants?: number };
+/**
+ * Ouvre la session ADMIN (12 h). Mode serveur : mot de passe vérifié par le
+ * serveur (qui inscrit aussi ce téléphone : initialisation du premier
+ * appareil administrateur). Mode local : mot de passe local.
+ */
+export async function ouvrirSessionAdmin(motDePasse: string): Promise<ResultatAdmin> {
+  if (motDePasse === '') return { ok: false, message: 'Saisissez le mot de passe administrateur.' };
+  if (etat.mode === 'local' || !serveur) {
+    const jusqua = verifierMotDePasseLocal(motDePasse);
+    if (!jusqua) return { ok: false, message: 'Mot de passe incorrect.' };
+    maj({ admin: { actif: true, jusqua } });
+    programmerExpirationAdmin();
+    return { ok: true };
+  }
+  let r: { ok: boolean; raison?: string; admin_jusqua?: string };
   try {
-    r = await serveur.validerCode(propre);
+    r = await serveur.ouvrirSessionAdmin(motDePasse);
   } catch (e) {
     if (e instanceof ErreurServeur && e.code === 'reseau') {
-      return { ok: false, message: 'Connexion Internet nécessaire pour valider le code. Réessayez une fois connecté.' };
+      return { ok: false, message: 'Connexion Internet nécessaire : le mot de passe est vérifié par le serveur.' };
     }
-    return { ok: false, message: 'Le serveur n’a pas pu vérifier le code. Réessayez dans un instant.' };
+    return { ok: false, message: 'Le serveur n’a pas pu vérifier le mot de passe. Réessayez dans un instant.' };
   }
   if (!r.ok) {
-    switch (r.raison) {
-      case 'code-invalide':
-        return {
-          ok: false,
-          message:
-            r.essais_restants !== undefined && r.essais_restants > 0
-              ? `Code incorrect. Encore ${r.essais_restants} essai${r.essais_restants > 1 ? 's' : ''}.`
-              : 'Code incorrect. Trop d’essais : patientez 15 minutes.',
-        };
-      case 'trop-de-tentatives':
-        return { ok: false, message: 'Trop d’essais sur ce téléphone. Patientez 15 minutes.' };
-      case 'verrouillage-temporaire':
-        return { ok: false, message: 'Trop d’essais sur l’ensemble de l’équipe. Réessayez dans une heure.' };
-      case 'code-non-configure':
-        return { ok: false, message: 'Le code commun n’a pas encore été défini sur le serveur.' };
-      default:
-        return { ok: false, message: 'Code refusé.' };
-    }
+    const messages: Record<string, string> = {
+      'mot-de-passe-invalide': 'Mot de passe incorrect.',
+      'trop-de-tentatives': 'Trop d’essais sur ce téléphone. Patientez 15 minutes.',
+      'verrouillage-temporaire': 'Trop d’essais au total. Réessayez dans une heure.',
+      'mot-de-passe-non-configure': 'Le mot de passe administrateur n’a pas encore été défini sur le serveur.',
+    };
+    return { ok: false, message: messages[r.raison ?? ''] ?? 'Accès refusé.' };
   }
-  await stockageAcces.ecrire({ autorise: true, revoque: false });
-  maj({ acces: 'autorise', reporte: false });
-  await actualiserEtatPersistant();
-  lancerPlanificateur();
+  await devenirInscrit(r.admin_jusqua ?? null);
   return { ok: true };
 }
 
-/** « Continuer sans synchronisation » (tournées locales uniquement). */
-export function reporterAcces(): void {
-  maj({ reporte: true });
+/** Mode local uniquement : création du mot de passe (aucune donnée n'est touchée). */
+export function initialiserMotDePasseLocal(motDePasse: string, confirmation: string): ResultatAdmin {
+  if (motDePasse !== confirmation) return { ok: false, message: 'Les deux saisies ne correspondent pas.' };
+  try {
+    const jusqua = definirMotDePasseLocal(motDePasse);
+    maj({ admin: { actif: true, jusqua }, motDePasseLocalAInitialiser: false });
+    programmerExpirationAdmin();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : 'Impossible de définir le mot de passe.' };
+  }
 }
 
-/** Réaffiche l'écran du code (depuis l'indicateur). */
-export function demanderCode(): void {
-  maj({ reporte: false });
+export async function fermerSessionAdmin(): Promise<void> {
+  if (etat.mode === 'local' || !serveur) {
+    fermerSessionLocale();
+  } else {
+    await serveur.fermerSessionAdmin().catch(() => {
+      // hors connexion : la session serveur expirera d'elle-même
+    });
+    if (etat.acces === 'inscrit') await stockageAcces.ecrire({ autorise: true, revoque: false, adminJusqua: null });
+  }
+  maj({ admin: { actif: false, jusqua: null } });
+  programmerExpirationAdmin();
+}
+
+// ---------- Outils administrateur (protégés côté serveur) ----------
+
+function exigerServeur(): ServeurSync & ServeurAcces {
+  if (!serveur) throw new Error('La synchronisation n’est pas configurée.');
+  return serveur;
+}
+
+/** Lien d'inscription individuel (usage unique, courte durée). */
+export async function creerLienInscription(libelle: string): Promise<{ lien: string; expire_le: string }> {
+  const { jeton, expire_le } = await exigerServeur().creerInvitation(libelle);
+  const base = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
+  return { lien: `${base}${PREFIXE_LIEN}${jeton}`, expire_le };
+}
+
+export function listerAppareils(): Promise<AppareilServeur[]> {
+  return exigerServeur().listerAppareils();
+}
+
+export function revoquerAppareil(userId: string): Promise<void> {
+  return exigerServeur().revoquerAppareil(userId);
+}
+
+export function revoquerTousLesAutres(): Promise<void> {
+  return exigerServeur().revoquerTous();
+}
+
+export function alertesActivite(): Promise<AlerteServeur[]> {
+  return exigerServeur().alertes();
 }
 
 export async function synchroniserMaintenant(): Promise<void> {
-  if (moteur && etat.acces === 'autorise') await moteur.synchroniser();
+  if (moteur && etat.acces === 'inscrit') await moteur.synchroniser();
 }
 
-// ---------- Partage explicite de tournées locales ----------
+// ---------- Outil de migration : envoyer les données de ce téléphone ----------
 
-export interface ApercuPartage {
+export interface ApercuEnvoi {
   tournee: Tournee;
   destinataires: number;
   rues: number;
   /** Fiches dont la rue référencée n'existe plus : la référence sera retirée. */
   referencesInvalides: number;
-  /** Nom déjà utilisé par une tournée partagée (ou un autre choix) : à renommer. */
+  /** Nom déjà utilisé par une tournée du serveur (ou un autre choix) : à renommer. */
   conflitNom: boolean;
 }
 
-export async function apercuPartage(ids: string[]): Promise<ApercuPartage[]> {
+export async function apercuEnvoi(ids: string[]): Promise<ApercuEnvoi[]> {
   const toutes = await listTournees();
-  const nonPartagees = new Set(etat.tourneesNonPartagees);
-  const nomsPartages = new Set(toutes.filter((t) => !nonPartagees.has(t.id)).map((t) => normalizeText(t.nom)));
+  const nonEnvoyees = new Set(etat.donneesNonEnvoyees);
+  const nomsServeur = new Set(toutes.filter((t) => !nonEnvoyees.has(t.id)).map((t) => normalizeText(t.nom)));
   const choisies = toutes.filter((t) => ids.includes(t.id));
   const compteNoms = new Map<string, number>();
   for (const t of choisies) compteNoms.set(normalizeText(t.nom), (compteNoms.get(normalizeText(t.nom)) ?? 0) + 1);
@@ -289,37 +511,37 @@ export async function apercuPartage(ids: string[]): Promise<ApercuPartage[]> {
         destinataires: persons.length,
         rues: rues.length,
         referencesInvalides: persons.filter((p) => p.rueId && !idsRues.has(p.rueId)).length,
-        conflitNom: nomsPartages.has(n) || (compteNoms.get(n) ?? 0) > 1,
+        conflitNom: nomsServeur.has(n) || (compteNoms.get(n) ?? 0) > 1,
       };
     }),
   );
 }
 
 /**
- * Partage les tournées choisies : copie de sécurité locale VÉRIFIÉE d'abord,
- * retrait des références de rue invalides (sinon refusées par le serveur),
- * puis envoi. Refusé s'il reste un conflit de nom.
+ * OUTIL DE MIGRATION EXCEPTIONNEL (ADMIN uniquement) : envoie au serveur des
+ * tournées présentes sur ce téléphone avant son inscription. Copie de
+ * sécurité locale VÉRIFIÉE d'abord, retrait des références de rue invalides,
+ * ré-identification des anciens identifiants, puis envoi.
  */
-export async function partagerTournees(ids: string[]): Promise<void> {
-  if (!moteur || etat.acces !== 'autorise') throw new Error('Saisissez d’abord le code commun.');
-  const apercu = await apercuPartage(ids);
+export async function envoyerDonneesTelephone(ids: string[]): Promise<void> {
+  if (!moteur || etat.acces !== 'inscrit') throw new Error('Ce téléphone doit d’abord être inscrit.');
+  if (!etat.admin.actif) throw new Error('Session administrateur requise.');
+  const apercu = await apercuEnvoi(ids);
   if (apercu.some((a) => a.conflitNom)) {
-    throw new Error('Une tournée porte le même nom qu’une tournée partagée : renommez-la d’abord.');
+    throw new Error('Une tournée porte le même nom qu’une tournée du serveur : renommez-la d’abord.');
   }
-  await depot.copieDeSecurite(`Avant partage de ${apercu.map((a) => `« ${a.tournee.nom} »`).join(', ')}`);
-  const partagees: string[] = [];
+  await depot.copieDeSecurite(`Avant envoi au serveur de ${apercu.map((a) => `« ${a.tournee.nom} »`).join(', ')}`);
+  const envoyees: string[] = [];
   for (const a of apercu) {
-    // Anciens identifiants non conformes : nouveaux UUID, relations conservées.
     const id = await reidentifierTourneeSiNecessaire(a.tournee.id);
-    partagees.push(id);
+    envoyees.push(id);
     if (a.referencesInvalides === 0) continue;
     const rues = new Set((await getRues(id)).map((r) => r.id));
     for (const p of await getPersons(id)) {
       if (p.rueId && !rues.has(p.rueId)) await updatePerson(id, { ...p, rueId: null });
     }
   }
-  await moteur.partagerTournees([...ids, ...partagees]);
-  // Identifiants éventuellement renouvelés : les écrans relisent tout.
+  await moteur.partagerTournees([...ids, ...envoyees]);
   await chargerTournees().catch(() => {});
   await Promise.all([refreshPersons().catch(() => {}), refreshRues().catch(() => {})]);
   await actualiserEtatPersistant();
@@ -350,6 +572,8 @@ export async function annulerSuppressions(tourneeId: string): Promise<number> {
 /** Tests uniquement. */
 export function __resetControleurForTests(): void {
   arreterSynchronisationAuto();
+  if (minuterieAdmin) clearTimeout(minuterieAdmin);
+  minuterieAdmin = null;
   etat = ETAT_INITIAL;
   ecouteurs.clear();
   moteur = null;

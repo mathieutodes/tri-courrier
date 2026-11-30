@@ -6,7 +6,7 @@ import { __resetPersonStoreForTests } from '../db/personStore';
 import { __resetRueStoreForTests } from '../db/rueStore';
 import { MoteurSync } from './moteur';
 import { depotIndexedDB, metaIndexedDB } from './adaptateursIndexedDB';
-import { CODE_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
+import { MOT_DE_PASSE_ADMIN_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
 import { Telephone, TransportPglite, uuid } from './test/simulation';
 import type { PersonInput } from '../types/person';
 
@@ -36,7 +36,7 @@ function fiche(nom: string, extra: Partial<PersonInput> = {}): PersonInput {
 
 async function telephoneReel(): Promise<{ moteur: MoteurSync; reseau: TransportPglite }> {
   const reseau = new TransportPglite(s, uuid('a'));
-  expect(await reseau.validerCode(CODE_TEST)).toEqual({ ok: true });
+  expect(await reseau.ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST)).toMatchObject({ ok: true });
   return { moteur: new MoteurSync({ serveur: reseau, depot: depotIndexedDB, meta: metaIndexedDB }), reseau };
 }
 
@@ -75,7 +75,7 @@ describe('Téléphone réel (IndexedDB de l’application)', () => {
     await moteur.synchroniser();
 
     const autre = new Telephone(s, uuid('a'));
-    expect(await autre.reseau.validerCode(CODE_TEST)).toEqual({ ok: true });
+    expect(await autre.reseau.ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST)).toMatchObject({ ok: true });
     await autre.sync();
     autre.depot.modifier(p.id, { remarque: 'Depuis l’autre téléphone' });
     autre.depot.ajouter(uuid('d'), t21.id, { nom: 'NOUVEAU' });
@@ -96,7 +96,7 @@ describe('Téléphone réel (IndexedDB de l’application)', () => {
     await moteur.synchroniser();
 
     const autre = new Telephone(s, uuid('a'));
-    await autre.reseau.validerCode(CODE_TEST);
+    await autre.reseau.ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST);
     await autre.sync();
     autre.depot.modifier(p.id, { colonne: 9 });
     await autre.sync();
@@ -120,7 +120,7 @@ describe('Téléphone réel (IndexedDB de l’application)', () => {
     await moteur.synchroniser();
 
     const autre = new Telephone(s, uuid('a'));
-    await autre.reseau.validerCode(CODE_TEST);
+    await autre.reseau.ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST);
     await autre.sync();
     for (const id of ids.slice(0, 22)) autre.depot.supprimer(id);
     await autre.sync();
@@ -139,7 +139,7 @@ describe('Téléphone réel (IndexedDB de l’application)', () => {
     const t21 = await createTournee('Tournée 21');
     await moteur.synchroniser();
     const autre = new Telephone(s, uuid('a'));
-    await autre.reseau.validerCode(CODE_TEST);
+    await autre.reseau.ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST);
     await autre.sync();
     autre.depot.supprimerTournee(t21.id);
     await autre.sync();

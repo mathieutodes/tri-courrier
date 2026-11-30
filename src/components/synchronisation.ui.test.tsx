@@ -4,22 +4,30 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { EtatControleur } from '../sync/controleur';
 import type { EtatTournees } from '../db/tourneeStore';
 
-/** Écrans de synchronisation (contrôleur et tournées simulés). Données fictives. */
+/** Écrans de synchronisation et d'administration (contrôleur et tournées simulés). Données fictives. */
 
 let mockEtat: EtatControleur;
 let mockTournees: EtatTournees;
 const mocks = vi.hoisted(() => ({
-  validerCode: vi.fn(),
-  reporterAcces: vi.fn(),
-  demanderCode: vi.fn(),
   synchroniserMaintenant: vi.fn(async () => {}),
-  apercuPartage: vi.fn(),
-  partagerTournees: vi.fn(async () => {}),
+  apercuEnvoi: vi.fn(),
+  envoyerDonneesTelephone: vi.fn(async () => {}),
   historiqueConflits: vi.fn(async () => []),
   confirmerSuppressions: vi.fn(async () => {}),
   annulerSuppressions: vi.fn(async () => 3),
   traiterConflit: vi.fn(async () => {}),
   reessayer: vi.fn(async () => {}),
+  ouvrirSessionAdmin: vi.fn(async () => ({ ok: true })),
+  initialiserMotDePasseLocal: vi.fn(() => ({ ok: true })),
+  fermerSessionAdmin: vi.fn(async () => {}),
+  creerLienInscription: vi.fn(async () => ({ lien: 'http://localhost/#/inscription/jeton-fictif', expire_le: '2027-03-05T09:22:00.000Z' })),
+  listerAppareils: vi.fn(async () => [
+    { user_id: 'u1', libelle: 'Téléphone 1', autorise_le: '', dernier_acces: '2027-03-05T09:07:00.000Z', admin: true, revoque: false, actuel: true },
+    { user_id: 'u2', libelle: 'Téléphone 2', autorise_le: '', dernier_acces: '2027-03-05T09:07:00.000Z', admin: false, revoque: false, actuel: false },
+  ]),
+  alertesActivite: vi.fn(async () => [] as { user_id: string; libelle: string | null; nombre: number }[]),
+  revoquerAppareil: vi.fn(async () => {}),
+  revoquerTousLesAutres: vi.fn(async () => {}),
 }));
 
 vi.mock('../sync/controleur', () => ({ ...mocks, useEtatControleur: () => mockEtat }));
@@ -32,75 +40,99 @@ vi.mock('../db/tourneeStore', () => ({
   participerAuChangementDeTournee: () => () => {},
 }));
 
-import PorteAcces from './PorteAcces';
 import IndicateurSync from './IndicateurSync';
-import PartageTournees from './PartageTournees';
+import EnvoiDonneesTelephone from './EnvoiDonneesTelephone';
 import AnomaliesSync from './AnomaliesSync';
+import PorteAdmin from './PorteAdmin';
+import TelephonesAdmin from './TelephonesAdmin';
+import EcranVerrouille from './EcranVerrouille';
 
 const SYNC = { statut: 'synchronise' as const, enAttente: 0, derniereSynchro: '2027-03-05T09:07:00.000Z', erreur: null, conflitsNonLus: 0, confirmations: {} };
 
 beforeEach(() => {
-  mockEtat = { mode: 'supabase', pret: true, acces: 'autorise', reporte: false, relie: true, tourneesNonPartagees: [], sync: { ...SYNC } };
+  mockEtat = {
+    mode: 'supabase',
+    pret: true,
+    acces: 'inscrit',
+    admin: { actif: false, jusqua: null },
+    motDePasseLocalAInitialiser: false,
+    relie: true,
+    donneesNonEnvoyees: [],
+    messageInscription: null,
+    sync: { ...SYNC },
+  };
   mockTournees = { tournees: [{ id: 'T1', nom: 'Tournée 21', creeLe: '' }], activeId: 'T1', statut: 'pret', erreur: null };
   Object.values(mocks).forEach((m) => m.mockClear());
 });
 
 afterEach(() => cleanup());
 
-const Appli = () => (
-  <PorteAcces>
-    <p>APPLICATION</p>
-  </PorteAcces>
+const Admin = () => (
+  <PorteAdmin>
+    <p>PAGE ADMIN</p>
+  </PorteAdmin>
 );
 
-describe('Porte d’accès commun', () => {
-  it('mode local : jamais d’écran de code', () => {
-    mockEtat = { ...mockEtat, mode: 'local', acces: 'requis' };
-    render(<Appli />);
-    expect(screen.getByText('APPLICATION')).not.toBeNull();
+describe('Porte ADMIN', () => {
+  it('mode serveur : mot de passe vérifié par le serveur ; message d’erreur compréhensible', async () => {
+    mocks.ouvrirSessionAdmin.mockResolvedValueOnce({ ok: false, message: 'Mot de passe incorrect.' } as never);
+    render(<Admin />);
+    expect(screen.queryByText('PAGE ADMIN')).toBeNull();
+    expect(screen.getByText(/vérifié par le serveur/)).not.toBeNull();
+    fireEvent.change(screen.getByLabelText('Mot de passe administrateur'), { target: { value: 'mauvais' } });
+    fireEvent.click(screen.getByRole('button', { name: 'OUVRIR LA SESSION ADMIN' }));
+    expect(await screen.findByText('Mot de passe incorrect.')).not.toBeNull();
+    expect(mocks.ouvrirSessionAdmin).toHaveBeenCalledWith('mauvais');
   });
 
-  it('accès autorisé : application directement', () => {
-    render(<Appli />);
-    expect(screen.getByText('APPLICATION')).not.toBeNull();
+  it('session active : page ADMIN affichée', () => {
+    mockEtat = { ...mockEtat, admin: { actif: true, jusqua: '2027-03-05T21:07:00.000Z' } };
+    render(<Admin />);
+    expect(screen.getByText('PAGE ADMIN')).not.toBeNull();
   });
 
-  it('code requis : écran minimal (titre, code, valider), aucun nom ni e-mail ; continuer en local possible', () => {
-    mockEtat = { ...mockEtat, acces: 'requis' };
-    render(<Appli />);
-    expect(screen.getByText('TRI COURRIER')).not.toBeNull();
-    expect(screen.getByLabelText('Code commun')).not.toBeNull();
-    expect(screen.queryAllByRole('textbox')).toHaveLength(0); // champ masqué (mot de passe), aucun autre champ
-    expect(document.querySelectorAll('input')).toHaveLength(1);
-    expect(screen.queryByText(/e-mail|identifiant|nom d’utilisateur/i)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Continuer sans synchronisation/ }));
-    expect(mocks.reporterAcces).toHaveBeenCalled();
+  it('mode local, première ouverture : création du mot de passe (saisie confirmée)', async () => {
+    mockEtat = { ...mockEtat, mode: 'local', motDePasseLocalAInitialiser: true };
+    render(<Admin />);
+    expect(screen.getByText(/Vos données ne sont pas modifiées/)).not.toBeNull();
+    fireEvent.change(screen.getByLabelText('Mot de passe administrateur'), { target: { value: 'mot-de-passe-local' } });
+    fireEvent.change(screen.getByLabelText('Confirmer le mot de passe'), { target: { value: 'mot-de-passe-local' } });
+    fireEvent.click(screen.getByRole('button', { name: 'CRÉER LE MOT DE PASSE' }));
+    await waitFor(() => expect(mocks.initialiserMotDePasseLocal).toHaveBeenCalledWith('mot-de-passe-local', 'mot-de-passe-local'));
   });
+});
 
-  it('message d’erreur compréhensible renvoyé par la validation', async () => {
-    mockEtat = { ...mockEtat, acces: 'requis' };
-    mocks.validerCode.mockResolvedValueOnce({ ok: false, message: 'Code incorrect. Encore 4 essais.' });
-    render(<Appli />);
-    fireEvent.change(screen.getByLabelText('Code commun'), { target: { value: 'mauvais' } });
-    fireEvent.click(screen.getByRole('button', { name: 'VALIDER' }));
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Code incorrect. Encore 4 essais.');
-    expect(mocks.validerCode).toHaveBeenCalledWith('mauvais');
-  });
-
-  it('code renouvelé et tout est partagé : seul l’écran du code, avec message rassurant', () => {
+describe('Écran d’explication (téléphone non inscrit ou retiré)', () => {
+  it('aucune saisie pour le facteur, données conservées', () => {
     mockEtat = { ...mockEtat, acces: 'revoque' };
-    mockTournees = { ...mockTournees, tournees: [], activeId: null, statut: 'verrouille' };
-    render(<Appli />);
-    expect(screen.getByText(/Le code commun a été renouvelé/)).not.toBeNull();
-    expect(screen.getByText(/modifications en attente sont conservées/)).not.toBeNull();
-    expect(screen.queryByRole('button', { name: /Continuer sans synchronisation/ })).toBeNull();
-    expect(screen.queryByText('APPLICATION')).toBeNull();
+    render(<EcranVerrouille />);
+    expect(screen.getByText(/Vos données et vos modifications en attente sont conservées/)).not.toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+});
+
+describe('Téléphones et alertes (ADMIN)', () => {
+  it('lien d’inscription individuel, liste, alerte d’activité, retrait d’accès confirmé', async () => {
+    mocks.alertesActivite.mockResolvedValueOnce([{ user_id: 'u2', libelle: 'Téléphone 2', nombre: 250 }]);
+    render(<TelephonesAdmin onBack={() => {}} />);
+    expect(await screen.findByText(/Téléphone 2 : 250 modifications/)).not.toBeNull();
+    expect(screen.getByText('Téléphone 1 (ce téléphone)')).not.toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Nom du téléphone'), { target: { value: 'Téléphone 3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'CRÉER UN LIEN D’INSCRIPTION' }));
+    await waitFor(() => expect(mocks.creerLienInscription).toHaveBeenCalledWith('Téléphone 3'));
+    expect(((await screen.findByLabelText('Lien d’inscription')) as HTMLInputElement).value).toContain('#/inscription/');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retirer l’accès' }));
+    fireEvent.click(screen.getByRole('button', { name: 'RETIRER L’ACCÈS' }));
+    await waitFor(() => expect(mocks.revoquerAppareil).toHaveBeenCalledWith('u2'));
   });
 
-  it('« continuer sans synchronisation » choisi : application avec les tournées locales', () => {
-    mockEtat = { ...mockEtat, acces: 'revoque', reporte: true };
-    render(<Appli />);
-    expect(screen.getByText('APPLICATION')).not.toBeNull();
+  it('mode local : explication, aucun appel serveur', () => {
+    mockEtat = { ...mockEtat, mode: 'local' };
+    render(<TelephonesAdmin onBack={() => {}} />);
+    expect(screen.getByText(/Aucun serveur n’est configuré/)).not.toBeNull();
+    expect(mocks.listerAppareils).not.toHaveBeenCalled();
   });
 });
 
@@ -112,14 +144,15 @@ describe('Indicateur de synchronisation', () => {
   });
 
   it.each([
-    ['synchronise', 'autorise', 'Synchronisé'],
-    ['en-cours', 'autorise', 'Synchronisation en cours'],
-    ['hors-connexion', 'autorise', 'Hors connexion'],
-    ['en-attente', 'autorise', 'Modifications en attente'],
-    ['erreur', 'autorise', 'Erreur de synchronisation'],
-    ['conflit', 'autorise', 'Conflit à vérifier'],
-    ['confirmation-requise', 'autorise', 'Confirmation requise'],
-    ['synchronise', 'revoque', 'Accès requis'],
+    ['synchronise', 'inscrit', 'Synchronisé'],
+    ['en-cours', 'inscrit', 'Synchronisation en cours'],
+    ['hors-connexion', 'inscrit', 'Hors connexion'],
+    ['en-attente', 'inscrit', 'Modifications en attente'],
+    ['erreur', 'inscrit', 'Erreur de synchronisation'],
+    ['conflit', 'inscrit', 'Conflit à vérifier'],
+    ['confirmation-requise', 'inscrit', 'Confirmation requise'],
+    ['synchronise', 'revoque', 'Téléphone non inscrit'],
+    ['synchronise', 'non-inscrit', 'Téléphone non inscrit'],
   ] as const)('%s / %s : « %s »', (statut, acces, libelle) => {
     mockEtat = { ...mockEtat, acces, sync: { ...SYNC, statut } };
     render(<IndicateurSync />);
@@ -137,26 +170,27 @@ describe('Indicateur de synchronisation', () => {
     await waitFor(() => expect(mocks.synchroniserMaintenant).toHaveBeenCalled());
   });
 
-  it('accès requis : bouton pour saisir le code ; anomalies et partage accessibles', () => {
-    mockEtat = { ...mockEtat, acces: 'revoque', sync: { ...SYNC, conflitsNonLus: 2 } };
+  it('téléphone non inscrit : aucune saisie demandée ; anomalies renvoyées vers ADMIN, aucun partage', () => {
+    mockEtat = { ...mockEtat, acces: 'revoque' };
     render(<IndicateurSync />);
     fireEvent.click(screen.getByRole('button', { name: /Synchronisation :/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'SAISIR LE CODE COMMUN' }));
-    expect(mocks.demanderCode).toHaveBeenCalled();
+    expect(screen.getByText(/demandez un lien d’inscription/)).not.toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'SYNCHRONISER MAINTENANT' })).toBeNull();
 
     cleanup();
-    mockEtat = { ...mockEtat, acces: 'autorise', tourneesNonPartagees: ['L1'], sync: { ...SYNC, conflitsNonLus: 2 } };
+    mockEtat = { ...mockEtat, acces: 'inscrit', donneesNonEnvoyees: ['L1'], sync: { ...SYNC, conflitsNonLus: 2 } };
     render(<IndicateurSync />);
     fireEvent.click(screen.getByRole('button', { name: /Synchronisation :/ }));
-    expect(screen.getByRole('button', { name: 'VOIR LES ANOMALIES (2)' })).not.toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'PARTAGER DES TOURNÉES' }));
-    expect(window.location.hash).toBe('#/database/partage');
+    expect(screen.queryByRole('button', { name: /PARTAGER/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'ANOMALIES (ADMIN) (2)' }));
+    expect(window.location.hash).toBe('#/admin/anomalies');
   });
 });
 
-describe('Partage explicite', () => {
+describe('Outil de migration : envoyer les données de ce téléphone (ADMIN)', () => {
   it('choix, aperçu (références invalides, conflit de nom bloquant), confirmation', async () => {
-    mockEtat = { ...mockEtat, tourneesNonPartagees: ['L1', 'L2'] };
+    mockEtat = { ...mockEtat, donneesNonEnvoyees: ['L1', 'L2'] };
     mockTournees = {
       ...mockTournees,
       tournees: [
@@ -165,32 +199,33 @@ describe('Partage explicite', () => {
         { id: 'L2', nom: 'Tournée 21', creeLe: '' },
       ],
     };
-    mocks.apercuPartage.mockResolvedValueOnce([
+    mocks.apercuEnvoi.mockResolvedValueOnce([
       { tournee: { id: 'L1', nom: 'Ma tournée', creeLe: '' }, destinataires: 12, rues: 3, referencesInvalides: 2, conflitNom: false },
     ]);
-    render(<PartageTournees onBack={() => {}} />);
+    render(<EnvoiDonneesTelephone onBack={() => {}} />);
     expect(screen.queryByText('Tournée 21', { selector: 'label span' })).not.toBeNull(); // L2 (locale)
     fireEvent.click(screen.getByLabelText('Ma tournée'));
     fireEvent.click(screen.getByRole('button', { name: 'VOIR L’APERÇU' }));
     expect(await screen.findByText(/12 destinataires, 3 rues/)).not.toBeNull();
     expect(screen.getByText(/2 fiches avec une rue introuvable/)).not.toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'PARTAGER 1 TOURNÉE' }));
-    fireEvent.click(screen.getByRole('button', { name: 'PARTAGER' }));
-    await waitFor(() => expect(mocks.partagerTournees).toHaveBeenCalledWith(['L1']));
+    fireEvent.click(screen.getByRole('button', { name: 'ENVOYER 1 TOURNÉE' }));
+    expect(screen.getByText(/copie de sécurité vérifiée/)).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'ENVOYER' }));
+    await waitFor(() => expect(mocks.envoyerDonneesTelephone).toHaveBeenCalledWith(['L1']));
     expect(await screen.findByText(/copie de sécurité a été enregistrée/)).not.toBeNull();
   });
 
-  it('conflit de nom : partage impossible tant que non renommée', async () => {
-    mockEtat = { ...mockEtat, tourneesNonPartagees: ['L2'] };
+  it('conflit de nom : envoi impossible tant que non renommée', async () => {
+    mockEtat = { ...mockEtat, donneesNonEnvoyees: ['L2'] };
     mockTournees = { ...mockTournees, tournees: [{ id: 'L2', nom: 'Tournée 21', creeLe: '' }] };
-    mocks.apercuPartage.mockResolvedValueOnce([
+    mocks.apercuEnvoi.mockResolvedValueOnce([
       { tournee: { id: 'L2', nom: 'Tournée 21', creeLe: '' }, destinataires: 1, rues: 0, referencesInvalides: 0, conflitNom: true },
     ]);
-    render(<PartageTournees onBack={() => {}} />);
+    render(<EnvoiDonneesTelephone onBack={() => {}} />);
     fireEvent.click(screen.getByLabelText('Tournée 21'));
     fireEvent.click(screen.getByRole('button', { name: 'VOIR L’APERÇU' }));
     expect(await screen.findByText(/renommez cette tournée/)).not.toBeNull();
-    expect((screen.getByRole('button', { name: 'PARTAGER 1 TOURNÉE' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'ENVOYER 1 TOURNÉE' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

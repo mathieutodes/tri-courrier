@@ -74,7 +74,7 @@ export interface ImportRow {
   value?: PersonInput;
 }
 
-export type TypeFichierImport = 'csv' | 'json-v1' | 'json-tournee' | 'json-sauvegarde-migration';
+export type TypeFichierImport = 'csv' | 'xlsx' | 'json-v1' | 'json-tournee' | 'json-sauvegarde-migration';
 
 export interface ImportPreview {
   /** Nature du fichier lu (CSV, ancien JSON, export de tournée…). */
@@ -94,6 +94,8 @@ interface LigneBrute {
   display: ImportRow['display'];
   /** Erreurs de forme (JSON : type de valeur inattendu, entrée illisible). */
   erreursForme: string[];
+  /** Numéro de ligne réel dans la feuille Excel (lignes vides ignorées). */
+  ligneSource?: number;
 }
 
 /** Fichier lu et vérifié, indépendant de la tournée de destination. */
@@ -202,6 +204,63 @@ function ligneJSON(entree: unknown): LigneBrute {
   };
 }
 
+/** Cellule Excel -> texte, pour la MÊME validation que le CSV. */
+function texteCellule(v: unknown): string {
+  if (v === null || v === undefined) return '';
+  if (v instanceof Date) {
+    // Excel stocke une date civile : lue en UTC, sans décalage de jour.
+    if (Number.isNaN(v.getTime())) return '';
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${v.getUTCFullYear()}-${p(v.getUTCMonth() + 1)}-${p(v.getUTCDate())}`;
+  }
+  if (typeof v === 'boolean') return v ? 'oui' : '';
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : '';
+  return String(v);
+}
+
+/**
+ * Lignes d'un classeur .xlsx (première feuille, première ligne = en-têtes,
+ * mêmes noms de colonnes que le CSV). Bibliothèque chargée à la demande.
+ */
+async function lignesXLSX(donnees: ArrayBuffer): Promise<LigneBrute[]> {
+  const { default: readXlsxFile } = await import('read-excel-file');
+  let tableau: unknown[][];
+  try {
+    tableau = (await readXlsxFile(donnees)) as unknown[][];
+  } catch {
+    throw new ErreurFichierImport('Le fichier Excel est illisible (format .xlsx attendu).');
+  }
+  if (tableau.length === 0) return [];
+  const entetes = tableau[0].map((h) => mapHeader(texteCellule(h)));
+  return tableau
+    .map((ligne, i) => ({ ligne, numero: i + 1 }))
+    .slice(1)
+    .filter(({ ligne }) => ligne.some((c) => texteCellule(c).trim() !== ''))
+    .map(({ ligne, numero }) => {
+      const record: Record<string, string> = {};
+      entetes.forEach((h, i) => {
+        if (h) record[h] = texteCellule(ligne[i]);
+      });
+      const get = (f: string, alias?: string) => record[f] ?? (alias ? record[alias] : undefined) ?? '';
+      return {
+        display: {
+          nom: get('nom'),
+          prenom: get('prenom'),
+          adresse: get('adresse'),
+          colonne: get('colonne'),
+          panneau: get('panneau'),
+          logement: get('logement'),
+          reexpedition: get('reexpedition'),
+          reexpeditionDebut: get('reexpedition_debut', 'reexpeditiondebut'),
+          reexpeditionFin: get('reexpedition_fin', 'reexpeditionfin'),
+          remarque: get('remarque'),
+        },
+        erreursForme: [],
+        ligneSource: numero,
+      };
+    });
+}
+
 function nomsDeRues(rues: unknown): string[] {
   if (!Array.isArray(rues)) return [];
   return rues
@@ -217,6 +276,16 @@ function nomsDeRues(rues: unknown): string[] {
 export async function lireFichierImport(file: File): Promise<FichierImport> {
   if (file.size > TAILLE_MAX_IMPORT) {
     throw new ErreurFichierImport('Fichier trop volumineux (10 Mo maximum).');
+  }
+  if (/\.xlsx$/i.test(file.name)) {
+    const lignes = await lignesXLSX(await file.arrayBuffer());
+    if (lignes.length > LIGNES_MAX_IMPORT) {
+      throw new ErreurFichierImport(`Trop de lignes (${LIGNES_MAX_IMPORT} maximum).`);
+    }
+    return { type: 'xlsx', lignes, ruesSupplementaires: [], tourneeOrigine: null };
+  }
+  if (/\.xls$/i.test(file.name)) {
+    throw new ErreurFichierImport('Ancien format Excel (.xls) : enregistrez le fichier au format .xlsx.');
   }
   const text = await file.text();
   const debut = text.trimStart();
@@ -290,9 +359,9 @@ export function construireApercu(fichier: FichierImport, existants: Person[]): I
   const rows: ImportRow[] = [];
   const toImport: PersonInput[] = [];
 
-  fichier.lignes.forEach(({ display, erreursForme }, index) => {
-    // CSV : +1 en-tête, +1 pour un index humain. JSON : numéro d'entrée.
-    const line = fichier.type === 'csv' ? index + 2 : index + 1;
+  fichier.lignes.forEach(({ display, erreursForme, ligneSource }, index) => {
+    // Excel : ligne réelle de la feuille. CSV : +1 en-tête, +1 pour un index humain. JSON : numéro d’entrée.
+    const line = ligneSource ?? (fichier.type === 'csv' ? index + 2 : index + 1);
     const result = validatePerson({
       nom: display.nom,
       prenom: display.prenom,

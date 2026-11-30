@@ -6,11 +6,13 @@ import { __resetPersonStoreForTests } from '../db/personStore';
 import { __resetRueStoreForTests } from '../db/rueStore';
 import { __resetTourneeStoreForTests } from '../db/tourneeStore';
 import App from '../App';
+import { __resetControleurForTests, initialiserMotDePasseLocal } from '../sync/controleur';
 
 /**
  * Non-régression : le lien « Voir les détails » du bandeau Lecture seule
- * (`#/database/tournees`) doit ouvrir « Gérer les tournées » MÊME quand la
- * page Base de données est déjà affichée, et fonctionner à chaque clic.
+ * (`#/database/tournees`, désormais servi par la page ADMIN) doit ouvrir
+ * « Gérer les tournées » MÊME quand la page ADMIN est déjà affichée, et
+ * fonctionner à chaque clic. Session ADMIN locale ouverte (mot de passe fictif).
  */
 
 function allerA(hash: string) {
@@ -27,12 +29,17 @@ beforeEach(async () => {
   __resetTourneeStoreForTests();
   __resetPersonStoreForTests();
   __resetRueStoreForTests();
+  __resetControleurForTests();
+  localStorage.clear();
+  expect(initialiserMotDePasseLocal('mot-de-passe-local-fictif', 'mot-de-passe-local-fictif')).toEqual({ ok: true });
   window.location.hash = '#/database';
 });
 
 afterEach(() => {
   cleanup();
   window.location.hash = '';
+  localStorage.clear();
+  __resetControleurForTests();
 });
 
 describe('Navigation vers « Gérer les tournées »', () => {
@@ -43,7 +50,7 @@ describe('Navigation vers « Gérer les tournées »', () => {
     allerA('#/database/tournees');
     expect(await screen.findByText('Gérer les tournées')).not.toBeNull();
     // Lien consommé : un nouveau clic changera à nouveau l'adresse.
-    await waitFor(() => expect(window.location.hash).toBe('#/database'));
+    await waitFor(() => expect(window.location.hash).toBe('#/admin'));
     expect(screen.getByText('Gérer les tournées')).not.toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Retour/ }));

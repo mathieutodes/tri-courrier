@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { navigateToEditPerson } from '../App';
-import { deletePersonSynced } from '../db/personStore';
-import { messageErreur } from '../db/messages';
 import type { Person } from '../types/person';
 import { formatReexpeditionPeriode, isReexpeditionActive } from '../utils/reexpedition';
 import { useToday } from '../utils/useToday';
@@ -13,7 +11,6 @@ import {
   PencilIcon,
   PersonIcon,
   SearchIcon,
-  TrashIcon,
   TruckIcon,
 } from './icons';
 
@@ -34,17 +31,11 @@ function fullName(person: Person): string {
 }
 
 export default function SearchResultView({ person, onNewSearch }: Props) {
-  // Menu « ••• » (Modifier / Supprimer) et confirmation de suppression —
-  // purement local à cet écran, aucun nouveau système d'édition/suppression :
-  // « Modifier la fiche » réutilise exactement `navigateToEditPerson` (le
-  // mécanisme déjà utilisé par APPORTER UNE PRÉCISION) et « Supprimer la
-  // fiche » réutilise exactement `deletePersonSynced` (le même mécanisme que
-  // la Base de données, IndexedDB compris — aucune logique dupliquée).
+  // Menu « ••• » : « Modifier la fiche » (même action que APPORTER UNE
+  // PRÉCISION). La suppression est réservée à l'administrateur (page ADMIN,
+  // contrôlée aussi par le serveur) : elle n'apparaît pas ici.
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; right: number } | null>(null);
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
 
   // Ferme le popover avec Échap, où que soit le focus.
@@ -70,24 +61,6 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
       setMenuPos({ top: rect.bottom + 10, right: window.innerWidth - rect.right });
     }
     setMenuOpen(true);
-  }
-
-  async function handleConfirmDelete() {
-    setDeleting(true);
-    setDeleteError(null);
-    try {
-      // v3 : suppression dans la tournée de CETTE fiche uniquement.
-      await deletePersonSynced(person.tourneeId ?? '', person.id);
-      setConfirmDeleteOpen(false);
-      // Ce destinataire n'existe plus : on ne peut plus rester sur son écran
-      // résultat — retour propre à la recherche, exactement comme
-      // NOUVELLE RECHERCHE / "‹ Recherche".
-      onNewSearch();
-    } catch (e) {
-      setDeleteError(messageErreur(e));
-    } finally {
-      setDeleting(false);
-    }
   }
 
   // Réexpédition (V2) : statut recalculé automatiquement au changement de
@@ -290,53 +263,11 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
                 <PencilIcon size={18} />
                 Modifier la fiche
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="result-popover-item danger"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setConfirmDeleteOpen(true);
-                }}
-              >
-                <TrashIcon size={18} />
-                Supprimer la fiche
-              </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Confirmation explicite avant toute suppression — nomme le
-          destinataire concerné, jamais de suppression immédiate. Ne
-          supprime QUE ce destinataire (`deletePersonSynced` ne touche ni
-          aux rues ni aux autres personnes), puis revient à la recherche. */}
-      {confirmDeleteOpen && (
-        <div className="modal-backdrop" onClick={() => setConfirmDeleteOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <p className="modal-text">Supprimer {fullName(person)} ?</p>
-            <p className="hint">Cette action est irréversible.</p>
-            {deleteError && <p className="field-error">{deleteError}</p>}
-            <div className="form-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setConfirmDeleteOpen(false)}
-              >
-                ANNULER
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                disabled={deleting}
-                onClick={() => void handleConfirmDelete()}
-              >
-                SUPPRIMER
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

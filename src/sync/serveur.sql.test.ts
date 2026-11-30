@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { CODE_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
+import { MOT_DE_PASSE_ADMIN_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
 
 /**
  * Tests du SCHÉMA SQL réel (PostgreSQL en mémoire). Chaque « téléphone » est
@@ -9,6 +9,7 @@ import { CODE_TEST, serveurDeTest, type ServeurPglite } from './simulation/serve
 let s: ServeurPglite;
 const TEL1 = '11111111-1111-4111-8111-111111111111';
 const TEL2 = '22222222-2222-4222-8222-222222222222';
+const FACTEUR = '33333333-3333-4333-8333-333333333333';
 const INTRUS = '99999999-9999-4999-8999-999999999999';
 const T1 = 'aaaaaaaa-0000-4000-8000-000000000001';
 const T2 = 'aaaaaaaa-0000-4000-8000-000000000002';
@@ -40,12 +41,29 @@ const creerDest = (id: string, tournee_id: string, extra: Record<string, unknown
 const modifier = (table: string, id: string, avant: Record<string, unknown>, apres: Record<string, unknown>) => ({ op_id: opId(), type: 'modifier', table, id, avant, apres });
 const supprimer = (table: string, id: string) => ({ op_id: opId(), type: 'supprimer', table, id });
 
-async function autoriser(...sessions: string[]) {
-  for (const t of sessions) expect(await s.rpc(t, 'valider_code', [CODE_TEST])).toEqual({ ok: true });
+/** Ouvre une session ADMIN (le téléphone est inscrit au passage). */
+async function connecterAdmin(...sessions: string[]) {
+  for (const t of sessions) {
+    expect(await s.rpc(t, 'admin_ouvrir_session', [MOT_DE_PASSE_ADMIN_TEST])).toMatchObject({ ok: true });
+  }
+}
+
+/** Lien d'inscription créé par l'administrateur TEL1. */
+async function invitation(libelle = 'Téléphone fictif'): Promise<string> {
+  const r = (await s.rpc(TEL1, 'admin_creer_invitation', [libelle])) as { jeton: string };
+  return r.jeton;
+}
+
+/** Inscrit un téléphone de facteur par lien (sans aucun mot de passe). */
+async function inscrire(...sessions: string[]) {
+  for (const t of sessions) {
+    expect(await s.rpc(t, 'inscrire_appareil', [await invitation()])).toEqual({ ok: true });
+  }
 }
 
 async function preparerBase() {
-  await autoriser(TEL1, TEL2);
+  await connecterAdmin(TEL1, TEL2);
+  await inscrire(FACTEUR);
   await lot(TEL1, [creerTournee(T1, 'Tournée 21'), creerTournee(T2, 'Tournée 22'), creerRue(R1, T1, 'Rue Alpha'), creerRue(R2, T2, 'Rue Bravo')]);
 }
 
@@ -60,73 +78,253 @@ beforeEach(async () => {
 describe('Accès : refus par défaut', () => {
   it('sans authentification (rôle anon) : aucune fonction, aucune table', async () => {
     await expect(s.rpc(null, 'changements_depuis', [0, 10], 'anon')).rejects.toThrow(/permission denied/);
-    await expect(s.rpc(null, 'valider_code', [CODE_TEST], 'anon')).rejects.toThrow(/permission denied/);
+    await expect(s.rpc(null, 'inscrire_appareil', ['x'], 'anon')).rejects.toThrow(/permission denied/);
+    await expect(s.rpc(null, 'admin_ouvrir_session', [MOT_DE_PASSE_ADMIN_TEST], 'anon')).rejects.toThrow(/permission denied/);
     await expect(s.requeteClient(null, 'select * from tri.destinataires', 'anon')).rejects.toThrow(/permission denied/);
   });
 
   it('session sans identité : refusée', async () => {
     await expect(s.rpc(null, 'changements_depuis', [0, 10])).rejects.toThrow('session-requise');
-    await expect(s.rpc(null, 'valider_code', [CODE_TEST])).rejects.toThrow('session-requise');
+    await expect(s.rpc(null, 'inscrire_appareil', ['x'])).rejects.toThrow('session-requise');
+    await expect(s.rpc(null, 'admin_ouvrir_session', [MOT_DE_PASSE_ADMIN_TEST])).rejects.toThrow('session-requise');
   });
 
-  it('session anonyme non autorisée (sans code) : aucune donnée', async () => {
+  it('session anonyme non inscrite : aucune donnée', async () => {
     await preparerBase();
     await expect(s.rpc(INTRUS, 'changements_depuis', [0, 10])).rejects.toThrow('acces-refuse');
     await expect(lot(INTRUS, [creerTournee(destId(1), 'Pirate')])).rejects.toThrow('acces-refuse');
-    expect(await s.rpc(INTRUS, 'etat_acces')).toEqual({ session: true, autorise: false });
+    expect(await s.rpc(INTRUS, 'etat_acces')).toEqual({ session: true, autorise: false, admin: false, admin_jusqua: null });
   });
 
-  it('accès direct aux tables impossible, même autorisé', async () => {
+  it('accès direct aux tables et fonctions internes impossible, même inscrit ou admin', async () => {
     await preparerBase();
     for (const sql of [
       'select * from tri.destinataires',
       'select * from tri.config',
+      'select * from tri.invitations',
       "insert into tri.tournees (id, nom, nom_normalise, seq) values (gen_random_uuid(), 'X', 'x', 1)",
-      'update tri.appareils set generation = 999',
-      'select tri.definir_code($$nouveau-code-pirate$$)',
+      "update tri.appareils set admin_jusqua = now() + interval '1 year'",
+      "insert into tri.invitations (jeton_hash, expire_le) values ('x', now() + interval '1 day')",
+      'select tri.definir_mot_de_passe_admin($$mot-de-passe-pirate-2029$$)',
     ]) {
+      await expect(s.requeteClient(FACTEUR, sql)).rejects.toThrow(/permission denied/);
       await expect(s.requeteClient(TEL1, sql)).rejects.toThrow(/permission denied/);
     }
   });
+});
 
-  it('code invalide : refus, essais restants, puis blocage de l’appareil', async () => {
-    for (let i = 4; i >= 0; i--) {
-      expect(await s.rpc(INTRUS, 'valider_code', ['mauvais-code'])).toEqual({ ok: false, raison: 'code-invalide', essais_restants: i });
+describe('Inscription des téléphones par lien individuel', () => {
+  it('lien à usage unique : inscrit le téléphone, puis refusé pour tout autre', async () => {
+    await connecterAdmin(TEL1);
+    const jeton = await invitation('Téléphone 3');
+    expect(jeton).toMatch(/^[0-9a-f]{48}$/);
+    expect(await s.rpc(FACTEUR, 'inscrire_appareil', [jeton])).toEqual({ ok: true });
+    expect(await s.rpc(FACTEUR, 'etat_acces')).toMatchObject({ autorise: true, admin: false });
+    expect(await s.rpc(INTRUS, 'inscrire_appareil', [jeton])).toEqual({ ok: false, raison: 'lien-invalide' });
+    await expect(s.rpc(INTRUS, 'changements_depuis', [0, 10])).rejects.toThrow('acces-refuse');
+  });
+
+  it('lien expiré refusé ; seul le hachage du jeton est conservé', async () => {
+    await connecterAdmin(TEL1);
+    const jeton = await invitation();
+    const [inv] = await s.admin('select jeton_hash from tri.invitations');
+    expect(String(inv.jeton_hash)).not.toContain(jeton);
+    await s.admin(`update tri.invitations set expire_le = now() - interval '1 second'`);
+    expect(await s.rpc(FACTEUR, 'inscrire_appareil', [jeton])).toEqual({ ok: false, raison: 'lien-invalide' });
+  });
+
+  it('validité de 15 minutes', async () => {
+    await connecterAdmin(TEL1);
+    await invitation();
+    const [r] = await s.admin(`select expire_le - cree_le as d from tri.invitations`);
+    expect(String(r.d)).toMatch(/00:15:00|15 min/);
+  });
+
+  it('création de lien réservée à une session administrateur', async () => {
+    await preparerBase();
+    await expect(s.rpc(FACTEUR, 'admin_creer_invitation', ['X'])).rejects.toThrow('admin-requis');
+    await expect(s.rpc(INTRUS, 'admin_creer_invitation', ['X'])).rejects.toThrow('acces-refuse');
+  });
+
+  it('jetons faux : tentatives limitées par appareil, puis globalement', async () => {
+    await connecterAdmin(TEL1);
+    const bon = await invitation();
+    for (let i = 0; i < 5; i++) {
+      expect(await s.rpc(INTRUS, 'inscrire_appareil', [`faux-${i}`])).toEqual({ ok: false, raison: 'lien-invalide' });
     }
-    // Même le BON code est refusé pendant le blocage.
-    expect(await s.rpc(INTRUS, 'valider_code', [CODE_TEST])).toEqual({ ok: false, raison: 'trop-de-tentatives' });
-    expect(await s.rpc(INTRUS, 'etat_acces')).toEqual({ session: true, autorise: false });
+    // Même un VRAI lien est refusé pendant le blocage de cet appareil.
+    expect(await s.rpc(INTRUS, 'inscrire_appareil', [bon])).toEqual({ ok: false, raison: 'trop-de-tentatives' });
+    await s.admin('update tri.config set max_echecs_global = 6');
+    await s.rpc(destId(1), 'inscrire_appareil', ['faux']);
+    expect(await s.rpc(destId(2), 'inscrire_appareil', [bon])).toEqual({ ok: false, raison: 'verrouillage-temporaire' });
   });
 
-  it('limite globale : de nombreuses sessions différentes ne peuvent pas essayer indéfiniment', async () => {
-    await s.admin('update tri.config set max_echecs_global = 3');
-    for (let i = 1; i <= 3; i++) await s.rpc(destId(i), 'valider_code', ['mauvais']);
-    expect(await s.rpc(destId(10), 'valider_code', [CODE_TEST])).toEqual({ ok: false, raison: 'verrouillage-temporaire' });
-  });
-
-  it('renouvellement du code : toutes les sessions sont révoquées immédiatement', async () => {
+  it('retrait d’un téléphone : accès refusé immédiatement ; réinscription possible par nouveau lien', async () => {
     await preparerBase();
-    await s.admin(`select tri.definir_code('nouveau-code-commun-2028')`);
-    await expect(s.rpc(TEL1, 'changements_depuis', [0, 10])).rejects.toThrow('acces-refuse');
-    expect(await s.rpc(TEL1, 'valider_code', [CODE_TEST])).toMatchObject({ ok: false, raison: 'code-invalide' });
-    expect(await s.rpc(TEL1, 'valider_code', ['nouveau-code-commun-2028'])).toEqual({ ok: true });
-    await expect(s.rpc(TEL1, 'changements_depuis', [0, 10])).resolves.toBeDefined();
-  });
-
-  it('appareil inactif depuis plus de 90 jours : autorisation expirée, code redemandé', async () => {
-    await preparerBase();
-    await s.admin(`update tri.appareils set dernier_acces = now() - interval '91 days' where user_id = $1`, [TEL1]);
-    await expect(s.rpc(TEL1, 'changements_depuis', [0, 10])).rejects.toThrow('acces-refuse');
+    await s.rpc(TEL1, 'admin_revoquer_appareil', [FACTEUR]);
+    await expect(s.rpc(FACTEUR, 'changements_depuis', [0, 10])).rejects.toThrow('acces-refuse');
     await expect(s.rpc(TEL2, 'changements_depuis', [0, 10])).resolves.toBeDefined();
-    expect(await s.rpc(TEL1, 'valider_code', [CODE_TEST])).toEqual({ ok: true });
+    await inscrire(FACTEUR);
+    await expect(s.rpc(FACTEUR, 'changements_depuis', [0, 10])).resolves.toBeDefined();
+  });
+
+  it('retrait de tous les autres téléphones : seul l’administrateur qui l’a demandé garde l’accès', async () => {
+    await preparerBase();
+    await s.rpc(TEL1, 'admin_revoquer_tous');
+    await expect(s.rpc(FACTEUR, 'changements_depuis', [0, 10])).rejects.toThrow('acces-refuse');
+    await expect(s.rpc(TEL2, 'changements_depuis', [0, 10])).rejects.toThrow('acces-refuse');
     await expect(s.rpc(TEL1, 'changements_depuis', [0, 10])).resolves.toBeDefined();
   });
 
-  it('code trop court refusé à la configuration ; le code n’est stocké que haché', async () => {
-    await expect(s.admin(`select tri.definir_code('court')`)).rejects.toThrow(/entre 12 et 200/);
-    const [cfg] = await s.admin('select code_hash from tri.config');
-    expect(String(cfg.code_hash)).toMatch(/^\$2a\$10\$/);
-    expect(String(cfg.code_hash)).not.toContain(CODE_TEST);
+  it('liste des téléphones : réservée à l’administrateur, sans aucune donnée personnelle', async () => {
+    await preparerBase();
+    await expect(s.rpc(FACTEUR, 'admin_appareils')).rejects.toThrow('admin-requis');
+    const liste = (await s.rpc(TEL1, 'admin_appareils')) as Record<string, unknown>[];
+    expect(liste).toHaveLength(3);
+    expect(liste.find((a) => a.user_id === FACTEUR)).toMatchObject({ libelle: 'Téléphone fictif', admin: false, revoque: false });
+    expect(liste.find((a) => a.user_id === TEL1)).toMatchObject({ admin: true, actuel: true });
+  });
+
+  it('appareil inactif depuis plus de 90 jours : accès expiré, nouveau lien nécessaire', async () => {
+    await preparerBase();
+    await s.admin(`update tri.appareils set dernier_acces = now() - interval '91 days' where user_id = $1`, [FACTEUR]);
+    await expect(s.rpc(FACTEUR, 'changements_depuis', [0, 10])).rejects.toThrow('acces-refuse');
+    await inscrire(FACTEUR);
+    await expect(s.rpc(FACTEUR, 'changements_depuis', [0, 10])).resolves.toBeDefined();
+  });
+});
+
+describe('Session administrateur', () => {
+  it('premier appareil administrateur : le mot de passe inscrit le téléphone et ouvre 12 h de session', async () => {
+    expect(await s.rpc(TEL1, 'etat_acces')).toMatchObject({ autorise: false, admin: false });
+    const r = (await s.rpc(TEL1, 'admin_ouvrir_session', [MOT_DE_PASSE_ADMIN_TEST])) as { ok: boolean; admin_jusqua: string };
+    expect(r.ok).toBe(true);
+    const duree = Date.parse(r.admin_jusqua) - Date.now();
+    expect(duree).toBeGreaterThan(11.9 * 3600_000);
+    expect(duree).toBeLessThanOrEqual(12 * 3600_000 + 5000);
+    expect(await s.rpc(TEL1, 'etat_acces')).toMatchObject({ autorise: true, admin: true });
+  });
+
+  it('sans mot de passe configuré : aucune session administrateur possible', async () => {
+    await s.admin('update tri.config set admin_hash = null');
+    expect(await s.rpc(TEL1, 'admin_ouvrir_session', ['peu-importe-le-mot-de-passe'])).toEqual({
+      ok: false,
+      raison: 'mot-de-passe-non-configure',
+    });
+  });
+
+  it('mauvais mot de passe : refus, limité par appareil (5 / 15 min) puis globalement', async () => {
+    for (let i = 0; i < 5; i++) {
+      expect(await s.rpc(INTRUS, 'admin_ouvrir_session', ['mauvais-mot-de-passe'])).toEqual({ ok: false, raison: 'mot-de-passe-invalide' });
+    }
+    expect(await s.rpc(INTRUS, 'admin_ouvrir_session', [MOT_DE_PASSE_ADMIN_TEST])).toEqual({ ok: false, raison: 'trop-de-tentatives' });
+    expect(await s.rpc(INTRUS, 'etat_acces')).toMatchObject({ autorise: false, admin: false });
+    await s.admin('update tri.config set max_echecs_admin_global = 6');
+    await s.rpc(destId(1), 'admin_ouvrir_session', ['mauvais']);
+    expect(await s.rpc(destId(2), 'admin_ouvrir_session', [MOT_DE_PASSE_ADMIN_TEST])).toEqual({ ok: false, raison: 'verrouillage-temporaire' });
+  });
+
+  it('mot de passe : 16 caractères minimum, stocké uniquement haché (bcrypt)', async () => {
+    await expect(s.admin(`select tri.definir_mot_de_passe_admin('quinze-caracter')`)).rejects.toThrow(/entre 16 et 200/);
+    const [cfg] = await s.admin('select admin_hash from tri.config');
+    expect(String(cfg.admin_hash)).toMatch(/^\$2a\$12\$/);
+    expect(String(cfg.admin_hash)).not.toContain(MOT_DE_PASSE_ADMIN_TEST);
+  });
+
+  it('changer le mot de passe ferme toutes les sessions administrateur', async () => {
+    await preparerBase();
+    await s.admin(`select tri.definir_mot_de_passe_admin('nouveau-mot-de-passe-fictif-2028')`);
+    expect(await s.rpc(TEL1, 'etat_acces')).toMatchObject({ autorise: true, admin: false });
+    await expect(s.rpc(TEL1, 'admin_creer_invitation', ['X'])).rejects.toThrow('admin-requis');
+  });
+
+  it('déconnexion et expiration : le téléphone reste inscrit mais perd les droits administrateur', async () => {
+    await preparerBase();
+    await s.rpc(TEL1, 'admin_fermer_session');
+    expect(await s.rpc(TEL1, 'etat_acces')).toMatchObject({ autorise: true, admin: false });
+    await s.admin(`update tri.appareils set admin_jusqua = now() - interval '1 second' where user_id = $1`, [TEL2]);
+    await expect(s.rpc(TEL2, 'admin_appareils')).rejects.toThrow('admin-requis');
+    await expect(s.rpc(TEL2, 'changements_depuis', [0, 10])).resolves.toBeDefined();
+  });
+});
+
+describe('Permissions imposées par le serveur, opération par opération', () => {
+  it('facteur : crée et modifie des destinataires (remarque, réexpédition)', async () => {
+    await preparerBase();
+    const [c] = await lot(FACTEUR, [creerDest(destId(1), T1)]);
+    expect(c.statut).toBe('applique');
+    const [m] = await lot(FACTEUR, [
+      modifier('destinataires', destId(1), { remarque: null }, { remarque: 'Boîte au fond de la cour' }),
+      modifier('destinataires', destId(1), { reexpedition: false, reexpedition_debut: null, reexpedition_fin: null }, { reexpedition: true, reexpedition_debut: '2027-01-01', reexpedition_fin: '2027-02-01' }),
+    ]);
+    expect(m.statut).toBe('applique');
+  });
+
+  it('facteur : suppressions, tournées et rues refusées (admin-requis), conflit enregistré, rien appliqué', async () => {
+    await preparerBase();
+    await lot(TEL1, [creerDest(destId(1), T1)]);
+    const res = await lot(FACTEUR, [
+      supprimer('destinataires', destId(1)),
+      creerTournee(destId(60), 'Tournée pirate'),
+      modifier('tournees', T1, { nom: 'Tournée 21' }, { nom: 'Renommée' }),
+      creerRue(destId(61), T1, 'Rue pirate'),
+      supprimer('tournees', T2),
+      creerDest(destId(2), T1),
+    ]);
+    expect(res.map((r) => r.statut)).toEqual(['refuse', 'refuse', 'refuse', 'refuse', 'refuse', 'applique']);
+    expect(res.slice(0, 5).every((r) => r.message === 'admin-requis')).toBe(true);
+    // La ligne serveur renvoyée permet au téléphone de revenir à l'état réel.
+    expect(res[0].ligne).toMatchObject({ id: destId(1), nom: 'FICTIF' });
+    const [d] = await s.admin(`select supprime_le from tri.destinataires where id = $1`, [destId(1)]);
+    expect(d.supprime_le).toBeNull();
+    const [t] = await s.admin(`select nom from tri.tournees where id = $1`, [T1]);
+    expect(t.nom).toBe('Tournée 21');
+    const [n] = await s.admin(`select count(*)::int as n from tri.conflits where message = 'admin-requis'`);
+    expect(n.n).toBe(5);
+  });
+
+  it('opération préparée HORS CONNEXION pendant une session admin expirée depuis : refusée à l’envoi', async () => {
+    await preparerBase();
+    await lot(TEL2, [creerDest(destId(1), T1)]);
+    // TEL2 était admin au moment de la suppression (hors connexion)…
+    const op = supprimer('destinataires', destId(1));
+    // … mais sa session a expiré avant le retour du réseau.
+    await s.admin(`update tri.appareils set admin_jusqua = now() - interval '1 minute' where user_id = $1`, [TEL2]);
+    const [r] = await lot(TEL2, [op]);
+    expect(r).toMatchObject({ statut: 'refuse', message: 'admin-requis' });
+    // Le refus n'est pas définitif : renvoyée depuis une session valide, elle s'applique.
+    await connecterAdmin(TEL2);
+    const [r2] = await lot(TEL2, [op]);
+    expect(r2.statut).toBe('applique');
+  });
+
+  it('corbeille, restauration et autorisation de suppression massive : administrateur uniquement', async () => {
+    await preparerBase();
+    await expect(s.rpc(FACTEUR, 'corbeille', [T1])).rejects.toThrow('admin-requis');
+    await expect(s.rpc(FACTEUR, 'restaurer', ['destinataires', destId(1)])).rejects.toThrow('admin-requis');
+    await expect(s.rpc(FACTEUR, 'autoriser_suppression_massive', [T1, 30])).rejects.toThrow('admin-requis');
+  });
+});
+
+describe('Alerte d’activité anormale (non bloquante)', () => {
+  it('au-delà du seuil, le téléphone apparaît dans les alertes, sans être bloqué', async () => {
+    await preparerBase();
+    await s.admin('update tri.config set seuil_alerte_modifications = 10');
+    const res = await lot(FACTEUR, Array.from({ length: 12 }, (_, i) => creerDest(destId(i + 1), T1)));
+    expect(res.every((r) => r.statut === 'applique')).toBe(true);
+    const alertes = (await s.rpc(TEL1, 'admin_alertes')) as Record<string, unknown>[];
+    expect(alertes).toEqual([{ user_id: FACTEUR, libelle: 'Téléphone fictif', nombre: 12 }]);
+    // Toujours autorisé à travailler.
+    expect((await lot(FACTEUR, [creerDest(destId(50), T1)]))[0].statut).toBe('applique');
+  });
+
+  it('en dessous du seuil : aucune alerte ; les modifications administrateur ne comptent pas', async () => {
+    await preparerBase();
+    await s.admin('update tri.config set seuil_alerte_modifications = 10');
+    await lot(FACTEUR, Array.from({ length: 5 }, (_, i) => creerDest(destId(i + 1), T1)));
+    await lot(TEL1, Array.from({ length: 30 }, (_, i) => creerDest(destId(i + 100), T1)));
+    expect(await s.rpc(TEL1, 'admin_alertes')).toEqual([]);
+    await expect(s.rpc(FACTEUR, 'admin_alertes')).rejects.toThrow('admin-requis');
   });
 });
 

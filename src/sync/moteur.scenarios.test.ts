@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { CODE_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
+import { MOT_DE_PASSE_ADMIN_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
 import { Telephone, uuid } from './test/simulation';
 
 /**
@@ -15,7 +15,7 @@ let R1 = '';
 
 async function nouveauTelephone(): Promise<Telephone> {
   const t = new Telephone(s, uuid('a'));
-  expect(await t.reseau.validerCode(CODE_TEST)).toEqual({ ok: true });
+  expect(await t.reseau.ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST)).toMatchObject({ ok: true });
   return t;
 }
 
@@ -274,7 +274,7 @@ describe('Suppressions massives', () => {
 
   it('cumul sur plusieurs lots : le serveur exige une confirmation', async () => {
     const C = new Telephone(s, uuid('a'), { suppressions: 1000, pourcentage: 100, minimumPourcentage: 1000 });
-    expect(await C.reseau.validerCode(CODE_TEST)).toEqual({ ok: true });
+    expect(await C.reseau.ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST)).toMatchObject({ ok: true });
     await C.sync();
     await s.admin('update tri.config set seuil_pourcentage = 100');
     for (let lot = 0; lot < 5; lot++) {
@@ -354,15 +354,60 @@ describe('Importations', () => {
   }, 60000);
 });
 
-describe('Accès révoqué (code renouvelé)', () => {
-  it('synchronisation suspendue, données et modifications locales conservées, reprise avec le nouveau code', async () => {
-    await s.admin(`select tri.definir_code('nouveau-code-fictif-2028')`);
-    A.depot.modifier(D1, { remarque: 'En attente de code' });
+describe('Accès retiré à un téléphone', () => {
+  it('synchronisation suspendue, données et modifications locales conservées, reprise après réinscription', async () => {
+    await B.reseau.revoquerAppareil(A.session);
+    A.depot.modifier(D1, { remarque: 'En attente de réinscription' });
     await A.sync();
     expect(A.moteur.etat).toMatchObject({ statut: 'acces-requis', enAttente: 1 });
-    expect(A.depot.destinataire(D1)?.remarque).toBe('En attente de code');
-    expect(await A.reseau.validerCode('nouveau-code-fictif-2028')).toEqual({ ok: true });
+    expect(A.depot.destinataire(D1)?.remarque).toBe('En attente de réinscription');
+    const { jeton } = await B.reseau.creerInvitation('Téléphone A');
+    expect(await A.reseau.inscrireAppareil(jeton)).toEqual({ ok: true });
     await A.sync();
-    expect(await s.admin('select remarque from tri.destinataires where id = $1', [D1])).toEqual([{ remarque: 'En attente de code' }]);
+    expect(await s.admin('select remarque from tri.destinataires where id = $1', [D1])).toEqual([
+      { remarque: 'En attente de réinscription' },
+    ]);
   });
 });
+
+describe('Téléphone de facteur (sans session administrateur)', () => {
+  let F: Telephone;
+
+  beforeEach(async () => {
+    F = new Telephone(s, uuid('a'));
+    const { jeton } = await A.reseau.creerInvitation('Facteur fictif');
+    expect(await F.reseau.inscrireAppareil(jeton)).toEqual({ ok: true });
+    await F.sync();
+  });
+
+  it('ajoute et modifie des destinataires normalement', async () => {
+    expect(F.depot.destinataire(D1)).toBeDefined();
+    F.depot.modifier(D1, { remarque: 'Remarque du facteur' });
+    await F.sync();
+    expect(F.moteur.etat.statut).toBe('synchronise');
+    expect(await s.admin('select remarque from tri.destinataires where id = $1', [D1])).toEqual([
+      { remarque: 'Remarque du facteur' },
+    ]);
+  });
+
+  it('suppression mise en attente hors connexion : refusée par le serveur, fiche rétablie, anomalie notée', async () => {
+    F.depot.supprimer(D1);
+    await F.sync();
+    expect(await serveurCompte('tri.destinataires where id = $1 and supprime_le is null', [D1])).toBe(1);
+    expect(F.depot.destinataire(D1)).toBeDefined();
+    const conflits = await F.moteur.historiqueConflits();
+    expect(conflits.some((c) => c.enregistrementId === D1 && /administrateur/.test(c.message ?? ''))).toBe(true);
+    // Rien n'est renvoyé en boucle.
+    await F.sync();
+    expect(F.moteur.etat.enAttente).toBe(0);
+  });
+
+  it('session admin expirée entre la saisie hors connexion et l’envoi : suppression refusée', async () => {
+    await s.admin(`update tri.appareils set admin_jusqua = now() - interval '1 minute' where user_id = $1`, [A.session]);
+    A.depot.supprimer(D1);
+    await A.sync();
+    expect(await serveurCompte('tri.destinataires where id = $1 and supprime_le is null', [D1])).toBe(1);
+    expect(A.depot.destinataire(D1)).toBeDefined();
+  });
+});
+

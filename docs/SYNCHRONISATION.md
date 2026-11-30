@@ -1,4 +1,4 @@
-# Synchronisation Supabase : architecture (accès commun)
+# Synchronisation Supabase : architecture (inscription des téléphones et ADMIN)
 
 Statut : **préparé et testé localement, non connecté**. Aucun projet Supabase
 n'existe et aucune donnée réelle n'est envoyée. La mise en service attend la
@@ -6,41 +6,84 @@ validation de l'employeur.
 
 ## 1. Principes
 
-- **Une seule application, identique pour tous.** Pas de compte individuel,
-  pas de profil, pas d'inscription, pas de gestion d'utilisateurs.
-- **Une base centrale** contenant toutes les tournées. Tout facteur autorisé
-  peut lire et modifier toutes les tournées. La tournée active reste une
-  préférence locale à chaque téléphone.
+- **Facteurs : rien à saisir.** Pas de compte, pas d'identifiant, pas de mot
+  de passe. Chaque téléphone est inscrit une seule fois par l'administrateur.
+- **Une base centrale, toutes les tournées communes.** Plus de notion de
+  tournée « locale » ou « partagée » : la synchronisation est transparente. La
+  tournée active reste une préférence locale à chaque téléphone.
+- **Interface facteur minimale :** recherche, choix de la tournée, ajout et
+  modification des destinataires (remarques, réexpéditions).
+- **Page ADMIN** (bouton discret de l'accueil, mot de passe, session de 12 h) :
+  destinataires (dont suppressions), import xlsx/CSV/JSON, export, tournées,
+  rues, sauvegardes et restaurations, téléphones, alertes, anomalies, outil de
+  migration.
 - **Hors connexion d'abord.** L'application lit et écrit toujours dans son
   IndexedDB locale. La synchronisation est un rapprochement en arrière-plan,
   jamais une condition pour travailler.
 
-## 2. Accès commun
+## 2. Inscription des téléphones et session administrateur
 
 | Élément | Mise en œuvre |
 |---|---|
 | Identité technique du téléphone | Session **anonyme** Supabase (« Anonymous sign-ins »), créée automatiquement : invisible, sans e-mail ni nom |
-| Autorisation | **Code commun** saisi une fois (`public.valider_code`), vérifié côté serveur contre un **hachage bcrypt** (le code n'est jamais stocké en clair) |
-| Session mémorisée | Jeton de rafraîchissement Supabase conservé par le téléphone : le code n'est pas redemandé chaque jour |
-| Limitation des tentatives | 5 échecs par téléphone en 15 min ; 100 échecs au total en 1 h (verrouillage temporaire). À compléter par la limite de création de sessions anonymes de Supabase et, si besoin, un CAPTCHA Cloudflare Turnstile (gratuit) |
-| Renouvellement | `select tri.definir_code('…');` dans l'éditeur SQL Supabase : **tous** les téléphones sont révoqués immédiatement |
-| Inactivité | Un téléphone qui n'a pas contacté le serveur depuis 90 jours (`duree_inactivite_max`) perd son autorisation |
-| Secrets | Seules l'URL et la clé « anon » (publiques par conception) sont dans l'application. Aucune clé `service_role`, aucun code d'accès dans le code source |
+| Inscription d'un téléphone | **Lien individuel** créé dans ADMIN › Téléphones (`public.admin_creer_invitation`) : **usage unique**, valable **15 minutes**. Le jeton n'est renvoyé qu'une fois ; seul son **hachage SHA-256** est conservé. Ouvert sur le téléphone (`#/inscription/<jeton>`), il l'inscrit (`public.inscrire_appareil`) puis disparaît de l'adresse. Sans réseau, le lien est gardé et l'inscription se fait au retour de la connexion |
+| QR code | Non affiché : il faudrait une dépendance supplémentaire, non validée. Le lien peut être copié ou partagé (feuille de partage du téléphone) |
+| Mot de passe administrateur | **16 caractères minimum**, défini uniquement dans l'éditeur SQL (`tri.definir_mot_de_passe_admin`), stocké en **bcrypt** (coût 12), vérifié par le serveur. Le changer ferme toutes les sessions administrateur |
+| Session administrateur | **12 heures** (`duree_session_admin`), liée au téléphone. Bouton « Se déconnecter » dans ADMIN |
+| Premier appareil administrateur | Ouvrir la session ADMIN avec le mot de passe **inscrit** le téléphone (aucun lien nécessaire) : voir la procédure ci-dessous |
+| Limitation des tentatives | Mot de passe : 5 échecs par téléphone en 15 min, 20 au total en 1 h. Liens : 5 échecs par téléphone en 15 min, 100 au total en 1 h. Un vrai lien/mot de passe est refusé pendant le blocage |
+| Retrait d'accès | ADMIN › Téléphones : retirer un téléphone, ou tous les autres d'un coup. Effet immédiat côté serveur |
+| Inactivité | Un téléphone qui n'a pas contacté le serveur depuis 90 jours perd son inscription (nouveau lien nécessaire) |
+| Alerte d'activité | Un téléphone **non administrateur** qui dépasse 200 modifications acceptées en une heure environ apparaît dans ADMIN › Téléphones. **Jamais bloquant** (seuil réglable) |
+| Secrets | Seules l'URL et la clé « anon » (publiques par conception) sont dans l'application. Aucune clé `service_role`, aucun mot de passe dans le code source |
 
-**Limites acceptées :** il n'est pas possible de révoquer un seul facteur
-(il faut changer le code pour tous), ni d'attribuer une modification à une
-personne. Un attaquant qui épuise volontairement les tentatives peut bloquer
-temporairement **l'ajout de nouveaux téléphones**. Les téléphones déjà
-autorisés ne sont pas affectés.
+**Procédure d'initialisation du premier appareil administrateur**
+
+1. Dans l'éditeur SQL Supabase (accès réservé au propriétaire du projet) :
+   `select tri.definir_mot_de_passe_admin('…16 caractères minimum…');`
+   Le mot de passe est choisi hors de l'application et n'est jamais transmis
+   par message.
+2. Sur le téléphone de l'administrateur : ouvrir l'application, bouton
+   **ADMIN**, saisir le mot de passe (réseau requis). Le téléphone est inscrit
+   et la session ouverte pour 12 h.
+3. ADMIN › Téléphones : créer un lien par téléphone de facteur et l'ouvrir sur
+   ce téléphone (en main propre de préférence). Un lien intercepté ne sert
+   qu'une fois et expire en 15 min ; un téléphone inconnu se retire en un geste.
+
+Tant qu'aucun mot de passe n'est défini, **aucune** session administrateur
+n'est possible (`mot-de-passe-non-configure`).
+
+**Mode local (aucun serveur)** : la page ADMIN est protégée par un mot de passe
+**local** (12 caractères minimum), créé à la première ouverture sans modifier
+aucune donnée. Seul un hachage salé et itéré (SHA-256 ×20 000) est conservé
+dans le stockage du navigateur ; session de 12 h. **Ce n'est pas une sécurité
+serveur** : c'est une protection d'affichage contre l'ouverture par mégarde.
+En cas d'oubli, supprimer la clé `tri-courrier.admin-local.v1` du stockage
+local du site (outils de développement de Safari/Chrome) permet d'en créer un
+nouveau : aucune donnée n'est touchée.
 
 ## 3. Serveur (`supabase/migrations/0001_tri_courrier.sql`)
 
 - **Refus par défaut :**
   - toutes les tables sont dans le schéma privé `tri`, non exposé par l'API ;
   - RLS est activé sans aucune règle, et aucun droit n'est accordé ;
-  - les seules entrées sont 8 fonctions `public.*`, réservées au rôle
-    `authenticated`, qui vérifient l'autorisation **à chaque appel** ;
+  - les seules entrées sont 15 fonctions `public.*`, réservées au rôle
+    `authenticated`, qui vérifient l'inscription (et, pour l'administration,
+    la session ADMIN) **à chaque appel** ;
   - l'exécution accordée par défaut à `anon` est retirée.
+- **Permissions imposées par le serveur, opération par opération :**
+  - facteurs : lecture de tout, création et modification des destinataires ;
+  - réservé à une session ADMIN valide : **toute suppression** (même d'une
+    seule fiche), création/modification des **tournées** et des **rues**,
+    corbeille, restauration, autorisation de suppression massive, liens
+    d'inscription, liste et retrait des téléphones, alertes ;
+  - le contrôle a lieu **au moment de l'application**, donc aussi pour une
+    opération préparée **hors connexion** : une suppression saisie pendant une
+    session ADMIN expirée depuis est refusée (`admin-requis`). Le refus est
+    noté dans `tri.conflits` mais n'est pas définitif : renvoyée depuis une
+    session valide, l'opération s'applique ;
+  - sur le téléphone, une opération refusée pour ce motif **rétablit** la
+    version du serveur (rien ne disparaît) et l'anomalie est consultable.
 - **Métadonnées serveur :** `version`, `seq`, `cree_le` et `modifie_le` sont
   fixés par des déclencheurs ; les valeurs envoyées par un client sont ignorées.
 - **Curseur fiable :** la séquence serveur `seq`. Les écritures sont
@@ -70,7 +113,7 @@ autorisés ne sont pas affectés.
     appliquée à partir de 5 suppressions) ;
   - **cumul** sur 24 h, sur tous les lots et tous les téléphones ;
   - au-delà, il faut un jeton d'autorisation à usage unique, valable 10 min,
-    demandé après confirmation par l'utilisateur.
+    demandé après confirmation par l'administrateur (seul autorisé à supprimer).
 - **Cloisonnement imposé par la base :** une clé étrangère composée
   `(rue_id, tournee_id)` interdit les relations entre tournées. Un
   destinataire ne peut pas changer de tournée. Les noms de tournée sont
@@ -81,7 +124,10 @@ autorisés ne sont pas affectés.
 **Administration** (éditeur SQL Supabase, aucune interface dans l'application) :
 
 ```sql
-select tri.definir_code('nouveau code commun (12 caractères minimum)');
+select tri.definir_mot_de_passe_admin('mot de passe de 16 caractères minimum');
+update tri.config set duree_session_admin = '12 hours';
+update tri.config set duree_invitation = '15 minutes';
+update tri.config set seuil_alerte_modifications = 200;  -- alerte, jamais bloquante
 update tri.config set corbeille_jours = 30;           -- durée de la corbeille
 update tri.config set seuil_suppressions = 20, seuil_pourcentage = 10;
 update tri.config set duree_inactivite_max = '90 days';
@@ -103,9 +149,12 @@ update tri.config set duree_inactivite_max = '90 days';
     envoyée ;
   - un refus du serveur garde la saisie locale, la note dans l'historique et
     ne la renvoie pas en boucle.
-- **Première liaison :** les tournées déjà présentes sur le téléphone restent
-  **locales**. Rien n'est envoyé ni fusionné automatiquement. Un téléphone
-  vierge ne supprime jamais rien.
+- **Première liaison :** les tournées déjà présentes sur le téléphone ne sont
+  **jamais** envoyées ni fusionnées automatiquement. Seul l'administrateur peut
+  les envoyer, avec l'outil de migration. Une tournée jamais envoyée et
+  **vide** (ex. « Tournée principale » créée à l'installation) est simplement
+  masquée dès qu'une tournée commune existe ; elle n'est pas supprimée. Un
+  téléphone vierge ne supprime jamais rien.
 - **Suppressions massives :**
   - à l'envoi, confirmation exigée, puis copie de sécurité locale avant envoi ;
   - à la réception, copie de sécurité locale vérifiée **avant** application.
@@ -127,53 +176,66 @@ update tri.config set duree_inactivite_max = '90 days';
   `fetch` directs, sans dépendance.
 - **simule** (développement uniquement) : `VITE_SYNC_MODE=simule npm run dev`.
   - Serveur simulé dans le navigateur (vrai schéma SQL, PGlite), persistant.
-  - Code commun de test : `code-commun-fictif-2027`.
+  - Mot de passe administrateur de test (fictif) : `admin-fictif-2027-tri-courrier`.
+  - Base simulée : `idb://tri-courrier-serveur-simule-v2` (l'ancienne base du
+    modèle « code commun » est laissée intacte).
   - Un seul appareil : rien n'est réellement partagé.
   - Jamais inclus dans la version publiée (vérifié sur `dist/`).
 
 **Écrans :**
-- **Accès commun :** titre, champ du code, VALIDER. Aucun nom, aucun e-mail.
-  Le lien « Continuer sans synchronisation » donne accès aux tournées locales
-  du téléphone.
-- **Indicateur discret** sur l'accueil, à gauche du bouton Base de données.
-  Il distingue synchronisé, en cours, hors connexion, en attente, erreur,
-  conflit, accès requis et confirmation requise. Un appui ouvre le détail
-  (date de dernière synchronisation, synchronisation manuelle, code,
-  anomalies, partage).
-- **Gérer les tournées :** badges « PARTAGÉE » / « LOCALE » et section
-  Synchronisation.
-- **Partager des tournées :**
-  - choix explicite, puis aperçu (comptes, références de rue invalides,
-    conflits de nom à renommer) ;
-  - copie de sécurité locale vérifiée, puis envoi ;
-  - les anciens identifiants non conformes sont ré-identifiés atomiquement,
-    relations comprises.
+- **Accueil (facteurs) :** recherche, sélecteur de tournée, bouton **+**
+  (ajout), indicateur discret de synchronisation et bouton **ADMIN** discret.
+  Fiche facteur : `#/fiche/nouvelle` et `#/fiche/<id>` (« APPORTER UNE
+  PRÉCISION »). Aucune suppression côté facteur.
+- **Téléphone non inscrit ou retiré, sans donnée propre :** simple
+  explication (demander un lien), aucune saisie demandée.
+- **Indicateur discret** de synchronisation : synchronisé, en cours, hors
+  connexion, en attente, erreur, conflit, téléphone non inscrit, confirmation
+  requise. Un appui ouvre le détail (dernière synchronisation, modifications en
+  attente, synchronisation manuelle, accès aux anomalies dans ADMIN).
+- **ADMIN** (`#/admin`, mot de passe) : bandeau de session (fin, « Se
+  déconnecter ») ; destinataires (recherche, filtre, modification, suppression
+  individuelle et collective) ; tournées (création, renommage, suppression
+  sécurisée) ; rues ; import **xlsx**, CSV, JSON avec choix de la tournée ;
+  exports ; sauvegarde et restauration ; Téléphones et alertes ; Anomalies ;
+  **Envoyer au serveur les données de ce téléphone**.
+- **Outil de migration** (ADMIN, exceptionnel) : choix, aperçu (comptes,
+  références de rue invalides, conflits de nom à renommer), copie de sécurité
+  locale vérifiée, confirmation explicite, puis envoi. Les anciens
+  identifiants non conformes sont ré-identifiés atomiquement.
 - **Anomalies :**
   - suppressions massives : confirmer, ou annuler en rétablissant les fiches ;
   - noms de tournée déjà utilisés : renommer, réessayer ;
   - références de rue invalides : retirer la rue ;
-  - refus du serveur : réessayer ;
+  - refus du serveur (dont « réservé à l'administrateur ») : réessayer ;
   - conflits : valeur retenue et valeur écartée, possibilité de rétablir la
     valeur écartée ;
   - fiches supprimées ailleurs : les recréer ;
   - historique consultable.
 
+**Import Excel :** bibliothèque `read-excel-file` (chargée seulement au moment
+d'un import). Première feuille, première ligne = en-têtes (mêmes noms que le
+CSV, accents et majuscules tolérés). Dates converties en `AAAA-MM-JJ`, cases
+VRAI en « oui », puis **même validation** que le CSV (aperçu, doublons,
+numéros de ligne réels de la feuille). Les anciens `.xls` sont refusés avec
+explication.
+
 ## 6. Verrouillage, hors connexion et perte de téléphone
 
 - **Travail quotidien :** jamais dépendant du serveur. Les données
   téléchargées restent utilisables hors connexion sans limite de durée.
-- **Révocation** (code renouvelé, session expirée ou appareil inactif plus de
+- **Retrait d'accès** (téléphone retiré dans ADMIN, ou inactif plus de
   90 jours) :
-  - dès que le serveur la signale, les tournées **partagées** sont
+  - dès que le serveur le signale, les tournées **communes** sont
     **verrouillées** (masquées), et ce verrouillage est mémorisé : il persiste
     au redémarrage, même hors connexion ;
-  - les tournées locales restent utilisables ;
+  - les données propres au téléphone (jamais envoyées) restent utilisables ;
   - aucune donnée ni modification en attente n'est supprimée : tout est envoyé
-    après saisie du nouveau code.
+    après réinscription par un nouveau lien.
 - **Simple absence de réseau :** **jamais** de verrouillage.
 - **Limites de la protection locale sur iPhone :**
   - un téléphone **qui reste hors connexion** après une révocation ne peut pas
-    l'apprendre : ses données partagées restent visibles jusqu'à sa prochaine
+    l'apprendre : ses données communes restent visibles jusqu'à sa prochaine
     connexion au serveur ;
   - les données sont stockées en clair dans le stockage du navigateur (non
     chiffrées par l'application). Elles sont protégées uniquement par le code
@@ -185,8 +247,8 @@ update tri.config set duree_inactivite_max = '90 days';
     les lire ;
   - aucun effacement à distance n'est possible sans gestion de flotte (MDM).
 - **Recommandé :** code de déverrouillage, Face ID et verrouillage
-  automatique court sur chaque téléphone ; renouveler le code commun dès la
-  perte d'un téléphone.
+  automatique court sur chaque téléphone ; retirer l'accès du téléphone dans
+  ADMIN dès sa perte.
 
 ## 7. Hébergement à 0 €
 
@@ -204,9 +266,16 @@ update tri.config set duree_inactivite_max = '90 days';
 ## 8. Tests (`src/sync`)
 
 - `serveur.sql.test.ts` : le **vrai SQL** dans PostgreSQL en mémoire (PGlite).
-  - Accès : sans authentification, rôle `anon`, session non autorisée, code
-    invalide, limitation des tentatives, révocation par renouvellement du code,
-    expiration pour inactivité, accès direct aux tables.
+  - Accès : sans authentification, rôle `anon`, session non inscrite, accès
+    direct aux tables et fonctions internes.
+  - Inscription : lien à usage unique, expiration, hachage seul, limitation
+    des tentatives, retrait d'un téléphone ou de tous, inactivité.
+  - Session ADMIN : premier appareil, 12 h, mot de passe ≥ 16 caractères en
+    bcrypt, tentatives limitées, déconnexion et expiration.
+  - Permissions par opération : facteur autorisé sur les destinataires,
+    refusé (`admin-requis`) pour suppressions, tournées et rues, y compris
+    pour une opération préparée hors connexion pendant une session expirée.
+  - Alerte d'activité non bloquante.
   - Règles serveur : métadonnées, curseur, fusion, réexpédition atomique,
     cloisonnement, suppressions logiques, corbeille et pierres tombales,
     garde-fou (y compris cumulé), idempotence.
@@ -215,7 +284,8 @@ update tri.config set duree_inactivite_max = '90 days';
   pertes de réseau, réponses perdues, redémarrages et arrêts brutaux,
   suppressions concurrentes, suppressions massives (y compris cumulées),
   téléphone vierge, première liaison, cloisonnement, import de 600 fiches,
-  code renouvelé.
+  téléphone retiré puis réinscrit, téléphone de facteur (suppression hors
+  connexion refusée et fiche rétablie).
 - `adaptateursIndexedDB.test.ts` : bout en bout avec la vraie base IndexedDB
   de l'application.
 - `planificateur.test.ts` : déclencheurs automatiques.

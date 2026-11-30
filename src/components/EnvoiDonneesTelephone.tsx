@@ -1,13 +1,7 @@
 import { useState } from 'react';
 import { messageErreur } from '../db/messages';
 import { renommerTournee, useTourneesState } from '../db/tourneeStore';
-import {
-  apercuPartage,
-  demanderCode,
-  partagerTournees,
-  useEtatControleur,
-  type ApercuPartage,
-} from '../sync/controleur';
+import { apercuEnvoi, envoyerDonneesTelephone, useEtatControleur, type ApercuEnvoi } from '../sync/controleur';
 import { BackIcon } from './icons';
 
 interface Props {
@@ -19,26 +13,27 @@ function pluriel(n: number, mot: string): string {
 }
 
 /**
- * PARTAGE EXPLICITE des tournées locales (jamais automatique) : choix,
- * aperçu (comptes, références de rue invalides, conflits de nom), puis
- * copie de sécurité locale vérifiée AVANT l'envoi.
+ * OUTIL DE MIGRATION EXCEPTIONNEL (ADMIN) : envoyer au serveur les tournées
+ * présentes sur CE téléphone avant son inscription. Jamais automatique :
+ * choix, aperçu (comptes, références de rue invalides, conflits de nom),
+ * copie de sécurité locale vérifiée, puis confirmation explicite.
  */
-export default function PartageTournees({ onBack }: Props) {
+export default function EnvoiDonneesTelephone({ onBack }: Props) {
   const sync = useEtatControleur();
   const { tournees } = useTourneesState();
   const [choix, setChoix] = useState<Set<string>>(new Set());
-  const [apercu, setApercu] = useState<ApercuPartage[] | null>(null);
+  const [apercu, setApercu] = useState<ApercuEnvoi[] | null>(null);
   const [renommage, setRenommage] = useState<Record<string, string>>({});
   const [confirmation, setConfirmation] = useState(false);
   const [busy, setBusy] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
-  const locales = tournees.filter((t) => sync.tourneesNonPartagees.includes(t.id));
+  const candidates = tournees.filter((t) => sync.donneesNonEnvoyees.includes(t.id));
 
   async function calculerApercu(ids = [...choix]) {
     setErreur(null);
-    setApercu(ids.length > 0 ? await apercuPartage(ids) : null);
+    setApercu(ids.length > 0 ? await apercuEnvoi(ids) : null);
   }
 
   function basculer(id: string) {
@@ -59,16 +54,16 @@ export default function PartageTournees({ onBack }: Props) {
     }
   }
 
-  async function partager() {
+  async function envoyer() {
     setBusy(true);
     setErreur(null);
     try {
       const noms = apercu?.map((a) => `« ${a.tournee.nom} »`).join(', ') ?? '';
-      await partagerTournees([...choix]);
+      await envoyerDonneesTelephone([...choix]);
       setConfirmation(false);
       setChoix(new Set());
       setApercu(null);
-      setMessage(`Partage lancé : ${noms}. Une copie de sécurité a été enregistrée sur ce téléphone.`);
+      setMessage(`Envoi lancé : ${noms}. Une copie de sécurité a été enregistrée sur ce téléphone.`);
     } catch (e) {
       setConfirmation(false);
       setErreur(e instanceof Error ? e.message : messageErreur(e));
@@ -86,13 +81,13 @@ export default function PartageTournees({ onBack }: Props) {
           <BackIcon size={20} />
           <span>Retour</span>
         </button>
-        <span className="appbar-title">Partager des tournées</span>
+        <span className="appbar-title">Envoyer les données de ce téléphone</span>
       </header>
       <div className="screen-body">
         <p className="etat-base-ligne">
-          Les tournées de ce téléphone ne sont jamais envoyées automatiquement. Choisissez celles à
-          partager avec l’équipe : elles deviendront consultables et modifiables par tous. Les
-          autres tournées ne sont pas modifiées.
+          Outil de migration exceptionnel : les tournées enregistrées sur ce téléphone AVANT son
+          inscription ne sont jamais envoyées automatiquement. Choisissez celles à envoyer au
+          serveur : elles deviendront communes à toute l’équipe. Rien n’est remplacé.
         </p>
         {message && <div className="toast">{message}</div>}
         {erreur && (
@@ -101,22 +96,17 @@ export default function PartageTournees({ onBack }: Props) {
           </p>
         )}
 
-        {sync.acces !== 'autorise' ? (
-          <div className="form-card card">
-            <p className="etat-base-ligne">Saisissez d’abord le code commun.</p>
-            <button type="button" className="btn btn-primary btn-block" onClick={demanderCode}>
-              SAISIR LE CODE COMMUN
-            </button>
-          </div>
+        {sync.acces !== 'inscrit' ? (
+          <p className="hint">Ce téléphone doit d’abord être inscrit.</p>
         ) : !sync.relie ? (
           <p className="hint">Première synchronisation en cours…</p>
-        ) : locales.length === 0 ? (
-          <p className="hint">Toutes les tournées de ce téléphone sont déjà partagées.</p>
+        ) : candidates.length === 0 ? (
+          <p className="hint">Aucune donnée de ce téléphone en attente d’envoi.</p>
         ) : (
           <>
             <div className="form-card card">
-              <span className="form-card-title">Tournées locales</span>
-              {locales.map((t) => (
+              <span className="form-card-title">Tournées de ce téléphone</span>
+              {candidates.map((t) => (
                 <label key={t.id} className="checkbox-row checkbox-row-neutral">
                   <input type="checkbox" checked={choix.has(t.id)} onChange={() => basculer(t.id)} />
                   <span>{t.nom}</span>
@@ -150,8 +140,7 @@ export default function PartageTournees({ onBack }: Props) {
                     {a.conflitNom && (
                       <div className="field">
                         <span className="field-error">
-                          Une tournée partagée porte déjà ce nom : renommez cette tournée avant de la
-                          partager.
+                          Une tournée du serveur porte déjà ce nom : renommez cette tournée avant l’envoi.
                         </span>
                         <input
                           className="input"
@@ -172,7 +161,7 @@ export default function PartageTournees({ onBack }: Props) {
                   disabled={bloque || busy}
                   onClick={() => setConfirmation(true)}
                 >
-                  PARTAGER {pluriel(apercu.length, 'TOURNÉE').toUpperCase()}
+                  ENVOYER {pluriel(apercu.length, 'TOURNÉE').toUpperCase()}
                 </button>
               </div>
             )}
@@ -183,18 +172,18 @@ export default function PartageTournees({ onBack }: Props) {
       {confirmation && apercu && (
         <div className="modal-backdrop" onClick={() => !busy && setConfirmation(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <p className="modal-text">Partager avec l’équipe ?</p>
+            <p className="modal-text">Envoyer au serveur ?</p>
             <p className="hint">
               {apercu.map((a) => `« ${a.tournee.nom} »`).join(', ')} : une copie de sécurité vérifiée
-              de ce téléphone est d’abord enregistrée, puis ces tournées sont envoyées au serveur.
-              Rien n’est remplacé.
+              de ce téléphone est d’abord enregistrée, puis ces tournées sont envoyées et deviennent
+              communes à toute l’équipe. Rien n’est remplacé.
             </p>
             <div className="form-actions">
               <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setConfirmation(false)}>
                 ANNULER
               </button>
-              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void partager()}>
-                PARTAGER
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void envoyer()}>
+                ENVOYER
               </button>
             </div>
           </div>

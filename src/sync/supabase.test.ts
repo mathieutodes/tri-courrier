@@ -114,14 +114,30 @@ describe('Appels serveur', () => {
     await expect(c.changementsDepuis(0, 10)).rejects.toMatchObject({ code: 'reseau' });
   });
 
-  it('validerCode : ouvre la session si besoin puis vérifie côté serveur', async () => {
+  it('inscrireAppareil : ouvre la session si besoin, jeton envoyé dans le CORPS (jamais dans l’adresse)', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(reponse(200, { access_token: 'j1', refresh_token: 'r1', expires_in: 3600 }))
       .mockResolvedValueOnce(reponse(200, { ok: true }));
     const c = new ClientSupabase({ url: URL_TEST, cleAnon: CLE }, stockageMemoire(), fetchMock as unknown as typeof fetch, () => MAINTENANT);
-    await expect(c.validerCode('code-fictif')).resolves.toEqual({ ok: true });
-    expect(JSON.parse(String((fetchMock.mock.calls[1][1] as RequestInit).body))).toEqual({ p_code: 'code-fictif' });
+    await expect(c.inscrireAppareil('jeton-fictif')).resolves.toEqual({ ok: true });
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe(`${URL_TEST}/rest/v1/rpc/inscrire_appareil`);
+    expect(url).not.toContain('jeton-fictif');
+    expect(JSON.parse(String(init.body))).toEqual({ p_jeton: 'jeton-fictif' });
+  });
+
+  it('ouvrirSessionAdmin : mot de passe dans le corps ; admin-requis reconnu', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(reponse(200, { ok: true, admin_jusqua: '2027-01-01T12:00:00Z' }))
+      .mockResolvedValueOnce(reponse(403, { message: 'admin-requis' }));
+    const c = new ClientSupabase({ url: URL_TEST, cleAnon: CLE }, stockageMemoire(sessionValide()), fetchMock as unknown as typeof fetch, () => MAINTENANT);
+    await expect(c.ouvrirSessionAdmin('mot-de-passe-fictif-2027')).resolves.toMatchObject({ ok: true });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).not.toContain('mot-de-passe');
+    expect(JSON.parse(String(init.body))).toEqual({ p_mot_de_passe: 'mot-de-passe-fictif-2027' });
+    await expect(c.listerAppareils()).rejects.toMatchObject({ code: 'admin-requis' });
   });
 });
 

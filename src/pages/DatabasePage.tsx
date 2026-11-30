@@ -14,8 +14,11 @@ import {
 import { useTourneeActive, useTourneesState } from '../db/tourneeStore';
 import { messageErreur } from '../db/messages';
 import TourneeManager from '../components/TourneeManager';
-import PartageTournees from '../components/PartageTournees';
+import EnvoiDonneesTelephone from '../components/EnvoiDonneesTelephone';
 import AnomaliesSync from '../components/AnomaliesSync';
+import TelephonesAdmin from '../components/TelephonesAdmin';
+import { BandeauAdmin } from '../components/PorteAdmin';
+import { useEtatControleur } from '../sync/controleur';
 import {
   addRueSynced,
   areRuesLoaded,
@@ -52,8 +55,9 @@ type View =
   | { kind: 'edit'; tourneeId: string; person: Person; autoFocusRemarque?: boolean }
   | { kind: 'rues' }
   | { kind: 'tournees' }
-  | { kind: 'partage' }
+  | { kind: 'envoi' }
   | { kind: 'anomalies' }
+  | { kind: 'telephones' }
   | { kind: 'sauvegarde' }
   // L'import choisit lui-même sa tournée de destination (voir ImportView).
   | { kind: 'import'; fichier: FichierImport; nomFichier: string };
@@ -72,8 +76,8 @@ interface Props {
   openAdd?: boolean;
   /** Ouvre directement « Gérer les tournées » (bandeau lecture seule). */
   openTournees?: boolean;
-  /** Ouverture directe d'un écran de synchronisation (indicateur de l'accueil). */
-  ouvrirVue?: 'partage' | 'anomalies';
+  /** Ouverture directe d'une vue ADMIN (indicateur de l'accueil, adresse). */
+  ouvrirVue?: 'tournees' | 'anomalies' | 'telephones' | 'envoi';
 }
 
 export default function DatabasePage({
@@ -82,6 +86,8 @@ export default function DatabasePage({
   openTournees = false,
   ouvrirVue,
 }: Props) {
+  const sync = useEtatControleur();
+  const anomaliesSync = sync.sync.conflitsNonLus + Object.keys(sync.sync.confirmations).length;
   const personsState = usePersonsState();
   const tourneeActive = useTourneeActive();
   const { tournees } = useTourneesState();
@@ -115,7 +121,7 @@ export default function DatabasePage({
     if (lien) setView({ kind: lien });
   }
   useEffect(() => {
-    if (lien) navigate('database');
+    if (lien) navigate('admin');
   }, [lien]);
   // Évite de ré-imposer la vue « Modifier » si l'utilisateur revient ensuite
   // volontairement sur la liste (Retour) : un ID donné n'est consommé qu'UNE
@@ -173,9 +179,9 @@ export default function DatabasePage({
     if (person) {
       setView({ kind: 'edit', tourneeId: tid, person, autoFocusRemarque: true });
     }
-    // Consomme le lien profond : l'URL redevient `#/database`, pour qu'un
+    // Consomme le lien profond : l'URL redevient `#/admin`, pour qu'un
     // rechargement ultérieur ne rouvre pas cette fiche indéfiniment.
-    navigate('database');
+    navigate('admin');
   }, [editPersonId, persons, rues, tid]);
 
   // Filtre par ADRESSE COMPLÈTE (page Base de données uniquement) : source =
@@ -405,16 +411,16 @@ export default function DatabasePage({
 
   if (view.kind === 'tournees') {
     return (
-      <TourneeManager
-        onBack={() => setView({ kind: 'list' })}
-        onPartage={() => setView({ kind: 'partage' })}
-        onAnomalies={() => setView({ kind: 'anomalies' })}
-      />
+      <TourneeManager onBack={() => setView({ kind: 'list' })} />
     );
   }
 
-  if (view.kind === 'partage') {
-    return <PartageTournees onBack={() => setView({ kind: 'tournees' })} />;
+  if (view.kind === 'envoi') {
+    return <EnvoiDonneesTelephone onBack={() => setView({ kind: 'list' })} />;
+  }
+
+  if (view.kind === 'telephones') {
+    return <TelephonesAdmin onBack={() => setView({ kind: 'list' })} />;
   }
 
   if (view.kind === 'anomalies') {
@@ -454,10 +460,11 @@ export default function DatabasePage({
           <BackIcon size={20} />
           <span>Recherche</span>
         </button>
-        <span className="appbar-title">Base de données</span>
+        <span className="appbar-title">ADMIN</span>
       </header>
 
       <div className="screen-body">
+        <BandeauAdmin />
         {/* En-tête compact : nombre de destinataires (calculé à partir des
             données déjà chargées, aucun nouveau stockage) + action AJOUTER
             compacte à droite. */}
@@ -608,7 +615,7 @@ export default function DatabasePage({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".csv,text/csv,.json,application/json"
+                accept=".csv,text/csv,.json,application/json,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 onChange={(e) => void handleFileChosen(e)}
                 hidden
               />
@@ -621,8 +628,8 @@ export default function DatabasePage({
             </button>
           </div>
           <p className="hint">
-            Les exports concernent la tournée « {nomTournee} ». L’import (CSV ou JSON) demande la
-            tournée de destination.
+            Les exports concernent la tournée « {nomTournee} ». L’import (Excel .xlsx, CSV ou JSON)
+            demande la tournée de destination.
           </p>
           <button
             type="button"
@@ -637,7 +644,28 @@ export default function DatabasePage({
               + Données de démonstration (dev)
             </button>
           )}
-          <p className="hint">Données stockées uniquement sur cet appareil.</p>
+          <p className="hint">
+            {sync.mode === 'local'
+              ? 'Données stockées uniquement sur cet appareil.'
+              : 'Toutes les tournées sont communes à l’équipe et synchronisées automatiquement.'}
+          </p>
+        </div>
+
+        <div className="db-tools-card card">
+          <span className="form-card-title">Équipe et synchronisation</span>
+          <button type="button" className="btn btn-secondary btn-block" onClick={() => setView({ kind: 'telephones' })}>
+            TÉLÉPHONES ET ALERTES
+          </button>
+          {sync.mode !== 'local' && (
+            <button type="button" className="btn btn-secondary btn-block" onClick={() => setView({ kind: 'anomalies' })}>
+              ANOMALIES DE SYNCHRONISATION{anomaliesSync > 0 ? ` (${anomaliesSync})` : ''}
+            </button>
+          )}
+          {sync.mode !== 'local' && sync.relie && sync.donneesNonEnvoyees.length > 0 && (
+            <button type="button" className="btn btn-secondary btn-block" onClick={() => setView({ kind: 'envoi' })}>
+              ENVOYER AU SERVEUR LES DONNÉES DE CE TÉLÉPHONE
+            </button>
+          )}
         </div>
 
         <div className="danger-zone">

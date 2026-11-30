@@ -15,7 +15,7 @@ import { useEtatControleur } from '../sync/controleur';
 import type { Person } from '../types/person';
 import { normalizeText } from '../utils/normalizeText';
 import SearchResultView from '../components/SearchResultView';
-import { DatabaseIcon, PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
+import { PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
 
 type Phase =
   | { kind: 'idle' }
@@ -171,17 +171,17 @@ export default function SearchPage() {
 
       <button
         type="button"
-        className="icon-btn home-db"
-        onClick={() => navigate('database')}
-        aria-label="Base de données"
+        className="icon-btn home-db home-admin"
+        onClick={() => navigate('admin')}
+        aria-label="Administration"
       >
-        <DatabaseIcon />
+        ADMIN
       </button>
 
       <button
         type="button"
         className="db-add-btn home-add-btn"
-        onClick={() => { window.location.hash = '/database/add'; }}
+        onClick={() => { window.location.hash = '/fiche/nouvelle'; }}
         aria-label="Ajouter une personne"
       >
         <PlusIcon size={20} />

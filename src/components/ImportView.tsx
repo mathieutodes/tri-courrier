@@ -12,6 +12,7 @@ const NOUVELLE = '__nouvelle__';
 
 const LIBELLES_TYPE: Record<FichierImport['type'], string> = {
   csv: 'fichier CSV',
+  xlsx: 'classeur Excel',
   'json-v1': 'ancien export JSON',
   'json-tournee': 'export JSON de tournée',
   'json-sauvegarde-migration': 'copie de sécurité de mise à jour',
@@ -185,7 +186,7 @@ export default function ImportView({ fichier, nomFichier, onAnnuler, onTermine }
                   .map((r) => (
                     <div key={r.line} className={`import-row import-row-${r.status}`}>
                       <span className="import-row-line">
-                        {fichier.type === 'csv' ? 'Ligne' : 'Entrée'} {r.line}
+                        {fichier.type === 'csv' || fichier.type === 'xlsx' ? 'Ligne' : 'Entrée'} {r.line}
                       </span>{' '}
                       <span>
                         {r.display.nom} {r.display.prenom} — {r.display.adresse}

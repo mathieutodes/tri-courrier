@@ -1,6 +1,10 @@
 import {
   ErreurServeur,
+  type AlerteServeur,
+  type AppareilServeur,
   type ConflitServeur,
+  type EtatAccesServeur,
+  type ServeurAcces,
   type Operation,
   type PageChangements,
   type ResultatOperation,
@@ -66,9 +70,9 @@ interface ReponseAuth {
   expires_at?: number;
 }
 
-const CODES_CONNUS = new Set(['acces-refuse', 'session-requise', 'suppression-massive']);
+const CODES_CONNUS = new Set(['acces-refuse', 'session-requise', 'suppression-massive', 'admin-requis']);
 
-export class ClientSupabase implements ServeurSync {
+export class ClientSupabase implements ServeurSync, ServeurAcces {
   private readonly config: ConfigSupabase;
   private readonly stockage: StockageSession;
   private readonly fetchImpl: typeof fetch;
@@ -200,9 +204,46 @@ export class ClientSupabase implements ServeurSync {
     return (await rep.json()) as T;
   }
 
-  async validerCode(code: string) {
+  async etatAcces(): Promise<EtatAccesServeur> {
+    if (!this.aUneSession()) return { session: false, autorise: false, admin: false, admin_jusqua: null };
+    return this.rpc<EtatAccesServeur>('etat_acces', {});
+  }
+
+  /** Inscription par lien individuel (la session anonyme est créée au besoin). */
+  async inscrireAppareil(jeton: string) {
     await this.ouvrirSession();
-    return this.rpc<{ ok: boolean; raison?: string; essais_restants?: number }>('valider_code', { p_code: code });
+    return this.rpc<{ ok: boolean; raison?: string }>('inscrire_appareil', { p_jeton: jeton });
+  }
+
+  async ouvrirSessionAdmin(motDePasse: string) {
+    await this.ouvrirSession();
+    return this.rpc<{ ok: boolean; raison?: string; admin_jusqua?: string }>('admin_ouvrir_session', {
+      p_mot_de_passe: motDePasse,
+    });
+  }
+
+  async fermerSessionAdmin(): Promise<void> {
+    await this.rpc('admin_fermer_session', {});
+  }
+
+  creerInvitation(libelle: string) {
+    return this.rpc<{ jeton: string; expire_le: string }>('admin_creer_invitation', { p_libelle: libelle });
+  }
+
+  listerAppareils() {
+    return this.rpc<AppareilServeur[]>('admin_appareils', {});
+  }
+
+  async revoquerAppareil(userId: string): Promise<void> {
+    await this.rpc('admin_revoquer_appareil', { p_user_id: userId });
+  }
+
+  async revoquerTous(): Promise<void> {
+    await this.rpc('admin_revoquer_tous', {});
+  }
+
+  alertes() {
+    return this.rpc<AlerteServeur[]>('admin_alertes', {});
   }
 
   changementsDepuis(curseur: number, limite: number): Promise<PageChangements> {

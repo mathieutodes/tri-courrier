@@ -1,10 +1,16 @@
 -- =============================================================================
 -- Tri Courrier — schéma serveur (Supabase / PostgreSQL), migration 0001.
 --
--- Modèle d'accès : AUCUN compte individuel. Chaque téléphone ouvre une
--- session ANONYME Supabase (invisible pour l'utilisateur) puis saisit le CODE
--- COMMUN de l'équipe, vérifié ici côté serveur. Renouveler le code
--- (`tri.definir_code`) invalide immédiatement toutes les sessions.
+-- Modèle d'accès : AUCUN compte, AUCUN identifiant pour les facteurs.
+--  - Chaque téléphone ouvre une session ANONYME Supabase (invisible), puis
+--    est INSCRIT une seule fois par l'administrateur, via un lien individuel
+--    à usage unique et de courte durée (`public.inscrire_appareil`).
+--  - L'ADMINISTRATEUR ouvre une session de 12 h avec un mot de passe unique,
+--    stocké haché (`tri.definir_mot_de_passe_admin`, éditeur SQL uniquement).
+--  - Permissions vérifiées ICI, opération par opération (y compris pour les
+--    opérations envoyées après une période hors connexion) : les facteurs
+--    lisent tout, créent et modifient les destinataires ; seules les sessions
+--    administrateur suppriment, gèrent tournées et rues, restaurent.
 --
 -- Principe de REFUS PAR DÉFAUT :
 --  - toutes les données sont dans le schéma privé `tri`, NON exposé par l'API
@@ -31,8 +37,19 @@ alter default privileges in schema tri revoke execute on functions from public;
 -- -----------------------------------------------------------------------------
 create table tri.config (
   id boolean primary key default true check (id),
-  code_hash text,
-  generation integer not null default 0,
+  -- Mot de passe administrateur (hachage bcrypt), jamais en clair.
+  admin_hash text,
+  -- Incrémentée pour révoquer d'un coup tous les téléphones.
+  generation integer not null default 1,
+  duree_session_admin interval not null default '12 hours',
+  max_echecs_admin integer not null default 5,
+  fenetre_echecs_admin interval not null default '15 minutes',
+  max_echecs_admin_global integer not null default 20,
+  fenetre_echecs_admin_global interval not null default '1 hour',
+  duree_invitation interval not null default '15 minutes',
+  -- Alerte (non bloquante) : modifications anormalement nombreuses d'un téléphone.
+  seuil_alerte_modifications integer not null default 200,
+  fenetre_alerte_modifications interval not null default '1 hour',
   corbeille_jours integer not null default 30 check (corbeille_jours between 1 and 3650),
   seuil_suppressions integer not null default 20 check (seuil_suppressions >= 1),
   seuil_pourcentage numeric not null default 10 check (seuil_pourcentage > 0 and seuil_pourcentage <= 100),
@@ -46,24 +63,49 @@ create table tri.config (
   fenetre_echecs_global interval not null default '1 hour',
   validite_jeton_suppression interval not null default '10 minutes',
   -- Un appareil qui n'a pas contacté le serveur depuis cette durée perd son
-  -- autorisation (téléphone perdu ou abandonné) : le code sera redemandé.
+  -- autorisation (téléphone perdu ou abandonné) : il faudra le réinscrire.
   duree_inactivite_max interval not null default '90 days'
 );
 insert into tri.config default values;
 
--- Appareils autorisés (session anonyme Supabase + génération du code).
+-- Téléphones inscrits (session anonyme Supabase). Aucune donnée personnelle :
+-- `libelle` est un repère choisi par l'administrateur (« Téléphone 3 »).
 create table tri.appareils (
   user_id uuid primary key,
+  libelle text check (libelle is null or length(libelle) <= 60),
   generation integer not null,
   autorise_le timestamptz not null default now(),
-  dernier_acces timestamptz not null default now()
+  dernier_acces timestamptz not null default now(),
+  revoque_le timestamptz,
+  -- Session administrateur ouverte sur ce téléphone jusqu'à cette date.
+  admin_jusqua timestamptz
 );
 
--- Échecs de saisie du code (limitation des tentatives).
+-- Liens d'inscription : seul le HACHAGE du jeton est conservé ; usage unique.
+create table tri.invitations (
+  jeton_hash text primary key,
+  libelle text check (libelle is null or length(libelle) <= 60),
+  cree_le timestamptz not null default now(),
+  expire_le timestamptz not null,
+  utilise_le timestamptz,
+  utilise_par uuid
+);
+
+-- Échecs (inscription, mot de passe administrateur) : limitation des tentatives.
 create table tri.tentatives (
   id bigserial primary key,
   user_id uuid not null,
+  type text not null default 'inscription' check (type in ('inscription', 'admin')),
   le timestamptz not null default now()
+);
+
+-- Activité des téléphones (non administrateurs), par heure : alerte en cas de
+-- modifications anormalement nombreuses (jamais bloquante).
+create table tri.activite (
+  user_id uuid not null,
+  heure timestamptz not null,
+  nombre integer not null,
+  primary key (user_id, heure)
 );
 create index tentatives_le on tri.tentatives (le);
 create index tentatives_user on tri.tentatives (user_id, le);
@@ -202,6 +244,8 @@ alter table tri.conflits enable row level security;
 alter table tri.operations enable row level security;
 alter table tri.suppressions enable row level security;
 alter table tri.autorisations_suppression enable row level security;
+alter table tri.invitations enable row level security;
+alter table tri.activite enable row level security;
 
 -- -----------------------------------------------------------------------------
 -- Métadonnées générées par le serveur (jamais celles envoyées par un client)
@@ -286,8 +330,16 @@ language sql stable security definer set search_path = '' as $$
   select auth.uid() is not null and exists (
     select 1
     from tri.appareils a, tri.config c
-    where a.user_id = auth.uid() and a.generation = c.generation and c.code_hash is not null
+    where a.user_id = auth.uid() and a.generation = c.generation and a.revoque_le is null
       and a.dernier_acces > now() - c.duree_inactivite_max
+  )
+$$;
+
+create function tri.est_admin() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select tri.est_autorise() and exists (
+    select 1 from tri.appareils a, tri.config c
+    where a.user_id = auth.uid() and a.admin_jusqua > now() and c.admin_hash is not null
   )
 $$;
 
@@ -304,68 +356,180 @@ begin
   where user_id = auth.uid() and dernier_acces < now() - interval '1 hour';
 end $$;
 
--- Saisie du code commun. Ne lève jamais d'erreur pour un code faux (sinon
--- l'échec ne serait pas enregistré) : renvoie un résultat.
-create function public.valider_code(p_code text) returns jsonb
+create function tri.exiger_admin() returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform tri.exiger_acces();
+  if not tri.est_admin() then
+    raise exception 'admin-requis' using errcode = '42501';
+  end if;
+end $$;
+
+-- Inscription d'un téléphone par lien individuel (usage unique, courte
+-- durée). Ne lève jamais d'erreur pour un jeton faux (l'échec est compté).
+create function public.inscrire_appareil(p_jeton text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   v_uid uuid := auth.uid();
-  v_cfg tri.config;
-  v_echecs integer;
-  v_global integer;
+  v_cfg tri.config := tri.config();
+  v_invitation tri.invitations;
 begin
   if v_uid is null then
     raise exception 'session-requise' using errcode = '28000';
   end if;
-  select * into v_cfg from tri.config;
-  if v_cfg.code_hash is null then
-    return jsonb_build_object('ok', false, 'raison', 'code-non-configure');
-  end if;
-  select count(*) into v_echecs from tri.tentatives
-    where user_id = v_uid and le > now() - v_cfg.fenetre_echecs;
-  if v_echecs >= v_cfg.max_echecs_appareil then
+  if (select count(*) from tri.tentatives
+      where user_id = v_uid and type = 'inscription' and le > now() - v_cfg.fenetre_echecs) >= v_cfg.max_echecs_appareil then
     return jsonb_build_object('ok', false, 'raison', 'trop-de-tentatives');
   end if;
-  select count(*) into v_global from tri.tentatives
-    where le > now() - v_cfg.fenetre_echecs_global;
-  if v_global >= v_cfg.max_echecs_global then
+  if (select count(*) from tri.tentatives
+      where type = 'inscription' and le > now() - v_cfg.fenetre_echecs_global) >= v_cfg.max_echecs_global then
     return jsonb_build_object('ok', false, 'raison', 'verrouillage-temporaire');
   end if;
-  if p_code is not null and length(p_code) <= 200
-     and extensions.crypt(p_code, v_cfg.code_hash) = v_cfg.code_hash then
-    insert into tri.appareils (user_id, generation) values (v_uid, v_cfg.generation)
-      on conflict (user_id) do update
-      set generation = excluded.generation, autorise_le = now(), dernier_acces = now();
-    delete from tri.tentatives where user_id = v_uid;
-    return jsonb_build_object('ok', true);
+  select * into v_invitation from tri.invitations
+    where p_jeton is not null and length(p_jeton) <= 200
+      and jeton_hash = encode(extensions.digest(p_jeton, 'sha256'), 'hex')
+    for update;
+  if v_invitation.jeton_hash is null or v_invitation.utilise_le is not null or v_invitation.expire_le <= now() then
+    insert into tri.tentatives (user_id, type) values (v_uid, 'inscription');
+    return jsonb_build_object('ok', false, 'raison', 'lien-invalide');
   end if;
-  insert into tri.tentatives (user_id) values (v_uid);
-  return jsonb_build_object(
-    'ok', false,
-    'raison', 'code-invalide',
-    'essais_restants', greatest(v_cfg.max_echecs_appareil - v_echecs - 1, 0)
-  );
+  update tri.invitations set utilise_le = now(), utilise_par = v_uid where jeton_hash = v_invitation.jeton_hash;
+  insert into tri.appareils (user_id, libelle, generation) values (v_uid, v_invitation.libelle, v_cfg.generation)
+    on conflict (user_id) do update set
+      libelle = coalesce(excluded.libelle, tri.appareils.libelle), generation = excluded.generation,
+      autorise_le = now(), dernier_acces = now(), revoque_le = null;
+  delete from tri.tentatives where user_id = v_uid and type = 'inscription';
+  return jsonb_build_object('ok', true);
 end $$;
 
 create function public.etat_acces() returns jsonb
 language sql stable security definer set search_path = '' as $$
-  select jsonb_build_object('session', auth.uid() is not null, 'autorise', tri.est_autorise())
+  select jsonb_build_object(
+    'session', auth.uid() is not null,
+    'autorise', tri.est_autorise(),
+    'admin', tri.est_admin(),
+    'admin_jusqua', (select admin_jusqua from tri.appareils where user_id = auth.uid() and admin_jusqua > now())
+  )
 $$;
 
--- ADMINISTRATION (éditeur SQL Supabase uniquement, aucun droit client) :
---   select tri.definir_code('nouveau code commun');
--- Renouvelle le code : TOUS les téléphones devront saisir le nouveau code.
-create function tri.definir_code(p_nouveau text) returns void
+-- Session administrateur (12 h) : mot de passe vérifié ICI contre son
+-- hachage. Le téléphone utilisé est inscrit au passage : c'est la procédure
+-- d'initialisation du PREMIER appareil administrateur.
+create function public.admin_ouvrir_session(p_mot_de_passe text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_uid uuid := auth.uid();
+  v_cfg tri.config := tri.config();
+  v_jusqua timestamptz := now() + v_cfg.duree_session_admin;
+begin
+  if v_uid is null then
+    raise exception 'session-requise' using errcode = '28000';
+  end if;
+  if v_cfg.admin_hash is null then
+    return jsonb_build_object('ok', false, 'raison', 'mot-de-passe-non-configure');
+  end if;
+  if (select count(*) from tri.tentatives
+      where user_id = v_uid and type = 'admin' and le > now() - v_cfg.fenetre_echecs_admin) >= v_cfg.max_echecs_admin then
+    return jsonb_build_object('ok', false, 'raison', 'trop-de-tentatives');
+  end if;
+  if (select count(*) from tri.tentatives
+      where type = 'admin' and le > now() - v_cfg.fenetre_echecs_admin_global) >= v_cfg.max_echecs_admin_global then
+    return jsonb_build_object('ok', false, 'raison', 'verrouillage-temporaire');
+  end if;
+  if p_mot_de_passe is null or length(p_mot_de_passe) > 200
+     or extensions.crypt(p_mot_de_passe, v_cfg.admin_hash) <> v_cfg.admin_hash then
+    insert into tri.tentatives (user_id, type) values (v_uid, 'admin');
+    return jsonb_build_object('ok', false, 'raison', 'mot-de-passe-invalide');
+  end if;
+  insert into tri.appareils (user_id, libelle, generation, admin_jusqua)
+    values (v_uid, 'Administrateur', v_cfg.generation, v_jusqua)
+    on conflict (user_id) do update set
+      generation = excluded.generation, admin_jusqua = v_jusqua, revoque_le = null, dernier_acces = now();
+  delete from tri.tentatives where user_id = v_uid and type = 'admin';
+  return jsonb_build_object('ok', true, 'admin_jusqua', v_jusqua);
+end $$;
+
+create function public.admin_fermer_session() returns void
 language plpgsql security definer set search_path = '' as $$
 begin
-  if p_nouveau is null or length(p_nouveau) < 12 or length(p_nouveau) > 200 then
-    raise exception 'Le code doit contenir entre 12 et 200 caractères.';
+  update tri.appareils set admin_jusqua = null where user_id = auth.uid();
+end $$;
+
+-- Lien d'inscription individuel : le jeton n'est renvoyé qu'une fois,
+-- seul son hachage est conservé.
+create function public.admin_creer_invitation(p_libelle text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_jeton text := encode(extensions.gen_random_bytes(24), 'hex');
+  v_expire timestamptz := now() + (tri.config()).duree_invitation;
+begin
+  perform tri.exiger_admin();
+  insert into tri.invitations (jeton_hash, libelle, expire_le)
+    values (encode(extensions.digest(v_jeton, 'sha256'), 'hex'), nullif(btrim(p_libelle), ''), v_expire);
+  return jsonb_build_object('jeton', v_jeton, 'expire_le', v_expire);
+end $$;
+
+create function public.admin_appareils() returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  perform tri.exiger_admin();
+  return coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'user_id', a.user_id, 'libelle', a.libelle, 'autorise_le', a.autorise_le,
+      'dernier_acces', a.dernier_acces, 'admin', coalesce(a.admin_jusqua > now(), false),
+      'revoque', a.revoque_le is not null or a.generation <> c.generation,
+      'actuel', a.user_id = auth.uid()
+    ) order by a.autorise_le)
+    from tri.appareils a, tri.config c
+  ), '[]'::jsonb);
+end $$;
+
+create function public.admin_revoquer_appareil(p_user_id uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform tri.exiger_admin();
+  update tri.appareils set revoque_le = now(), admin_jusqua = null where user_id = p_user_id;
+end $$;
+
+-- Révoque TOUS les autres téléphones (ex. perte de plusieurs appareils).
+create function public.admin_revoquer_tous() returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform tri.exiger_admin();
+  update tri.config set generation = generation + 1;
+  update tri.appareils set generation = (select generation from tri.config) where user_id = auth.uid();
+end $$;
+
+-- Alertes (non bloquantes) : téléphones aux modifications anormalement nombreuses.
+create function public.admin_alertes() returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  v_cfg tri.config := tri.config();
+begin
+  perform tri.exiger_admin();
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('user_id', x.user_id, 'libelle', a.libelle, 'nombre', x.n) order by x.n desc)
+    from (
+      select user_id, sum(nombre)::int as n from tri.activite
+      where heure > now() - v_cfg.fenetre_alerte_modifications - interval '1 hour'
+      group by user_id
+      having sum(nombre) >= v_cfg.seuil_alerte_modifications
+    ) x left join tri.appareils a on a.user_id = x.user_id
+  ), '[]'::jsonb);
+end $$;
+
+-- ADMINISTRATION (éditeur SQL Supabase uniquement, aucun droit client) :
+--   select tri.definir_mot_de_passe_admin('mot de passe de 16 caractères minimum');
+-- Toutes les sessions administrateur ouvertes sont fermées.
+create function tri.definir_mot_de_passe_admin(p_nouveau text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if p_nouveau is null or length(p_nouveau) < 16 or length(p_nouveau) > 200 then
+    raise exception 'Le mot de passe administrateur doit contenir entre 16 et 200 caractères.';
   end if;
-  update tri.config set
-    code_hash = extensions.crypt(p_nouveau, extensions.gen_salt('bf', 10)),
-    generation = generation + 1;
-  delete from tri.appareils;
-  delete from tri.tentatives;
+  update tri.config set admin_hash = extensions.crypt(p_nouveau, extensions.gen_salt('bf', 12));
+  update tri.appareils set admin_jusqua = null;
+  delete from tri.tentatives where type = 'admin';
 end $$;
 
 -- -----------------------------------------------------------------------------
@@ -465,7 +629,7 @@ declare
   v_jeton uuid;
   v_expire timestamptz := now() + v_cfg.validite_jeton_suppression;
 begin
-  perform tri.exiger_acces();
+  perform tri.exiger_admin();
   if p_nombre is null or p_nombre < 1 then
     raise exception 'nombre-invalide';
   end if;
@@ -707,13 +871,20 @@ declare
   v_res jsonb;
   v_resultats jsonb := '[]'::jsonb;
   v_op_id uuid;
+  v_admin boolean;
+  v_modifications integer := 0;
 begin
   perform tri.exiger_acces();
+  v_admin := tri.est_admin();
   if jsonb_typeof(v_ops) <> 'array' or jsonb_array_length(v_ops) > 500 then
     raise exception 'lot-invalide';
   end if;
   perform pg_advisory_xact_lock(424242);
-  perform tri.controler_suppressions(v_ops, p_lot -> 'jetons_suppression');
+  -- Garde-fou de suppression massive : seules les sessions administrateur
+  -- peuvent supprimer (les autres suppressions sont refusées plus bas).
+  if v_admin then
+    perform tri.controler_suppressions(v_ops, p_lot -> 'jetons_suppression');
+  end if;
 
   for v_op in select * from jsonb_array_elements(v_ops) loop
     v_op_id := tri.uuid_ou_null(v_op ->> 'op_id');
@@ -733,6 +904,21 @@ begin
       );
       continue;
     end if;
+    -- PERMISSIONS, vérifiées au moment de l'application (même pour une
+    -- opération préparée hors connexion pendant une session admin expirée
+    -- depuis) : suppressions, tournées et rues réservées à l'administrateur.
+    -- Le refus n'est PAS mémorisé comme définitif : l'opération pourra être
+    -- renvoyée depuis une session administrateur valide.
+    if not v_admin and (v_op ->> 'type' = 'supprimer' or v_op ->> 'table' in ('tournees', 'rues')) then
+      insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
+        values (v_op ->> 'table', (v_op ->> 'id')::uuid, tri.uuid_ou_null(v_op -> 'valeurs' ->> 'tournee_id'),
+                'refus', v_op, 'admin-requis', v_op_id);
+      v_resultats := v_resultats || jsonb_build_array(jsonb_build_object(
+        'op_id', v_op_id, 'statut', 'refuse', 'message', 'admin-requis',
+        'ligne', tri.ligne(v_op ->> 'table', (v_op ->> 'id')::uuid)
+      ));
+      continue;
+    end if;
     begin
       v_res := tri.appliquer_operation(v_op);
     exception when others then
@@ -745,10 +931,18 @@ begin
     end;
     v_res := v_res || jsonb_build_object('op_id', v_op_id);
     insert into tri.operations (op_id, resultat) values (v_op_id, v_res);
+    if not v_admin and v_res ->> 'statut' in ('applique', 'conflit-resolu') then
+      v_modifications := v_modifications + 1;
+    end if;
     v_resultats := v_resultats || jsonb_build_array(
       v_res || jsonb_build_object('ligne', tri.ligne(v_op ->> 'table', (v_op ->> 'id')::uuid))
     );
   end loop;
+  if v_modifications > 0 then
+    insert into tri.activite (user_id, heure, nombre)
+      values (auth.uid(), date_trunc('hour', now()), v_modifications)
+      on conflict (user_id, heure) do update set nombre = tri.activite.nombre + excluded.nombre;
+  end if;
   return jsonb_build_object('resultats', v_resultats);
 end $$;
 
@@ -769,7 +963,7 @@ end $$;
 create function public.corbeille(p_tournee uuid) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
 begin
-  perform tri.exiger_acces();
+  perform tri.exiger_admin();
   return coalesce((
     select jsonb_agg(to_jsonb(d) order by d.supprime_le desc)
     from tri.destinataires d
@@ -782,7 +976,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
   v_supprime timestamptz;
 begin
-  perform tri.exiger_acces();
+  perform tri.exiger_admin();
   perform pg_advisory_xact_lock(424242);
   if p_table = 'destinataires' then
     select supprime_le into v_supprime from tri.destinataires where id = p_id;
@@ -847,6 +1041,8 @@ begin
   delete from tri.suppressions where le < now() - v_cfg.fenetre_suppressions * 2;
   delete from tri.autorisations_suppression where expire_le < now() - interval '1 day';
   delete from tri.tentatives where le < now() - interval '1 day';
+  delete from tri.invitations where expire_le < now() - interval '1 day';
+  delete from tri.activite where heure < now() - interval '7 days';
   delete from tri.appareils a using tri.config c where a.generation <> c.generation;
   return jsonb_build_object('destinataires', v_d, 'rues', v_r, 'tournees', v_t);
 end $$;
@@ -865,8 +1061,15 @@ declare
   f text;
 begin
   foreach f in array array[
-    'public.valider_code(text)',
+    'public.inscrire_appareil(text)',
     'public.etat_acces()',
+    'public.admin_ouvrir_session(text)',
+    'public.admin_fermer_session()',
+    'public.admin_creer_invitation(text)',
+    'public.admin_appareils()',
+    'public.admin_revoquer_appareil(uuid)',
+    'public.admin_revoquer_tous()',
+    'public.admin_alertes()',
     'public.changements_depuis(bigint, integer)',
     'public.autoriser_suppression_massive(uuid, integer)',
     'public.appliquer_operations(jsonb)',

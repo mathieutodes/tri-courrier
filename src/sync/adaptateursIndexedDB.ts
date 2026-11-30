@@ -45,12 +45,14 @@ export const depotIndexedDB: DepotLocal = {
 
 export const SYNC_DB_NAME = 'tri-courrier-sync';
 
-/** Accès commun, mémorisé sur l'appareil (jamais le code lui-même). */
+/** Accès mémorisé sur l'appareil (aucun secret). */
 export interface EtatAccesStocke {
-  /** Le code commun a été validé au moins une fois sur cet appareil. */
+  /** Le téléphone a été inscrit (lien d'inscription ou session administrateur). */
   autorise: boolean;
-  /** Le serveur a signalé une révocation : tournées partagées verrouillées. */
+  /** Le serveur a signalé une révocation : données synchronisées verrouillées. */
   revoque: boolean;
+  /** Fin de la session administrateur ouverte sur ce téléphone (ISO), ou `null`. */
+  adminJusqua: string | null;
 }
 
 export interface StockageAcces {
@@ -95,7 +97,11 @@ export const stockageAccesIndexedDB: StockageAcces = {
     const db = await ouvrir();
     try {
       const v = (await db.get('etat', 'acces')) as EtatAccesStocke | undefined;
-      return { autorise: v?.autorise === true, revoque: v?.revoque === true };
+      return {
+        autorise: v?.autorise === true,
+        revoque: v?.revoque === true,
+        adminJusqua: typeof v?.adminJusqua === 'string' ? v.adminJusqua : null,
+      };
     } finally {
       db.close();
     }
@@ -103,7 +109,7 @@ export const stockageAccesIndexedDB: StockageAcces = {
   async ecrire(e: EtatAccesStocke): Promise<void> {
     const db = await ouvrir();
     try {
-      await db.put('etat', { autorise: e.autorise, revoque: e.revoque }, 'acces');
+      await db.put('etat', { autorise: e.autorise, revoque: e.revoque, adminJusqua: e.adminJusqua }, 'acces');
     } finally {
       db.close();
     }

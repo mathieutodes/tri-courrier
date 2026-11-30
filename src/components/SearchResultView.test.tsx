@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import SearchResultView from './SearchResultView';
 import type { Person } from '../types/person';
 
-// Le menu "•••" réutilise `deletePersonSynced` (le même mécanisme que la
-// Base de données) — simulé ici comme dans les tests de DatabasePage, pour
-// vérifier le COMPORTEMENT (bon ID, une seule fois, retour à la recherche)
-// sans dépendre d'IndexedDB réel dans cet environnement de test.
+// La suppression n'est plus proposée au facteur : on vérifie qu'elle n'est
+// JAMAIS appelée depuis cet écran.
 const { mockDeletePersonSynced } = vi.hoisted(() => ({
   mockDeletePersonSynced: vi.fn(async () => {}),
 }));
@@ -230,7 +228,7 @@ describe('SearchResultView', () => {
       <SearchResultView person={person({ id: 'person-42', colonne: 5 })} onNewSearch={() => {}} />,
     );
     screen.getByRole('button', { name: /apporter une précision/i }).click();
-    expect(window.location.hash).toBe('#/database/edit/person-42');
+    expect(window.location.hash).toBe('#/fiche/person-42');
   });
 
   describe('adresse complète sous le nom', () => {
@@ -340,8 +338,8 @@ describe('SearchResultView', () => {
     });
   });
 
-  describe('menu "•••" (popover Modifier / Supprimer la fiche)', () => {
-    it('le bouton "•••" ouvre un popover (role="menu") avec "Modifier la fiche" et "Supprimer la fiche" en role="menuitem"', () => {
+  describe('menu "•••" (popover Modifier la fiche)', () => {
+    it('le bouton "•••" ouvre un popover (role="menu") avec "Modifier la fiche" en role="menuitem"', () => {
       render(<SearchResultView person={person({ colonne: 5 })} onNewSearch={() => {}} />);
       expect(screen.queryByText('Modifier la fiche')).toBeNull();
       const trigger = screen.getByRole('button', { name: 'Options' });
@@ -352,9 +350,8 @@ describe('SearchResultView', () => {
 
       expect(screen.getByRole('menu')).not.toBeNull();
       expect(screen.getByRole('menuitem', { name: /Modifier la fiche/ })).not.toBeNull();
-      expect(screen.getByRole('menuitem', { name: /Supprimer la fiche/ })).not.toBeNull();
       expect(trigger.getAttribute('aria-expanded')).toBe('true');
-      // Plus d'option "Annuler" : le popover ne contient que les deux actions.
+      // Plus d'option "Annuler" : le popover ne contient que l'action Modifier.
       expect(screen.queryByText('Annuler')).toBeNull();
     });
 
@@ -398,46 +395,16 @@ describe('SearchResultView', () => {
       );
       fireEvent.click(screen.getByRole('button', { name: 'Options' }));
       fireEvent.click(screen.getByRole('menuitem', { name: /Modifier la fiche/ }));
-      expect(window.location.hash).toBe('#/database/edit/person-42');
+      expect(window.location.hash).toBe('#/fiche/person-42');
       expect(screen.queryByRole('menu')).toBeNull();
     });
 
-    it('"Supprimer la fiche" ferme le popover et affiche une confirmation nommant le destinataire, sans suppression immédiate', () => {
+    it('aucune suppression proposée au facteur (réservée à l’administrateur)', () => {
       render(<SearchResultView person={person({ colonne: 5 })} onNewSearch={() => {}} />);
       fireEvent.click(screen.getByRole('button', { name: 'Options' }));
-      fireEvent.click(screen.getByRole('menuitem', { name: /Supprimer la fiche/ }));
-      expect(screen.queryByRole('menu')).toBeNull();
-      expect(screen.getByText('Supprimer DUPONT Jean ?')).not.toBeNull();
+      expect(screen.getAllByRole('menuitem')).toHaveLength(1);
+      expect(screen.queryByText(/Supprimer/)).toBeNull();
       expect(mockDeletePersonSynced).not.toHaveBeenCalled();
-    });
-
-    it('ANNULER dans la confirmation ne supprime rien', () => {
-      render(<SearchResultView person={person({ colonne: 5 })} onNewSearch={() => {}} />);
-      fireEvent.click(screen.getByRole('button', { name: 'Options' }));
-      fireEvent.click(screen.getByRole('menuitem', { name: /Supprimer la fiche/ }));
-      fireEvent.click(screen.getByRole('button', { name: 'ANNULER' }));
-      expect(screen.queryByText('Supprimer DUPONT Jean ?')).toBeNull();
-      expect(mockDeletePersonSynced).not.toHaveBeenCalled();
-    });
-
-    it('confirmer la suppression appelle `deletePersonSynced` avec le bon ID puis revient à la recherche', async () => {
-      const onNewSearch = vi.fn();
-      render(
-        <SearchResultView
-          person={person({ id: 'person-99', colonne: 5 })}
-          onNewSearch={onNewSearch}
-        />,
-      );
-      fireEvent.click(screen.getByRole('button', { name: 'Options' }));
-      fireEvent.click(screen.getByRole('menuitem', { name: /Supprimer la fiche/ }));
-      fireEvent.click(screen.getByRole('button', { name: 'SUPPRIMER' }));
-
-      await waitFor(() => {
-        expect(mockDeletePersonSynced).toHaveBeenCalledTimes(1);
-      });
-      // v3 : suppression dans la tournée de la fiche.
-      expect(mockDeletePersonSynced).toHaveBeenCalledWith('T1', 'person-99');
-      expect(onNewSearch).toHaveBeenCalledTimes(1);
     });
   });
 });

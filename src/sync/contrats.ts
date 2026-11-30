@@ -55,8 +55,43 @@ export interface ConflitServeur {
   message: string | null;
 }
 
+export interface EtatAccesServeur {
+  session: boolean;
+  autorise: boolean;
+  admin: boolean;
+  admin_jusqua: string | null;
+}
+
+export interface AppareilServeur {
+  user_id: string;
+  libelle: string | null;
+  autorise_le: string;
+  dernier_acces: string;
+  admin: boolean;
+  revoque: boolean;
+  actuel: boolean;
+}
+
+export interface AlerteServeur {
+  user_id: string;
+  libelle: string | null;
+  nombre: number;
+}
+
+/** Fonctions d'accès et d'administration (protégées côté serveur). */
+export interface ServeurAcces {
+  etatAcces(): Promise<EtatAccesServeur>;
+  inscrireAppareil(jeton: string): Promise<{ ok: boolean; raison?: string }>;
+  ouvrirSessionAdmin(motDePasse: string): Promise<{ ok: boolean; raison?: string; admin_jusqua?: string }>;
+  fermerSessionAdmin(): Promise<void>;
+  creerInvitation(libelle: string): Promise<{ jeton: string; expire_le: string }>;
+  listerAppareils(): Promise<AppareilServeur[]>;
+  revoquerAppareil(userId: string): Promise<void>;
+  revoquerTous(): Promise<void>;
+  alertes(): Promise<AlerteServeur[]>;
+}
+
 export interface ServeurSync {
-  validerCode(code: string): Promise<{ ok: boolean; raison?: string; essais_restants?: number }>;
   changementsDepuis(curseur: number, limite: number): Promise<PageChangements>;
   appliquerOperations(lot: { operations: Operation[]; jetons_suppression: string[] }): Promise<ResultatOperation[]>;
   autoriserSuppressionMassive(tourneeId: string, nombre: number): Promise<{ jeton: string }>;
@@ -67,6 +102,7 @@ export type CodeErreurServeur =
   | 'reseau'
   | 'session-requise'
   | 'acces-refuse'
+  | 'admin-requis'
   | 'suppression-massive'
   | 'autre';
 

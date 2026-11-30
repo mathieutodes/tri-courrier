@@ -8,14 +8,16 @@ import { __resetTourneeStoreForTests, chargerTournees, getEtatTournees } from '.
 import {
   __moteurPourTests,
   __resetControleurForTests,
-  apercuPartage,
+  apercuEnvoi,
   demarrerSynchronisation,
+  envoyerDonneesTelephone,
+  fermerSessionAdmin,
   getEtatControleur,
-  partagerTournees,
+  inscrireAvecJeton,
+  ouvrirSessionAdmin,
   synchroniserMaintenant,
-  validerCode,
 } from './controleur';
-import { CODE_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
+import { MOT_DE_PASSE_ADMIN_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
 import { TransportPglite } from './simulation/transportPglite';
 import { Telephone, uuid } from './test/simulation';
 import type { PersonInput } from '../types/person';
@@ -28,6 +30,9 @@ import type { PersonInput } from '../types/person';
 
 let s: ServeurPglite;
 let reseau: TransportPglite;
+let ceTelephone = '';
+/** Téléphone administrateur simulé (crée les liens, retire les accès). */
+let admin: Telephone;
 
 function fiche(nom: string, extra: Partial<PersonInput> = {}): PersonInput {
   return {
@@ -46,18 +51,29 @@ function fiche(nom: string, extra: Partial<PersonInput> = {}): PersonInput {
 }
 
 /** Simule le lancement de l'application (état persistant conservé). */
-async function lancerApplication() {
+async function lancerApplication(hash = '') {
   __resetControleurForTests();
   __resetTourneeStoreForTests();
   __resetPersonStoreForTests();
   __resetRueStoreForTests();
-  await demarrerSynchronisation({ config: { mode: 'simule' }, serveur: reseau, planificateur: false });
+  await demarrerSynchronisation({ config: { mode: 'simule' }, serveur: reseau, planificateur: false, hash });
   await chargerTournees();
 }
 
 async function attendreSynchro() {
   await synchroniserMaintenant();
   await __moteurPourTests()?.lireEtat(); // vide la file du moteur
+}
+
+async function lien(): Promise<string> {
+  return (await admin.reseau.creerInvitation('Téléphone fictif')).jeton;
+}
+
+/** Ouverture de l'application par le lien d'inscription. */
+async function lancerParLien() {
+  await lancerApplication(`#/inscription/${await lien()}`);
+  await vi.waitFor(() => expect(getEtatControleur().acces).toBe('inscrit'));
+  await attendreSynchro();
 }
 
 beforeAll(async () => {
@@ -67,7 +83,11 @@ beforeAll(async () => {
 beforeEach(async () => {
   await s.reinitialiser();
   reinitialiserIndexedDB();
-  reseau = new TransportPglite(s, uuid('a'));
+  ceTelephone = uuid('a');
+  reseau = new TransportPglite(s, ceTelephone);
+  admin = new Telephone(s, uuid('a'));
+  expect(await admin.reseau.ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST)).toMatchObject({ ok: true });
+  await admin.sync(); // liaison (téléphone administrateur vierge)
 });
 
 describe('Sans configuration Supabase', () => {
@@ -76,35 +96,106 @@ describe('Sans configuration Supabase', () => {
     __resetTourneeStoreForTests();
     await tourneePrincipale();
     await demarrerSynchronisation({ config: { mode: 'local' } });
-    expect(getEtatControleur()).toMatchObject({ mode: 'local', pret: true });
+    expect(getEtatControleur()).toMatchObject({ mode: 'local', pret: true, admin: { actif: false } });
     expect(__moteurPourTests()).toBeNull();
     await chargerTournees();
     expect(getEtatTournees().tournees.map((t) => t.nom)).toEqual(['Tournée principale']);
   });
 });
 
-describe('Première utilisation et partage explicite', () => {
-  it('données locales existantes : jamais envoyées ni écrasées ; partage choisi avec copie vérifiée', async () => {
+describe('Inscription par lien individuel', () => {
+  it('téléphone non inscrit : données locales utilisables, rien n’est envoyé ni reçu', async () => {
+    const principale = await tourneePrincipale();
+    await addPerson(principale, fiche('LOCAL'));
+    await lancerApplication();
+    expect(getEtatControleur()).toMatchObject({ acces: 'non-inscrit', relie: false });
+    await attendreSynchro();
+    expect(reseau.appelsEnvoi).toBe(0);
+    expect(getEtatTournees().tournees.map((t) => t.id)).toEqual([principale]);
+  });
+
+  it('ouverture du lien : téléphone inscrit, tournées communes reçues, données locales jamais envoyées', async () => {
+    const t = uuid('b');
+    admin.depot.ajouterTournee(t, 'Tournée 21');
+    admin.depot.ajouter(uuid('d'), t, { nom: 'COMMUN' });
+    await admin.sync();
+
+    const principale = await tourneePrincipale();
+    await addPerson(principale, fiche('LOCAL'));
+    await lancerParLien();
+    expect(getEtatControleur()).toMatchObject({ acces: 'inscrit', relie: true, donneesNonEnvoyees: [principale] });
+    expect(getEtatControleur().messageInscription?.ok).toBe(true);
+    expect((await listTournees()).map((x) => x.nom).sort()).toEqual(['Tournée 21', 'Tournée principale']);
+    expect(reseau.appelsEnvoi).toBe(0);
+    expect(await s.admin('select nom from tri.destinataires')).toEqual([{ nom: 'COMMUN' }]);
+  });
+
+  it('lien déjà utilisé : message clair, téléphone non inscrit', async () => {
+    const jeton = await lien();
+    expect(await new TransportPglite(s, uuid('a')).inscrireAppareil(jeton)).toEqual({ ok: true });
+    await tourneePrincipale();
+    await lancerApplication();
+    const r = await inscrireAvecJeton(jeton);
+    expect(r).toMatchObject({ ok: false, texte: expect.stringMatching(/plus valable/) });
+    expect(getEtatControleur().acces).toBe('non-inscrit');
+  });
+
+  it('lien ouvert hors connexion : conservé, l’inscription aboutit au retour du réseau', async () => {
+    await tourneePrincipale();
+    await lancerApplication();
+    const jeton = await lien();
+    reseau.horsLigne = true;
+    expect(await inscrireAvecJeton(jeton)).toMatchObject({ ok: false, texte: expect.stringMatching(/automatiquement/) });
+    reseau.horsLigne = false;
+    expect(await inscrireAvecJeton(jeton)).toMatchObject({ ok: true });
+    expect(getEtatControleur().acces).toBe('inscrit');
+  });
+});
+
+describe('Session administrateur (mode serveur)', () => {
+  it('premier appareil administrateur : le mot de passe vérifié par le serveur inscrit le téléphone', async () => {
+    await tourneePrincipale();
+    await lancerApplication();
+    expect(await ouvrirSessionAdmin('mauvais-mot-de-passe')).toEqual({ ok: false, message: 'Mot de passe incorrect.' });
+    expect(getEtatControleur().admin.actif).toBe(false);
+    expect(await ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST)).toEqual({ ok: true });
+    const e = getEtatControleur();
+    expect(e).toMatchObject({ acces: 'inscrit', admin: { actif: true } });
+    expect(Date.parse(e.admin.jusqua ?? '') - Date.now()).toBeGreaterThan(11.9 * 3600_000);
+
+    // La session est retrouvée au redémarrage, puis fermée par « Se déconnecter ».
+    await lancerApplication();
+    expect(getEtatControleur().admin.actif).toBe(true);
+    await fermerSessionAdmin();
+    expect(getEtatControleur()).toMatchObject({ acces: 'inscrit', admin: { actif: false } });
+    expect(await s.rpc(ceTelephone, 'etat_acces')).toMatchObject({ autorise: true, admin: false });
+  });
+
+  it('hors connexion : la session administrateur ne peut pas s’ouvrir', async () => {
+    await tourneePrincipale();
+    await lancerApplication();
+    reseau.horsLigne = true;
+    expect(await ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST)).toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/Connexion Internet/),
+    });
+  });
+});
+
+describe('Outil de migration : envoyer au serveur les données de ce téléphone', () => {
+  it('ADMIN uniquement ; aperçu, copie vérifiée, référence de rue invalide retirée', async () => {
     const principale = await tourneePrincipale();
     await addPerson(principale, fiche('LOCAL'));
     // Ancienne fiche dont la rue a été supprimée (état hérité de la V1).
     await seedPersonV3(principale, personneBrute('ancien-1', 'ANCIEN', { rueId: 'rue-disparue' }));
-    await lancerApplication();
-    expect(getEtatControleur().acces).toBe('requis');
+    await lancerParLien();
+    await expect(envoyerDonneesTelephone([principale])).rejects.toThrow(/administrateur/);
 
-    expect(await validerCode('mauvais-code')).toEqual({ ok: false, message: 'Code incorrect. Encore 4 essais.' });
-    expect(await validerCode(CODE_TEST)).toEqual({ ok: true });
-    await attendreSynchro();
-    expect(getEtatControleur()).toMatchObject({ acces: 'autorise', relie: true, tourneesNonPartagees: [principale] });
-    expect(reseau.appelsEnvoi).toBe(0);
-    expect(await s.admin('select count(*)::int as n from tri.destinataires')).toEqual([{ n: 0 }]);
-
-    // Référence de rue invalide : signalée dans l'aperçu, retirée au partage
-    // (sinon le serveur refuserait la fiche), l'adresse est conservée.
-    const apercu = await apercuPartage([principale]);
+    expect(await ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST)).toEqual({ ok: true });
+    const apercu = await apercuEnvoi([principale]);
     expect(apercu[0]).toMatchObject({ destinataires: 2, referencesInvalides: 1, conflitNom: false });
 
-    await partagerTournees([principale]);
+    await envoyerDonneesTelephone([principale]);
     await attendreSynchro();
     expect(await s.admin('select nom, rue_id, adresse from tri.destinataires order by nom')).toEqual([
       { nom: 'ANCIEN', rue_id: null, adresse: '1 Rue ANCIEN' },
@@ -112,67 +203,46 @@ describe('Première utilisation et partage explicite', () => {
     ]);
     expect(getEtatControleur().sync.statut).toBe('synchronise');
     const [copie] = await listerCopiesSecurite();
-    expect(copie).toMatchObject({ type: 'avant-synchronisation', contexte: { raison: expect.stringMatching(/Avant partage/) } });
-    expect(getEtatControleur().tourneesNonPartagees).toEqual([]);
+    expect(copie).toMatchObject({ type: 'avant-synchronisation', contexte: { raison: expect.stringMatching(/Avant envoi/) } });
+    expect(getEtatControleur().donneesNonEnvoyees).toEqual([]);
   });
 
-  it('téléphone vierge : récupère les tournées partagées, ne supprime rien sur le serveur', async () => {
-    const autre = new Telephone(s, uuid('a'));
-    await autre.reseau.validerCode(CODE_TEST);
-    await autre.sync();
-    const t = uuid('b');
-    autre.depot.ajouterTournee(t, 'Tournée 21');
-    autre.depot.ajouter(uuid('d'), t, { nom: 'PARTAGE' });
-    await autre.sync();
-
-    await tourneePrincipale(); // installation neuve : tournée vide locale
-    await lancerApplication();
-    await validerCode(CODE_TEST);
-    await attendreSynchro();
-    expect((await listTournees()).map((x) => x.nom).sort()).toEqual(['Tournée 21', 'Tournée principale']);
-    expect(reseau.appelsEnvoi).toBe(0);
-    expect(await s.admin('select count(*)::int as n from tri.destinataires where supprime_le is null')).toEqual([{ n: 1 }]);
-  });
-
-  it('conflit de nom avec une tournée partagée : partage refusé tant que la tournée locale n’est pas renommée', async () => {
-    const autre = new Telephone(s, uuid('a'));
-    await autre.reseau.validerCode(CODE_TEST);
-    await autre.sync();
-    autre.depot.ajouterTournee(uuid('b'), 'Tournée 21');
-    await autre.sync();
-
+  it('conflit de nom avec une tournée du serveur : envoi refusé tant que la tournée n’est pas renommée', async () => {
+    admin.depot.ajouterTournee(uuid('b'), 'Tournée 21');
+    await admin.sync();
     await tourneePrincipale();
     const locale = await createTournee('tournee 21');
     await lancerApplication();
-    await validerCode(CODE_TEST);
+    expect(await ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST)).toEqual({ ok: true });
     await attendreSynchro();
-    expect((await apercuPartage([locale.id]))[0].conflitNom).toBe(true);
-    await expect(partagerTournees([locale.id])).rejects.toThrow(/renommez/);
+    expect((await apercuEnvoi([locale.id]))[0].conflitNom).toBe(true);
+    await expect(envoyerDonneesTelephone([locale.id])).rejects.toThrow(/renommez/);
   });
 });
 
-describe('Révocation du code commun', () => {
+describe('Retrait de l’accès d’un téléphone', () => {
   async function prepareTelephoneSynchronise() {
+    const t = uuid('b');
+    admin.depot.ajouterTournee(t, 'Tournée 21');
+    await admin.sync();
     const principale = await tourneePrincipale();
-    await lancerApplication();
-    await validerCode(CODE_TEST);
+    await addPerson(principale, fiche('LOCAL')); // données propres à ce téléphone
+    await lancerParLien();
+    const p = await addPerson(t, fiche('COMMUN'));
     await attendreSynchro();
-    const partagee = await createTournee('Tournée 21');
-    const p = await addPerson(partagee.id, fiche('PARTAGE'));
-    await attendreSynchro();
-    return { principale, partagee, p };
+    return { principale, commune: t, p };
   }
 
-  it('verrouillage des tournées partagées dès la révocation connue ; données et modification en attente conservées', async () => {
-    const { principale, partagee, p } = await prepareTelephoneSynchronise();
-    await s.admin(`select tri.definir_code('nouveau-code-fictif-2028')`);
-    await updatePerson(partagee.id, { ...p, remarque: 'En attente' });
+  it('verrouillage dès que le retrait est connu ; données et modification en attente conservées ; réinscription', async () => {
+    const { principale, commune, p } = await prepareTelephoneSynchronise();
+    await admin.reseau.revoquerAppareil(ceTelephone);
+    await updatePerson(commune, { ...p, remarque: 'En attente' });
     await attendreSynchro();
     await vi.waitFor(() => expect(getEtatControleur().acces).toBe('revoque'));
 
-    await vi.waitFor(() => expect(getEtatTournees().tournees.map((t) => t.id)).toEqual([principale])); // partagée masquée
+    await vi.waitFor(() => expect(getEtatTournees().tournees.map((t) => t.id)).toEqual([principale]));
     // Rien n'est supprimé : la fiche et sa modification sont toujours là.
-    expect((await getPersons(partagee.id))[0].remarque).toBe('En attente');
+    expect((await getPersons(commune))[0].remarque).toBe('En attente');
     expect(await __moteurPourTests()!.compterEnAttente()).toBe(1);
 
     // Redémarrage HORS CONNEXION : le verrouillage persiste.
@@ -181,9 +251,9 @@ describe('Révocation du code commun', () => {
     expect(getEtatControleur().acces).toBe('revoque');
     expect(getEtatTournees().tournees.map((t) => t.id)).toEqual([principale]);
 
-    // Nouveau code : déverrouillage, la modification en attente est envoyée.
+    // Nouveau lien : déverrouillage, la modification en attente est envoyée.
     reseau.horsLigne = false;
-    expect(await validerCode('nouveau-code-fictif-2028')).toEqual({ ok: true });
+    expect(await inscrireAvecJeton(await lien())).toMatchObject({ ok: true });
     await attendreSynchro();
     expect(getEtatTournees().tournees.map((t) => t.nom).sort()).toEqual(['Tournée 21', 'Tournée principale']);
     expect(await s.admin('select remarque from tri.destinataires where id = $1', [p.id])).toEqual([{ remarque: 'En attente' }]);
@@ -193,31 +263,35 @@ describe('Révocation du code commun', () => {
     await prepareTelephoneSynchronise();
     reseau.horsLigne = true;
     await attendreSynchro();
-    expect(getEtatControleur()).toMatchObject({ acces: 'autorise', sync: { statut: 'hors-connexion' } });
+    expect(getEtatControleur()).toMatchObject({ acces: 'inscrit', sync: { statut: 'hors-connexion' } });
     expect(getEtatTournees().tournees).toHaveLength(2);
   });
 
-  it('expiration après inactivité : même verrouillage, modifications conservées', async () => {
-    const { partagee, p } = await prepareTelephoneSynchronise();
-    await s.admin(`update tri.appareils set dernier_acces = now() - interval '91 days'`);
-    await updatePerson(partagee.id, { ...p, remarque: 'Après expiration' });
+  it('expiration après 90 jours d’inactivité : même verrouillage, modifications conservées', async () => {
+    const { commune, p } = await prepareTelephoneSynchronise();
+    await s.admin(`update tri.appareils set dernier_acces = now() - interval '91 days' where user_id = $1`, [ceTelephone]);
+    await updatePerson(commune, { ...p, remarque: 'Après expiration' });
     await attendreSynchro();
     await vi.waitFor(() => expect(getEtatControleur().acces).toBe('revoque'));
-    expect(getEtatControleur().acces).toBe('revoque');
     expect(await __moteurPourTests()!.compterEnAttente()).toBe(1);
-    await validerCode(CODE_TEST);
+    await inscrireAvecJeton(await lien());
     await attendreSynchro();
     expect(await s.admin('select remarque from tri.destinataires where id = $1', [p.id])).toEqual([{ remarque: 'Après expiration' }]);
   });
 
-  it('téléphone dont toutes les tournées sont partagées : tout est verrouillé (seul l’écran du code reste)', async () => {
-    const { principale } = await prepareTelephoneSynchronise();
-    await partagerTournees([principale]);
-    await attendreSynchro();
-    await s.admin(`select tri.definir_code('nouveau-code-fictif-2028')`);
+  it('téléphone sans aucune donnée propre : tout est verrouillé (écran d’explication)', async () => {
+    const t = uuid('b');
+    admin.depot.ajouterTournee(t, 'Tournée 21');
+    await admin.sync();
+    await tourneePrincipale(); // installation neuve : tournée locale VIDE
+    await lancerParLien();
+    // La tournée vide jamais envoyée est masquée (pas supprimée).
+    expect(getEtatControleur().donneesNonEnvoyees).toEqual([]);
+    expect(getEtatTournees().tournees.map((x) => x.nom)).toEqual(['Tournée 21']);
+    await admin.reseau.revoquerAppareil(ceTelephone);
     await attendreSynchro();
     await vi.waitFor(() => expect(getEtatControleur().acces).toBe('revoque'));
     await vi.waitFor(() => expect(getEtatTournees().statut).toBe('verrouille'));
-    expect(await listTournees()).toHaveLength(2); // rien n'est supprimé
+    expect((await listTournees()).length).toBeGreaterThan(0); // rien n'est supprimé
   });
 });

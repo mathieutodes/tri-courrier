@@ -5,12 +5,14 @@
  * Un seul appareil : aucune donnée n'est réellement partagée.
  */
 import { newId } from '../../db/schema';
-import { CODE_TEST, ouvrirServeurNavigateur } from './serveurPglite';
+import { MOT_DE_PASSE_ADMIN_TEST, ouvrirServeurNavigateur } from './serveurPglite';
 import { TransportPglite } from './transportPglite';
 
-const CLE_SESSION = 'tri-courrier.session-simulee';
+// v2 : modèle inscription + administrateur (l'ancien serveur simulé, au
+// modèle « code commun », est laissé intact sous son ancien nom).
+const CLE_SESSION = 'tri-courrier.session-simulee.v2';
 
-export { CODE_TEST };
+export { MOT_DE_PASSE_ADMIN_TEST };
 
 export async function creerServeurSimule(): Promise<TransportPglite> {
   let session: string | null = null;

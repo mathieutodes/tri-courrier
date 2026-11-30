@@ -30,15 +30,20 @@ const REINITIALISATION = `
            tri.operations, tri.suppressions, tri.autorisations_suppression, tri.appareils,
            tri.tentatives restart identity cascade;
   alter sequence tri.seq_modifications restart;
+  truncate tri.invitations, tri.activite;
   update tri.config set
-    code_hash = null, generation = 0, corbeille_jours = 30, seuil_suppressions = 20,
+    admin_hash = null, generation = 1, corbeille_jours = 30, seuil_suppressions = 20,
     seuil_pourcentage = 10, seuil_pourcentage_minimum = 5, fenetre_suppressions = '24 hours',
     max_echecs_appareil = 5, fenetre_echecs = '15 minutes', max_echecs_global = 100,
     fenetre_echecs_global = '1 hour', validite_jeton_suppression = '10 minutes',
-    duree_inactivite_max = '90 days';
+    duree_inactivite_max = '90 days', duree_session_admin = '12 hours', max_echecs_admin = 5,
+    fenetre_echecs_admin = '15 minutes', max_echecs_admin_global = 20,
+    fenetre_echecs_admin_global = '1 hour', duree_invitation = '15 minutes',
+    seuil_alerte_modifications = 200, fenetre_alerte_modifications = '1 hour';
 `;
 
-export const CODE_TEST = 'code-commun-fictif-2027';
+/** Mot de passe administrateur FICTIF (tests et mode simulé uniquement). */
+export const MOT_DE_PASSE_ADMIN_TEST = 'admin-fictif-2027-tri-courrier';
 
 export class ErreurSql extends Error {
   readonly detail: string | undefined;
@@ -50,8 +55,15 @@ export class ErreurSql extends Error {
 }
 
 const FONCTIONS = new Set([
-  'valider_code',
+  'inscrire_appareil',
   'etat_acces',
+  'admin_ouvrir_session',
+  'admin_fermer_session',
+  'admin_creer_invitation',
+  'admin_appareils',
+  'admin_revoquer_appareil',
+  'admin_revoquer_tous',
+  'admin_alertes',
   'changements_depuis',
   'autoriser_suppression_massive',
   'appliquer_operations',
@@ -96,15 +108,16 @@ export async function serveurDeTest(): Promise<ServeurPglite> {
 /**
  * Serveur simulé DANS LE NAVIGATEUR (mode de test, développement uniquement),
  * persistant dans IndexedDB : il survit aux rechargements de la page.
- * Code commun de test : `CODE_TEST`. Un seul appareil (pas de partage réel).
+ * Mot de passe administrateur de test : `MOT_DE_PASSE_ADMIN_TEST`. Un seul
+ * appareil (pas de partage réel).
  */
-export async function ouvrirServeurNavigateur(dataDir = 'idb://tri-courrier-serveur-simule'): Promise<ServeurPglite> {
+export async function ouvrirServeurNavigateur(dataDir = 'idb://tri-courrier-serveur-simule-v2'): Promise<ServeurPglite> {
   const pg = await PGlite.create({ dataDir, extensions: { pgcrypto } });
   const deja = (await pg.query<{ ok: boolean }>(`select to_regclass('tri.config') is not null as ok`)).rows[0].ok;
   if (!deja) {
     await pg.exec(ENVIRONNEMENT_SUPABASE);
     await pg.exec(migration);
-    await pg.query(`select tri.definir_code($1)`, [CODE_TEST]);
+    await pg.query(`select tri.definir_mot_de_passe_admin($1)`, [MOT_DE_PASSE_ADMIN_TEST]);
   }
   return envelopper(pg);
 }
@@ -149,7 +162,7 @@ function envelopper(pg: PGlite): ServeurPglite {
     },
     async reinitialiser() {
       await pg.exec(REINITIALISATION);
-      await pg.query(`select tri.definir_code($1)`, [CODE_TEST]);
+      await pg.query(`select tri.definir_mot_de_passe_admin($1)`, [MOT_DE_PASSE_ADMIN_TEST]);
     },
   };
 }

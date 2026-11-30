@@ -1,54 +1,69 @@
 import { useEffect, useState } from 'react';
 import SearchPage from './pages/SearchPage';
 import DatabasePage from './pages/DatabasePage';
+import FichePage from './pages/FichePage';
 import EtatApplication from './components/EtatApplication';
-import PorteAcces from './components/PorteAcces';
+import EcranVerrouille from './components/EcranVerrouille';
+import PorteAdmin from './components/PorteAdmin';
+import { useTourneesState } from './db/tourneeStore';
+import { useEtatControleur } from './sync/controleur';
 
 /**
- * Routage minimal par hash, compatible GitHub Pages / PWA (aucun serveur,
- * aucune configuration de réécriture d'URL nécessaire).
+ * Routage minimal par hash, compatible GitHub Pages / PWA.
  *
- * `database-edit` encode l'ID du destinataire à ouvrir DIRECTEMENT en mode
- * modification (bouton « APPORTER UNE PRÉCISION » de l'écran résultat) :
- * `#/database/edit/<id>`. On navigue bien par ID STABLE — jamais par nom —
- * pour rester correct même avec plusieurs destinataires homonymes.
+ * Facteurs : `#/` (recherche), `#/fiche/nouvelle` (ajout), `#/fiche/<id>`
+ * (modification, par ID STABLE — jamais par nom, correct avec des homonymes).
+ * Administration : `#/admin` (et `#/admin/<vue>`), derrière la porte ADMIN.
+ * Les anciennes adresses `#/database…` mènent à l'ADMIN.
  */
+type VueAdmin = 'tournees' | 'anomalies' | 'telephones' | 'envoi';
+
 type Route =
   | { kind: 'search' }
-  | { kind: 'database' }
-  | { kind: 'database-add' }
-  | { kind: 'database-tournees' }
-  | { kind: 'database-partage' }
-  | { kind: 'database-anomalies' }
-  | { kind: 'database-edit'; personId: string };
+  | { kind: 'fiche'; personId: string | null }
+  | { kind: 'admin'; vue?: VueAdmin };
+
+const VUES_ADMIN = new Set<string>(['tournees', 'anomalies', 'telephones', 'envoi']);
 
 function parseRoute(): Route {
   const hash = window.location.hash.replace(/^#/, '');
-  const editMatch = /^\/database\/edit\/([^/]+)$/.exec(hash);
-  if (editMatch) {
-    return { kind: 'database-edit', personId: decodeURIComponent(editMatch[1]) };
+  if (hash === '/fiche/nouvelle' || hash === '/database/add') return { kind: 'fiche', personId: null };
+  const fiche = /^\/(?:fiche|database\/edit)\/([^/]+)$/.exec(hash);
+  if (fiche) return { kind: 'fiche', personId: decodeURIComponent(fiche[1]) };
+  const admin = /^\/(?:admin|database)(?:\/([a-z]+))?$/.exec(hash);
+  if (admin) {
+    const vue = admin[1] === 'partage' ? 'envoi' : admin[1];
+    return { kind: 'admin', vue: vue && VUES_ADMIN.has(vue) ? (vue as VueAdmin) : undefined };
   }
-  if (hash === '/database/add') return { kind: 'database-add' };
-  if (hash === '/database/tournees') return { kind: 'database-tournees' };
-  if (hash === '/database/partage') return { kind: 'database-partage' };
-  if (hash === '/database/anomalies') return { kind: 'database-anomalies' };
-  if (hash === '/database') return { kind: 'database' };
   return { kind: 'search' };
 }
 
-export function navigate(route: 'search' | 'database'): void {
-  window.location.hash = route === 'database' ? '/database' : '/';
+export function navigate(route: 'search' | 'database' | 'admin'): void {
+  window.location.hash = route === 'search' ? '/' : '/admin';
 }
 
-/**
- * Ouvre directement la fiche « Modifier le destinataire » pour cet ID,
- * depuis l'écran résultat (bouton « APPORTER UNE PRÉCISION »). Si l'ID
- * n'existe plus au moment de l'affichage (donnée supprimée, lien obsolète,
- * rechargement), `DatabasePage` revient proprement à la liste — jamais de
- * plantage.
- */
+/** Fiche « Modifier » d'un destinataire (APPORTER UNE PRÉCISION). */
 export function navigateToEditPerson(personId: string): void {
-  window.location.hash = `/database/edit/${encodeURIComponent(personId)}`;
+  window.location.hash = `/fiche/${encodeURIComponent(personId)}`;
+}
+
+function Contenu({ route }: { route: Route }) {
+  const sync = useEtatControleur();
+  const tournees = useTourneesState();
+  if (route.kind === 'admin') {
+    return (
+      <PorteAdmin>
+        <DatabasePage ouvrirVue={route.vue} />
+      </PorteAdmin>
+    );
+  }
+  // Téléphone révoqué (ou non inscrit) dont aucune tournée n'est visible :
+  // simple explication, sans aucune saisie demandée au facteur.
+  if (sync.mode !== 'local' && sync.acces !== 'inscrit' && tournees.statut === 'verrouille') {
+    return <EcranVerrouille />;
+  }
+  if (route.kind === 'fiche') return <FichePage key={route.personId ?? 'nouvelle'} personId={route.personId} />;
+  return <SearchPage />;
 }
 
 export default function App() {
@@ -60,29 +75,9 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // v3 : aucun écran fonctionnel tant que la base n'est pas prête (ouverture,
-  // sauvegarde, migration, blocage, échec : voir EtatApplication).
   return (
     <EtatApplication>
-      {/* Accès commun (synchronisation configurée uniquement). */}
-      <PorteAcces>
-        {route.kind === 'search' ? (
-          <SearchPage />
-        ) : (
-          <DatabasePage
-            editPersonId={route.kind === 'database-edit' ? route.personId : null}
-            openAdd={route.kind === 'database-add'}
-            openTournees={route.kind === 'database-tournees'}
-            ouvrirVue={
-              route.kind === 'database-partage'
-                ? 'partage'
-                : route.kind === 'database-anomalies'
-                  ? 'anomalies'
-                  : undefined
-            }
-          />
-        )}
-      </PorteAcces>
+      <Contenu route={route} />
     </EtatApplication>
   );
 }

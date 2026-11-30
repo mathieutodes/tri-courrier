@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { demanderCode, synchroniserMaintenant, useEtatControleur, type EtatControleur } from '../sync/controleur';
+import { synchroniserMaintenant, useEtatControleur, type EtatControleur } from '../sync/controleur';
 import type { StatutSync } from '../sync/moteur';
 import { SyncIcon } from './icons';
 
@@ -13,26 +13,26 @@ const LIBELLES: Record<Statut, string> = {
   'hors-connexion': 'Hors connexion',
   erreur: 'Erreur de synchronisation',
   conflit: 'Conflit à vérifier',
-  'acces-requis': 'Accès requis',
+  'acces-requis': 'Téléphone non inscrit',
   'confirmation-requise': 'Confirmation requise',
 };
 
 const EXPLICATIONS: Record<Statut, string> = {
-  'non-relie': 'Le téléphone va récupérer les tournées partagées.',
+  'non-relie': 'Le téléphone va récupérer les tournées de l’équipe.',
   'en-cours': 'Échange avec le serveur en cours.',
   synchronise: 'Toutes vos modifications sont enregistrées sur le serveur.',
   'en-attente': 'Des modifications sont enregistrées sur ce téléphone et seront envoyées automatiquement.',
   'hors-connexion':
     'Pas de connexion : vous pouvez continuer à travailler, tout sera envoyé automatiquement au retour du réseau.',
   erreur: 'La dernière synchronisation a échoué. Vos données sont conservées sur ce téléphone.',
-  conflit: 'Une modification a été écartée ou refusée : ses valeurs sont conservées et consultables.',
+  conflit: 'Une modification a été écartée ou refusée : ses valeurs sont conservées, l’administrateur peut les consulter.',
   'acces-requis':
-    'Le code commun est nécessaire pour les tournées partagées. Vos données et modifications en attente sont conservées.',
-  'confirmation-requise': 'Des suppressions importantes attendent votre confirmation avant d’être envoyées.',
+    'Ce téléphone n’est pas (ou plus) inscrit : demandez un lien d’inscription à l’administrateur. Vos données et modifications en attente sont conservées.',
+  'confirmation-requise': 'Des suppressions importantes attendent la confirmation de l’administrateur.',
 };
 
 function statutAffiche(e: EtatControleur): Statut {
-  if (e.acces !== 'autorise') return 'acces-requis';
+  if (e.acces !== 'inscrit') return 'acces-requis';
   return e.sync.statut;
 }
 
@@ -51,10 +51,10 @@ function dateHeure(iso: string | null): string {
 }
 
 /**
- * Indicateur DISCRET de synchronisation (accueil, à côté du bouton Base de
- * données). Absent en mode local. Un appui ouvre le détail : état, dernière
- * synchronisation, modifications en attente, synchronisation manuelle et
- * accès aux actions (code, partage, anomalies).
+ * Indicateur DISCRET de synchronisation (accueil, à côté du bouton ADMIN).
+ * Absent en mode local. Un appui ouvre le détail : état, dernière
+ * synchronisation, modifications en attente et synchronisation manuelle.
+ * Aucune saisie pour les facteurs ; les anomalies se traitent dans ADMIN.
  */
 export default function IndicateurSync() {
   const e = useEtatControleur();
@@ -104,18 +104,7 @@ export default function IndicateurSync() {
             )}
             {statut === 'erreur' && e.sync.erreur && <p className="hint">Détail : {e.sync.erreur}</p>}
             <div className="sync-actions">
-              {e.acces !== 'autorise' ? (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-block"
-                  onClick={() => {
-                    setOuvert(false);
-                    demanderCode();
-                  }}
-                >
-                  SAISIR LE CODE COMMUN
-                </button>
-              ) : (
+              {e.acces === 'inscrit' && (
                 <button
                   type="button"
                   className="btn btn-primary btn-block"
@@ -126,13 +115,8 @@ export default function IndicateurSync() {
                 </button>
               )}
               {anomalies > 0 && (
-                <button type="button" className="btn btn-secondary btn-block" onClick={() => aller('/database/anomalies')}>
-                  VOIR LES ANOMALIES ({anomalies})
-                </button>
-              )}
-              {e.acces === 'autorise' && e.relie && e.tourneesNonPartagees.length > 0 && (
-                <button type="button" className="btn btn-secondary btn-block" onClick={() => aller('/database/partage')}>
-                  PARTAGER DES TOURNÉES
+                <button type="button" className="btn btn-secondary btn-block" onClick={() => aller('/admin/anomalies')}>
+                  ANOMALIES (ADMIN) ({anomalies})
                 </button>
               )}
               <button type="button" className="btn btn-secondary btn-block" onClick={() => setOuvert(false)}>

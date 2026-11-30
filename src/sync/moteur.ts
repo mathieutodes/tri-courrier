@@ -635,6 +635,28 @@ export class MoteurSync {
           });
           supprimerLocal(ch, op.table, op.id);
         }
+      } else if (r.message === 'admin-requis' && S) {
+        // Action réservée à l'administrateur (suppression, tournée, rue), par
+        // exemple préparée hors connexion pendant une session ADMIN expirée
+        // depuis : la version du serveur est RÉTABLIE sur ce téléphone (rien
+        // ne disparaît), la saisie écartée reste consultable.
+        e.base[k] = { table: op.table, ligne: S, version: Number(r.ligne?.version ?? 0) };
+        delete e.refuses[k];
+        ecrire(ch, op.table, { ...r.ligne, ...S });
+        this.noterConflit(e, {
+          origine: 'local',
+          table: op.table,
+          enregistrementId: op.id,
+          tourneeId: tourneeDe(op.table, L ?? r.ligne ?? S),
+          type: 'refus',
+          groupe: null,
+          valeurRetenue: S,
+          valeurEcartee: L ? donneesSync(op.table, L) : null,
+          message:
+            op.type === 'supprimer'
+              ? 'Suppression réservée à l’administrateur : la fiche a été rétablie.'
+              : 'Modification réservée à l’administrateur : la version commune a été rétablie.',
+        });
       } else {
         // Refus (contrainte, cloisonnement…) : la saisie locale est CONSERVÉE
         // et n'est plus renvoyée tant qu'elle ne change pas.
