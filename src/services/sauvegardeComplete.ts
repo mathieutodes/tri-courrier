@@ -1,5 +1,7 @@
 import { lireToutesLesDonnees, type DonneesCompletes } from '../db/database';
-import { canonicalJSON } from '../db/integrity';
+import { lireToutesLesBoites } from '../db/boiteStore';
+import { canonicalJSON, empreinte } from '../db/integrity';
+import type { Boite, EtatBoite } from '../types/boite';
 import { empreinteDonnees, trierDonnees as trier } from '../db/empreintes';
 import { LONGUEUR_MAX_NOM_TOURNEE } from '../types/tournee';
 import { MAX_COLONNE, MIN_COLONNE } from '../types/person';
@@ -25,6 +27,11 @@ import { horodatage } from './importExport';
  *   empreinte: FNV-1a du contenu canonique (tournees + rues + destinataires,
  *     triés par identifiant)
  * }
+ * Ajouts rétrocompatibles (contrôle par adresse), absents des anciens fichiers :
+ *   destinataires[].boiteId (facultatif), boites: [{ id, tourneeId, adresse,
+ *   numeroRue, rueId, panneau, colonne, logement, etat, verifieLe, signature,
+ *   controleCompletLe, nbAjoutes, nbModifies, nbRetires }],
+ *   empreinteBoites: FNV-1a des boîtes triées par identifiant.
  */
 export const FORMAT_SAUVEGARDE_COMPLETE = 'tri-courrier-sauvegarde-complete';
 export const VERSION_SAUVEGARDE_COMPLETE = 1;
@@ -59,8 +66,15 @@ export function resumer(d: DonneesCompletes): ResumeSauvegarde {
   };
 }
 
+const trierBoites = (b: Boite[] | undefined): Boite[] => [...(b ?? [])].sort((x, y) => x.id.localeCompare(y.id));
+
+export function empreinteBoites(boites: Boite[]): string {
+  return empreinte(trierBoites(boites));
+}
+
 export function serialiserSauvegarde(d: DonneesCompletes, date = new Date()): string {
   const t = trier(d);
+  const boites = trierBoites(d.boites);
   return JSON.stringify(
     {
       format: FORMAT_SAUVEGARDE_COMPLETE,
@@ -70,7 +84,9 @@ export function serialiserSauvegarde(d: DonneesCompletes, date = new Date()): st
       tournees: t.tournees,
       rues: t.rues,
       destinataires: t.destinataires,
+      boites,
       empreinte: empreinteDonnees(t),
+      empreinteBoites: empreinteBoites(boites),
     },
     null,
     2,
@@ -209,6 +225,7 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
     exiger(p.reexpeditionDebut === null || isValidCivilDate(p.reexpeditionDebut), 'date de début de réexpédition invalide.');
     exiger(p.reexpeditionFin === null || isValidCivilDate(p.reexpeditionFin), 'date de fin de réexpédition invalide.');
     exiger(texteOuNull(p.remarque), 'remarque invalide.');
+    exiger(p.boiteId === undefined || texteOuNull(p.boiteId), 'boîte aux lettres invalide.');
     if (!valide) return;
     const debut = p.reexpeditionDebut as string | null;
     const fin = p.reexpeditionFin as string | null;
@@ -245,8 +262,68 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
       reexpeditionDebut: debut,
       reexpeditionFin: fin,
       remarque: p.remarque as string | null,
+      ...(typeof p.boiteId === 'string' && p.boiteId !== '' ? { boiteId: p.boiteId } : {}),
     });
   });
+
+  // Boîtes aux lettres (facultatives : absentes des anciennes sauvegardes).
+  const boites: Boite[] = [];
+  const boiteTournee = new Map<string, string>();
+  if (o.boites !== undefined && !Array.isArray(o.boites)) erreurs.push('Boîtes aux lettres illisibles.');
+  const ETATS: EtatBoite[] = ['a-verifier', 'confirme', 'modifie'];
+  const dateOuNull = (v: unknown) => v === null || (typeof v === 'string' && !Number.isNaN(Date.parse(v)));
+  const entierPositifOuZero = (v: unknown) => entier(v) && v >= 0;
+  (Array.isArray(o.boites) ? o.boites : []).forEach((v, i) => {
+    const b = objet(v);
+    const ref = `Boîte n°${i + 1}`;
+    if (!b || !estId(b.id)) return void erreurs.push(`${ref} : identifiant manquant.`);
+    if (boiteTournee.has(b.id)) return void erreurs.push(`${ref} : identifiant en double.`);
+    const problemes = [
+      estId(b.tourneeId) && idsTournees.has(b.tourneeId as string) ? null : 'rattachée à aucune tournée de la sauvegarde',
+      typeof b.adresse === 'string' && b.adresse.trim() !== '' ? null : 'adresse manquante',
+      b.numeroRue === null || (entier(b.numeroRue) && b.numeroRue >= 1) ? null : 'numéro de rue invalide',
+      texteOuNull(b.rueId) ? null : 'référence de rue invalide',
+      b.panneau === null || (entier(b.panneau) && b.panneau >= 1) ? null : 'panneau invalide',
+      b.colonne === null || (entier(b.colonne) && b.colonne >= MIN_COLONNE && b.colonne <= MAX_COLONNE) ? null : 'colonne invalide',
+      texteOuNull(b.logement) ? null : 'logement invalide',
+      ETATS.includes(b.etat as EtatBoite) ? null : 'état de vérification invalide',
+      dateOuNull(b.verifieLe) ? null : 'date de vérification invalide',
+      texteOuNull(b.signature) ? null : 'signature invalide',
+      dateOuNull(b.controleCompletLe) ? null : 'date de contrôle complet invalide',
+      entierPositifOuZero(b.nbAjoutes) && entierPositifOuZero(b.nbModifies) && entierPositifOuZero(b.nbRetires)
+        ? null
+        : 'compteurs de contrôle invalides',
+    ].filter(Boolean);
+    if (problemes.length > 0) return void erreurs.push(`${ref} : ${problemes.join(', ')}.`);
+    const rueId = b.rueId as string | null;
+    if (rueId !== null && rueTournee.has(rueId) && rueTournee.get(rueId) !== b.tourneeId) {
+      return void erreurs.push(`${ref} : associée à une rue d’une autre tournée.`);
+    }
+    boiteTournee.set(b.id, b.tourneeId as string);
+    boites.push({
+      id: b.id,
+      tourneeId: b.tourneeId as string,
+      adresse: b.adresse as string,
+      numeroRue: b.numeroRue as number | null,
+      rueId,
+      panneau: b.panneau as number | null,
+      colonne: b.colonne as number | null,
+      logement: b.logement as string | null,
+      etat: b.etat as EtatBoite,
+      verifieLe: b.verifieLe as string | null,
+      signature: b.signature as string | null,
+      controleCompletLe: b.controleCompletLe as string | null,
+      nbAjoutes: b.nbAjoutes as number,
+      nbModifies: b.nbModifies as number,
+      nbRetires: b.nbRetires as number,
+    });
+  });
+  for (const p of destinataires) {
+    const t = p.boiteId ? boiteTournee.get(p.boiteId) : undefined;
+    if (t !== undefined && t !== p.tourneeId) {
+      erreurs.push(`Destinataire « ${p.nom} » : rattaché à une boîte d’une autre tournée.`);
+    }
+  }
 
   // ---- Empreinte : fichier modifié ou tronqué ? ----
   if (erreurs.length === 0) {
@@ -254,10 +331,13 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
     if (typeof o.empreinte !== 'string' || o.empreinte !== empreinteDonnees(donnees)) {
       erreurs.push('Empreinte de contrôle incorrecte : le fichier a été modifié ou est incomplet.');
     }
+    if (o.boites !== undefined && o.empreinteBoites !== empreinteBoites(boites)) {
+      erreurs.push('Empreinte des boîtes aux lettres incorrecte : le fichier a été modifié ou est incomplet.');
+    }
   }
 
   const ok = erreurs.length === 0;
-  const donnees = ok ? trier({ tournees, rues, destinataires }) : null;
+  const donnees = ok ? { ...trier({ tournees, rues, destinataires }), boites: trierBoites(boites) } : null;
   return {
     ok,
     erreurs: erreurs.slice(0, MAX_ERREURS_AFFICHEES),
@@ -281,7 +361,8 @@ export interface SauvegardeGeneree {
  * doit redonner exactement les données lues. Sinon : erreur, pas de fichier.
  */
 export async function genererSauvegardeComplete(date = new Date()): Promise<SauvegardeGeneree> {
-  const donnees = trier(await lireToutesLesDonnees());
+  const [base, boites] = await Promise.all([lireToutesLesDonnees(), lireToutesLesBoites()]);
+  const donnees: DonneesCompletes = { ...trier(base), boites: trierBoites(boites) };
   const json = serialiserSauvegarde(donnees, date);
   const verif = analyserSauvegarde(json);
   if (!verif.ok || !verif.donnees || canonicalJSON(verif.donnees) !== canonicalJSON(donnees)) {

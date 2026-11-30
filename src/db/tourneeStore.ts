@@ -14,6 +14,7 @@ import {
   type TourneeRestauree,
 } from './database';
 import { DataLayerError } from './errors';
+import { restaurerBoites } from './boiteStore';
 
 /**
  * Store des tournées et de la tournée ACTIVE.
@@ -240,6 +241,8 @@ export async function restaurerSauvegarde(donnees: DonneesCompletes): Promise<vo
   for (const p of participants) p.avant();
   try {
     await restaurerSurBaseVierge(donnees);
+    // Boîtes aux lettres (identifiants conservés, comme les destinataires).
+    await restaurerBoites(donnees.boites ?? []);
   } finally {
     await chargerTournees().catch(() => {});
     if (etat.activeId) await setTourneeActiveId(etat.activeId).catch(() => {});
@@ -256,7 +259,17 @@ export async function restaurerACoteSynced(
   donnees: DonneesCompletes,
   date = new Date(),
 ): Promise<TourneeRestauree[]> {
-  const resultat = await restaurerACote(donnees, date);
+  const correspondances = { idTournee: new Map<string, string>(), idRue: new Map<string, string>(), idBoite: new Map<string, string>() };
+  const resultat = await restaurerACote(donnees, date, correspondances);
+  // Boîtes aux lettres : nouveaux identifiants, rattachées aux nouvelles tournées et rues.
+  await restaurerBoites(
+    (donnees.boites ?? []).map((b) => ({
+      ...b,
+      id: correspondances.idBoite.get(b.id) as string,
+      tourneeId: correspondances.idTournee.get(b.tourneeId) as string,
+      rueId: b.rueId === null ? null : (correspondances.idRue.get(b.rueId) ?? null),
+    })),
+  );
   await chargerTournees();
   return resultat;
 }

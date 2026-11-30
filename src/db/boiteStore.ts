@@ -76,6 +76,24 @@ export function nouvelleBoite(tourneeId: string, champs: Partial<Boite> & { adre
   };
 }
 
+/**
+ * Restauration (sauvegarde complète) : boîtes écrites en une transaction,
+ * relues et vérifiées, puis signalées pour synchronisation.
+ */
+export async function restaurerBoites(boites: Boite[]): Promise<void> {
+  if (boites.length === 0) return;
+  const db = await ouvrir();
+  const tx = db.transaction('boites', 'readwrite');
+  for (const b of boites) await tx.store.put(b);
+  await tx.done;
+  const relues = await Promise.all(boites.map((b) => db.get('boites', b.id)));
+  if (relues.some((r, i) => !r || JSON.stringify(r) !== JSON.stringify(boites[i]))) {
+    throw new Error('Vérification des boîtes aux lettres restaurées échouée.');
+  }
+  signalerModificationLocale();
+  await rafraichirBoites();
+}
+
 /** Données reçues du serveur (synchronisation) : jamais signalées comme modification locale. */
 export async function appliquerBoitesSynchronisees(
   ecrire: Boite[],

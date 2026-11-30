@@ -101,7 +101,7 @@ describe('Copie de sécurité préalable : réellement conservée et récupérab
     expect(brutes).toHaveLength(1);
     const analyse = analyserSauvegarde(brutes[0].json);
     expect(analyse.ok).toBe(true);
-    expect(analyse.donnees).toEqual(await lireToutesLesDonnees());
+    expect(analyse.donnees).toEqual({ ...(await lireToutesLesDonnees()), boites: [] });
     expect((await verifierPrerequisSuppression(tB)).copieOk).toBe(true);
   });
 

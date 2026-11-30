@@ -11,6 +11,7 @@ import { __resetConnexionForTests, getDB, getEtatBase } from './connection';
 import { DB_NAME, type StoredPerson, type StoredRue } from './schema';
 import { __migrationTestHooks } from './testHooks';
 import { __resetTourneeStoreForTests } from './tourneeStore';
+import { __resetBoitesForTests } from './boiteStore';
 
 type Brut = Record<string, unknown>;
 
@@ -21,6 +22,7 @@ export function reinitialiserIndexedDB(): void {
   for (const k of Object.keys(__migrationTestHooks)) {
     delete (__migrationTestHooks as Record<string, unknown>)[k];
   }
+  __resetBoitesForTests();
   globalThis.indexedDB = new IDBFactory();
 }
 

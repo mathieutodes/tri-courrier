@@ -872,6 +872,8 @@ export interface TourneeRestauree {
 export async function restaurerACote(
   donnees: DonneesCompletes,
   date = new Date(),
+  /** Rempli avec les correspondances ancien -> nouvel identifiant (boîtes aux lettres). */
+  correspondances?: { idTournee: Map<string, string>; idRue: Map<string, string>; idBoite: Map<string, string> },
 ): Promise<TourneeRestauree[]> {
   exigerEcrituresAutorisees();
   return transaction(['tournees', 'persons', 'rues'], 'readwrite', async (tx) => {
@@ -890,8 +892,15 @@ export async function restaurerACote(
     const avant = await lireTout();
     const noms = nomsRestauration(donnees.tournees, avant.tournees, date);
 
-    const idTournee = new Map<string, string>();
-    const idRue = new Map<string, string>();
+    const idTournee = correspondances?.idTournee ?? new Map<string, string>();
+    const idRue = correspondances?.idRue ?? new Map<string, string>();
+    // Boîtes aux lettres : nouveaux identifiants, regroupements conservés.
+    const idBoite = correspondances?.idBoite ?? new Map<string, string>();
+    const nouvelleBoite = (ancien: string) => {
+      if (!idBoite.has(ancien)) idBoite.set(ancien, newId());
+      return idBoite.get(ancien) as string;
+    };
+    for (const b of donnees.boites ?? []) nouvelleBoite(b.id);
     const attendu: DonneesCompletes = { tournees: [], rues: [], destinataires: [] };
     const creeLe = date.toISOString();
 
@@ -916,6 +925,7 @@ export async function restaurerACote(
         id: newId(),
         tourneeId,
         rueId: p.rueId === null ? null : (idRue.get(p.rueId) ?? null),
+        ...(p.boiteId ? { boiteId: nouvelleBoite(p.boiteId) } : {}),
       };
       attendu.destinataires.push(nouvelle);
       await tx.objectStore('persons').add(toStored(nouvelle, tourneeId));
