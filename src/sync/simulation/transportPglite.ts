@@ -70,6 +70,10 @@ export class TransportPglite implements ServeurSync, ServeurAcces {
     return this.rpc<{ jeton: string; expire_le: string }>('admin_creer_invitation', [libelle]);
   }
 
+  invitationUtilisee(empreinte: string) {
+    return this.rpc<boolean>('admin_invitation_utilisee', [empreinte]);
+  }
+
   listerAppareils() {
     return this.rpc<AppareilServeur[]>('admin_appareils', []);
   }

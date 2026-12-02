@@ -4,16 +4,15 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import jsQR from 'jsqr';
 import sharp from 'sharp';
 
-const { listerAppareils } = vi.hoisted(() => ({ listerAppareils: vi.fn() }));
-vi.mock('../sync/controleur', () => ({ listerAppareils }));
+const { invitationUtilisee } = vi.hoisted(() => ({ invitationUtilisee: vi.fn() }));
+vi.mock('../sync/controleur', () => ({ invitationUtilisee }));
 
 import InvitationCreee from './InvitationCreee';
 
 const LIEN = `https://tri-courrier-v2.pages.dev/#/inscription/${'0a1b2c3d'.repeat(6)}`;
-const ancien = { user_id: 'u1', libelle: 'Léa', autorise_le: 'd1', dernier_acces: '', admin: false, revoque: false, actuel: false };
 
 function afficher(onInscrit = vi.fn()) {
-  const invitation = { lien: LIEN, expire_le: new Date(Date.now() + 15 * 60_000).toISOString(), nom: 'Léa', avant: { u1: 'd1' } };
+  const invitation = { lien: LIEN, expire_le: new Date(Date.now() + 15 * 60_000).toISOString(), nom: 'Léa', empreinte: 'empreinte-a' };
   const rien = () => {};
   render(
     <InvitationCreee invitation={invitation} busy={false} erreur={null} message={null} onCopier={rien}
@@ -25,7 +24,7 @@ const qr = () => document.querySelector('.invitation-qr svg');
 const avancer = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 beforeEach(() => {
-  listerAppareils.mockReset().mockResolvedValue([ancien]);
+  invitationUtilisee.mockReset().mockResolvedValue(false);
 });
 afterEach(() => {
   cleanup();
@@ -53,12 +52,16 @@ describe('Invitation par QR code', () => {
     expect(screen.getByText('GÉNÉRER UNE NOUVELLE INVITATION')).not.toBeNull();
   });
 
-  it('inscription détectée : succès affiché, QR masqué ; les anciens téléphones ne comptent pas', async () => {
+  it('inscription par CETTE invitation : succès affiché, QR masqué ; une autre du même nom ne compte pas', async () => {
     vi.useFakeTimers();
     const onInscrit = afficher();
     await avancer(5000);
     expect(qr()).not.toBeNull();
-    listerAppareils.mockResolvedValue([ancien, { ...ancien, user_id: 'u2', autorise_le: 'd2' }]);
+    // Une AUTRE invitation du même nom utilisée : sans effet ici.
+    invitationUtilisee.mockImplementation(async (e: string) => e === 'empreinte-b');
+    await avancer(5000);
+    expect(qr()).not.toBeNull();
+    invitationUtilisee.mockImplementation(async (e: string) => e === 'empreinte-a');
     await avancer(5000);
     expect(screen.getByText('Appareil inscrit avec succès')).not.toBeNull();
     expect(qr()).toBeNull();

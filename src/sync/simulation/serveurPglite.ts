@@ -60,6 +60,7 @@ const FONCTIONS = new Set([
   'admin_ouvrir_session',
   'admin_fermer_session',
   'admin_creer_invitation',
+  'admin_invitation_utilisee',
   'admin_appareils',
   'admin_revoquer_appareil',
   'admin_revoquer_tous',

@@ -540,6 +540,17 @@ begin
   return jsonb_build_object('jeton', v_jeton, 'expire_le', v_expire);
 end $$;
 
+-- Cette invitation PRÉCISE a-t-elle servi ? Désignée par l'empreinte SHA-256
+-- de son jeton (déjà conservée ici) : le jeton ne circule jamais. ADMIN seul.
+create function public.admin_invitation_utilisee(p_empreinte text) returns boolean
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform tri.exiger_admin();
+  return exists (
+    select 1 from tri.invitations i where i.jeton_hash = p_empreinte and i.utilise_le is not null
+  );
+end $$;
+
 create function public.admin_appareils() returns jsonb
 language plpgsql security definer set search_path = '' as $$
 begin
@@ -1322,6 +1333,7 @@ begin
     'public.admin_ouvrir_session(text)',
     'public.admin_fermer_session()',
     'public.admin_creer_invitation(text)',
+    'public.admin_invitation_utilisee(text)',
     'public.admin_appareils()',
     'public.admin_revoquer_appareil(uuid)',
     'public.admin_revoquer_tous()',

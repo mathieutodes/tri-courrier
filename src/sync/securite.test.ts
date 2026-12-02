@@ -63,6 +63,7 @@ describe('Contournement de l’inscription, de la session administrateur et des 
       ['etat_acces', []],
       ['admin_ouvrir_session', [MOT_DE_PASSE_ADMIN_TEST]],
       ['admin_creer_invitation', ['x']],
+      ['admin_invitation_utilisee', ['x']],
       ['admin_appareils', []],
       ['admin_revoquer_tous', []],
       ['admin_alertes', []],

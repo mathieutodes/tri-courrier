@@ -59,7 +59,7 @@ beforeEach(() => {
     relie: true,
     donneesNonEnvoyees: [],
     messageInscription: null,
-    lienHorsApplication: null,
+    lienRecu: null,
     sync: { ...SYNC },
   };
   mockTournees = { tournees: [{ id: 'T1', nom: 'Tournée 21', creeLe: '' }], activeId: 'T1', statut: 'pret', erreur: null };

@@ -29,6 +29,7 @@ import {
   verifierMotDePasseLocal,
 } from './adminLocal';
 import { lireConfiguration, type Configuration, type ModeSync } from './configuration';
+import { estApplicationInstallee, plateforme } from '../utils/plateforme';
 import {
   ErreurServeur,
   type AlerteServeur,
@@ -75,12 +76,11 @@ export interface EtatControleur {
   /** Résultat de la dernière tentative d'inscription par lien. */
   messageInscription: { ok: boolean; texte: string } | null;
   /**
-   * Lien d'inscription ouvert dans SAFARI sur iPhone, hors de l'application
-   * installée : il n'est PAS consommé (Safari et l'application installée ont
-   * des stockages séparés) ; il faut d'abord installer l'application, puis y
-   * coller ce lien.
+   * Lien d'invitation OUVERT sur ce téléphone, jamais consommé par sa seule
+   * ouverture : l'inscription attend une validation explicite (voir
+   * `InvitationRecue`), de préférence dans l'application installée.
    */
-  lienHorsApplication: string | null;
+  lienRecu: string | null;
   sync: EtatSync;
 }
 
@@ -102,11 +102,14 @@ const ETAT_INITIAL: EtatControleur = {
   relie: false,
   donneesNonEnvoyees: [],
   messageInscription: null,
-  lienHorsApplication: null,
+  lienRecu: null,
   sync: SYNC_INITIAL,
 };
 
 const CLE_INSCRIPTION_EN_ATTENTE = 'tri-courrier.inscription-en-attente';
+/** Invitation ouverte dans le navigateur, à valider dans l'application installée. */
+const CLE_INVITATION_RECUE = 'tri-courrier.invitation-recue';
+const DUREE_INVITATION_MS = 15 * 60_000;
 const PREFIXE_LIEN = '#/inscription/';
 
 let etat: EtatControleur = ETAT_INITIAL;
@@ -217,27 +220,62 @@ export async function demarrerSynchronisation(options: OptionsDemarrage = {}): P
   programmerExpirationAdmin();
   if (etat.acces === 'inscrit') lancerPlanificateur();
 
-  // Lien d'inscription : dans l'adresse (première ouverture) ou en attente du réseau.
+  // Lien d'invitation ouvert : présenté, jamais utilisé sans validation.
   const hash = options.hash ?? (typeof window !== 'undefined' ? window.location.hash : '');
-  let jeton: string | null = null;
-  if (hash.startsWith(PREFIXE_LIEN)) {
-    jeton = decodeURIComponent(hash.slice(PREFIXE_LIEN.length));
-    if (typeof window !== 'undefined' && !options.hash) window.location.hash = '/';
-    if (navigateurIosHorsApplication()) {
-      maj({ lienHorsApplication: lienDepuisJeton(jeton) });
-      return;
-    }
-  } else {
-    jeton = lireStockage(CLE_INSCRIPTION_EN_ATTENTE);
+  if (typeof window !== 'undefined' && !options.hash) {
+    // Application déjà ouverte : le lien n'y arrive que par l'adresse.
+    window.addEventListener('hashchange', surLienOuvert);
   }
-  if (jeton) void inscrireAvecJeton(jeton);
+  if (hash.startsWith(PREFIXE_LIEN)) {
+    recevoirLien(hash);
+    if (typeof window !== 'undefined' && !options.hash) window.location.hash = '/';
+    return;
+  }
+  // Inscription déjà VALIDÉE, en attente du réseau.
+  const enAttente = lireStockage(CLE_INSCRIPTION_EN_ATTENTE);
+  if (enAttente) void inscrireAvecJeton(enAttente);
+  else if (estApplicationInstallee() && etat.acces !== 'inscrit') {
+    const jeton = lireInvitationRecue();
+    if (jeton) maj({ lienRecu: lienDepuisJeton(jeton) });
+  }
 }
 
-/** iPhone / iPad, page ouverte dans un navigateur (pas dans l'application installée). */
-function navigateurIosHorsApplication(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
-  return ios && (navigator as Navigator & { standalone?: boolean }).standalone !== true;
+function surLienOuvert(): void {
+  const hash = window.location.hash;
+  if (!hash.startsWith(PREFIXE_LIEN)) return;
+  recevoirLien(hash);
+  window.location.hash = '/';
+}
+
+function recevoirLien(hash: string): void {
+  const jeton = jetonDepuisTexte(hash);
+  if (!jeton) return;
+  // Android : navigateur et application installée partagent ce stockage ;
+  // l'application proposera l'inscription à son ouverture.
+  if (plateforme() !== 'ios') {
+    ecrireStockage(CLE_INVITATION_RECUE, JSON.stringify({ jeton, le: Date.now() }));
+  }
+  maj({ lienRecu: lienDepuisJeton(jeton), messageInscription: null });
+}
+
+function lireInvitationRecue(): string | null {
+  try {
+    const v = JSON.parse(lireStockage(CLE_INVITATION_RECUE) ?? 'null') as { jeton: string; le: number } | null;
+    if (v && Date.now() - v.le < DUREE_INVITATION_MS) return jetonDepuisTexte(v.jeton);
+  } catch {
+    // contenu illisible : ignoré
+  }
+  ecrireStockage(CLE_INVITATION_RECUE, null);
+  return null;
+}
+
+/**
+ * Ferme la fenêtre d'invitation SANS utiliser le lien. `oublier` : l'application
+ * installée ne le proposera plus.
+ */
+export function fermerInvitationRecue(oublier: boolean): void {
+  if (oublier) ecrireStockage(CLE_INVITATION_RECUE, null);
+  maj({ lienRecu: null });
 }
 
 function lienDepuisJeton(jeton: string): string {
@@ -414,6 +452,7 @@ export async function inscrireAvecJeton(jeton: string): Promise<{ ok: boolean; t
     return m;
   }
   ecrireStockage(CLE_INSCRIPTION_EN_ATTENTE, null);
+  ecrireStockage(CLE_INVITATION_RECUE, null);
   if (!r.ok) {
     const texte =
       r.raison === 'lien-invalide'
@@ -511,11 +550,26 @@ function exigerServeur(): ServeurSync & ServeurAcces {
   return serveur;
 }
 
-/** Lien d'inscription individuel (usage unique, courte durée). */
-export async function creerLienInscription(libelle: string): Promise<{ lien: string; expire_le: string }> {
+async function empreinteSha256(texte: string): Promise<string> {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texte));
+  return [...new Uint8Array(h)].map((o) => o.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Lien d'inscription individuel (usage unique, courte durée). `empreinte`
+ * identifie l'invitation auprès du serveur sans révéler son jeton.
+ */
+export async function creerLienInscription(
+  libelle: string,
+): Promise<{ lien: string; expire_le: string; empreinte: string }> {
   const { jeton, expire_le } = await exigerServeur().creerInvitation(libelle);
   const base = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
-  return { lien: `${base}${PREFIXE_LIEN}${jeton}`, expire_le };
+  return { lien: `${base}${PREFIXE_LIEN}${jeton}`, expire_le, empreinte: await empreinteSha256(jeton) };
+}
+
+/** L'invitation précise désignée par `empreinte` a-t-elle inscrit un téléphone ? */
+export function invitationUtilisee(empreinte: string): Promise<boolean> {
+  return exigerServeur().invitationUtilisee(empreinte);
 }
 
 export function listerAppareils(): Promise<AppareilServeur[]> {
@@ -690,6 +744,7 @@ export async function annulerSuppressions(tourneeId: string): Promise<number> {
 /** Tests uniquement. */
 export function __resetControleurForTests(): void {
   arreterSynchronisationAuto();
+  if (typeof window !== 'undefined') window.removeEventListener('hashchange', surLienOuvert);
   if (minuterieAdmin) clearTimeout(minuterieAdmin);
   minuterieAdmin = null;
   etat = ETAT_INITIAL;

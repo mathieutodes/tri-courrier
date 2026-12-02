@@ -9,12 +9,14 @@ import {
   __moteurPourTests,
   __resetControleurForTests,
   apercuEnvoi,
+  creerLienInscription,
   demarrerSynchronisation,
   envoyerDonneesTelephone,
   fermerSessionAdmin,
   getEtatControleur,
   inscrireAvecJeton,
   inscrireAvecLienColle,
+  invitationUtilisee,
   jetonDepuisTexte,
   ouvrirSessionAdmin,
   synchroniserMaintenant,
@@ -71,10 +73,14 @@ async function lien(): Promise<string> {
   return (await admin.reseau.creerInvitation('Téléphone fictif')).jeton;
 }
 
-/** Ouverture de l'application par le lien d'inscription. */
+/** Ouverture du lien d'inscription, puis validation explicite. */
 async function lancerParLien() {
-  await lancerApplication(`#/inscription/${await lien()}`);
-  await vi.waitFor(() => expect(getEtatControleur().acces).toBe('inscrit'));
+  const jeton = await lien();
+  await lancerApplication(`#/inscription/${jeton}`);
+  // Ouvrir le lien ne l'utilise pas : validation explicite nécessaire.
+  expect(getEtatControleur()).toMatchObject({ acces: 'non-inscrit', lienRecu: `#/inscription/${jeton}` });
+  expect(await s.admin('select utilise_le from tri.invitations where utilise_le is not null')).toEqual([]);
+  expect(await inscrireAvecLienColle(getEtatControleur().lienRecu ?? '')).toMatchObject({ ok: true });
   await attendreSynchro();
 }
 
@@ -116,7 +122,7 @@ describe('Inscription par lien individuel', () => {
     expect(getEtatTournees().tournees.map((t) => t.id)).toEqual([principale]);
   });
 
-  it('ouverture du lien : téléphone inscrit, tournées communes reçues, données locales jamais envoyées', async () => {
+  it('lien ouvert puis validé : téléphone inscrit, tournées communes reçues, données locales jamais envoyées', async () => {
     const t = uuid('b');
     admin.depot.ajouterTournee(t, 'Tournée 21');
     admin.depot.ajouter(uuid('d'), t, { nom: 'COMMUN' });
@@ -125,7 +131,10 @@ describe('Inscription par lien individuel', () => {
     const principale = await tourneePrincipale();
     await addPerson(principale, fiche('LOCAL'));
     await lancerParLien();
-    expect(getEtatControleur()).toMatchObject({ acces: 'inscrit', relie: true, donneesNonEnvoyees: [principale] });
+    // L'état affiché est recalculé en arrière-plan après la synchronisation.
+    await vi.waitFor(() =>
+      expect(getEtatControleur()).toMatchObject({ acces: 'inscrit', relie: true, donneesNonEnvoyees: [principale] }),
+    );
     expect(getEtatControleur().messageInscription?.ok).toBe(true);
     expect((await listTournees()).map((x) => x.nom).sort()).toEqual(['Tournée 21', 'Tournée principale']);
     expect(reseau.appelsEnvoi).toBe(0);
@@ -150,6 +159,18 @@ describe('Inscription par lien individuel', () => {
     expect(await inscrireAvecLienColle('n’importe quoi')).toMatchObject({ ok: false });
     expect(await inscrireAvecLienColle(`  https://tri-courrier.test/#/inscription/${await lien()}  `)).toMatchObject({ ok: true });
     expect(getEtatControleur().acces).toBe('inscrit');
+  });
+
+  it('statut d’une invitation précise, par son empreinte : deux invitations du même nom n’interfèrent pas', async () => {
+    await lancerApplication();
+    expect(await ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST)).toMatchObject({ ok: true });
+    const a = await creerLienInscription('Léa');
+    const b = await creerLienInscription('Léa');
+    expect(a.empreinte).toMatch(/^[0-9a-f]{64}$/);
+    const jetonB = jetonDepuisTexte(b.lien) ?? '';
+    expect(await new TransportPglite(s, uuid('a')).inscrireAppareil(jetonB)).toEqual({ ok: true });
+    expect(await invitationUtilisee(a.empreinte)).toBe(false);
+    expect(await invitationUtilisee(b.empreinte)).toBe(true);
   });
 
   it('lien déjà utilisé : message clair, téléphone non inscrit', async () => {
@@ -309,7 +330,7 @@ describe('Retrait de l’accès d’un téléphone', () => {
     await lancerParLien();
     // La tournée vide jamais envoyée est masquée (pas supprimée).
     expect(getEtatControleur().donneesNonEnvoyees).toEqual([]);
-    expect(getEtatTournees().tournees.map((x) => x.nom)).toEqual(['Tournée 21']);
+    await vi.waitFor(() => expect(getEtatTournees().tournees.map((x) => x.nom)).toEqual(['Tournée 21']));
     await admin.reseau.revoquerAppareil(ceTelephone);
     await attendreSynchro();
     await vi.waitFor(() => expect(getEtatControleur().acces).toBe('revoque'));

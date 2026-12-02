@@ -235,6 +235,10 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
     return this.rpc<{ jeton: string; expire_le: string }>('admin_creer_invitation', { p_libelle: libelle });
   }
 
+  invitationUtilisee(empreinte: string) {
+    return this.rpc<boolean>('admin_invitation_utilisee', { p_empreinte: empreinte });
+  }
+
   listerAppareils() {
     return this.rpc<AppareilServeur[]>('admin_appareils', {});
   }

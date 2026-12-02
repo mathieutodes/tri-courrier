@@ -1,25 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import type { AppareilServeur } from '../sync/contrats';
-import { listerAppareils } from '../sync/controleur';
+import { invitationUtilisee } from '../sync/controleur';
 
 export interface Invitation {
   lien: string;
   expire_le: string;
   /** Repère saisi (nom du téléphone ou du collègue), éventuellement vide. */
   nom: string;
-  /** Téléphones inscrits juste AVANT la création (identifiant → date d'inscription). */
-  avant: Record<string, string>;
+  /** Identifie CETTE invitation auprès du serveur (jamais son jeton). */
+  empreinte: string;
 }
 
 const INTERVALLE_DETECTION = 4000;
-
-/** Un téléphone s'est-il inscrit (ou réinscrit) sous ce nom depuis la création ? */
-function estInscrit(i: Invitation, appareils: AppareilServeur[]): boolean {
-  return appareils.some(
-    (a) => !a.revoque && !a.actuel && i.avant[a.user_id] !== a.autorise_le && (i.nom === '' || a.libelle === i.nom),
-  );
-}
 
 interface Props {
   invitation: Invitation;
@@ -67,15 +59,15 @@ export default function InvitationCreee({
     surInscrit.current = onInscrit;
   });
 
-  // Relit la liste des téléphones ; une dernière fois à l'expiration (une
+  // Statut de cette invitation sur le serveur ; relu une dernière fois à l'expiration (une
   // inscription de dernière seconde est ainsi reconnue).
   useEffect(() => {
     if (inscrit) return;
     let annule = false;
     const verifier = () =>
-      listerAppareils()
-        .then((a) => {
-          if (annule || !estInscrit(invitation, a)) return;
+      invitationUtilisee(invitation.empreinte)
+        .then((utilisee) => {
+          if (annule || !utilisee) return;
           annule = true;
           setInscrit(true);
           surInscrit.current();
@@ -89,7 +81,7 @@ export default function InvitationCreee({
       annule = true;
       clearInterval(t);
     };
-  }, [invitation, inscrit, expiree]);
+  }, [invitation.empreinte, inscrit, expiree]);
 
   return (
     <div className="modal-backdrop">

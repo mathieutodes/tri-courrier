@@ -145,6 +145,8 @@ describe('Inscription des téléphones par lien individuel', () => {
     await preparerBase();
     await expect(s.rpc(FACTEUR, 'admin_creer_invitation', ['X'])).rejects.toThrow('admin-requis');
     await expect(s.rpc(INTRUS, 'admin_creer_invitation', ['X'])).rejects.toThrow('acces-refuse');
+    await expect(s.rpc(FACTEUR, 'admin_invitation_utilisee', ['x'])).rejects.toThrow('admin-requis');
+    await expect(s.rpc(INTRUS, 'admin_invitation_utilisee', ['x'])).rejects.toThrow('acces-refuse');
   });
 
   it('jetons faux : tentatives limitées par appareil, puis globalement', async () => {

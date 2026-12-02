@@ -93,6 +93,8 @@ export interface ServeurAcces {
   ouvrirSessionAdmin(motDePasse: string): Promise<{ ok: boolean; raison?: string; admin_jusqua?: string }>;
   fermerSessionAdmin(): Promise<void>;
   creerInvitation(libelle: string): Promise<{ jeton: string; expire_le: string }>;
+  /** Cette invitation précise (empreinte SHA-256 de son jeton) a-t-elle servi ? */
+  invitationUtilisee(empreinte: string): Promise<boolean>;
   listerAppareils(): Promise<AppareilServeur[]>;
   revoquerAppareil(userId: string): Promise<void>;
   revoquerTous(): Promise<void>;

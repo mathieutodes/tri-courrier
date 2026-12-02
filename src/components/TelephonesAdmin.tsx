@@ -89,9 +89,7 @@ export default function TelephonesAdmin({ onBack }: Props) {
     setErreur(null);
     setMessage(null);
     try {
-      // État des inscriptions AVANT l'invitation : sert à détecter la nouvelle.
-      const avant = Object.fromEntries((await listerAppareils()).map((a) => [a.user_id, a.autorise_le]));
-      setLien({ ...(await creerLienInscription(nom)), nom, avant });
+      setLien({ ...(await creerLienInscription(nom)), nom });
       setFenetre(true);
       setLibelle('');
       charger();
