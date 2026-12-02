@@ -51,6 +51,8 @@ export default function SearchPage() {
     personsState.tourneeId === tourneeActive.id;
   const allPersons = useMemo(() => (pret ? personsState.persons : []), [pret, personsState.persons]);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Incrémenté par l'effacement : une recherche encore en cours est ignorée.
+  const numeroRecherche = useRef(0);
   // Indicateur de synchronisation (hook appelé AVANT tout retour conditionnel).
   const synchronisation = useEtatControleur().mode !== 'local';
 
@@ -83,17 +85,18 @@ export default function SearchPage() {
     }
     if (!tourneeActive) return;
     const tourneeId = tourneeActive.id;
+    const numero = ++numeroRecherche.current;
     setBusy(true);
     setNotice(null);
     try {
       const results = await searchPersonsByNom(tourneeId, q);
       // Tournée changée pendant la recherche : résultat obsolète, ignoré.
-      if (getTourneeActiveSnapshot() !== tourneeId) return;
+      if (getTourneeActiveSnapshot() !== tourneeId || numero !== numeroRecherche.current) return;
       if (results.length === 0) setPhase({ kind: 'none' });
       else if (results.length === 1) setPhase({ kind: 'one', person: results[0] });
       else setPhase({ kind: 'list', results });
     } catch (e) {
-      setNotice(messageErreur(e));
+      if (numero === numeroRecherche.current) setNotice(messageErreur(e));
     } finally {
       setBusy(false);
     }
@@ -104,6 +107,16 @@ export default function SearchPage() {
     setQuery('');
     setPhase({ kind: 'idle' });
     setNotice(null);
+  }
+
+  /** Croix du champ : tout effacer, clavier conservé. */
+  function effacerRecherche() {
+    numeroRecherche.current++;
+    setQuery('');
+    setPhase({ kind: 'idle' });
+    setNotice(null);
+    // Immédiat, dans le geste de l'utilisateur : iOS n'ouvre le clavier qu'ainsi.
+    inputRef.current?.focus();
   }
 
   function newSearch() {
@@ -223,6 +236,21 @@ export default function SearchPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
+            {query !== '' && (
+              <button
+                type="button"
+                className="search-clear"
+                aria-label="Effacer la recherche"
+                // Le champ ne perd pas le focus : le clavier reste ouvert.
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={effacerRecherche}
+              >
+                <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                  <circle cx="10" cy="10" r="10" fill="currentColor" />
+                  <path d="M6.8 6.8l6.4 6.4M13.2 6.8l-6.4 6.4" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
           </div>
           <button type="submit" className="btn btn-primary btn-lg" disabled={busy}>
             RECHERCHER

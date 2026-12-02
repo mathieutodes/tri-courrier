@@ -118,3 +118,36 @@ describe('SearchPage — NOUVELLE RECHERCHE depuis l’écran résultat', () => 
     expect(window.location.hash).toBe('');
   });
 });
+
+describe('SearchPage — croix d’effacement', () => {
+  const croix = () => screen.queryByRole('button', { name: 'Effacer la recherche' });
+
+  it('visible seulement avec du texte ; efface texte et suggestions, garde le focus', () => {
+    render(<SearchPage />);
+    expect(croix()).toBeNull();
+    searchInput().focus();
+    fireEvent.change(searchInput(), { target: { value: 'DUP' } });
+    expect(screen.getByRole('listbox', { name: 'Suggestions' })).not.toBeNull();
+    // Appui : le champ ne perd pas le focus (clavier conservé).
+    expect(fireEvent.mouseDown(croix()!)).toBe(false);
+    fireEvent.click(croix()!);
+    expect(searchInput().value).toBe('');
+    expect(screen.queryByRole('listbox', { name: 'Suggestions' })).toBeNull();
+    expect(document.activeElement).toBe(searchInput());
+    expect(croix()).toBeNull();
+    expect(mocks.searchByNom).not.toHaveBeenCalled();
+  });
+
+  it('une recherche encore en cours n’affiche plus son résultat', async () => {
+    let repondre: (p: Person[]) => void = () => {};
+    mocks.searchByNom.mockReturnValue(new Promise<Person[]>((r) => (repondre = r)));
+    render(<SearchPage />);
+    fireEvent.change(searchInput(), { target: { value: 'DUPONT' } });
+    fireEvent.click(screen.getByRole('button', { name: 'RECHERCHER' }));
+    fireEvent.click(croix()!);
+    repondre([DUPONT]);
+    await waitFor(() => expect((screen.getByRole('button', { name: 'RECHERCHER' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByText('DUPONT Jean')).toBeNull();
+    expect(searchInput().value).toBe('');
+  });
+});

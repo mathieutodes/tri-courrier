@@ -752,6 +752,27 @@ body {
   font-weight: 400;
 }
 
+/* Croix d'effacement (style iOS) : zone tactile 48 × 48, sans agrandir le champ. */
+.search-clear {
+  flex: 0 0 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  margin: 0 -14px 0 calc(-1 * var(--s-2));
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #8e8e93;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.search-clear:active {
+  opacity: 0.6;
+}
+
 /* =========================================================================
    Suggestions (preshot) & listes de choix
    ---
