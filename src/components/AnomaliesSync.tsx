@@ -38,6 +38,7 @@ const CHAMPS: Record<string, string> = {
 const CAMEL: Record<string, string> = {
   numero_rue: 'numeroRue',
   rue_id: 'rueId',
+  boite_id: 'boiteId',
   reexpedition_debut: 'reexpeditionDebut',
   reexpedition_fin: 'reexpeditionFin',
 };

@@ -1,14 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { navigate } from '../App';
 import {
-  addPersonSynced,
   arePersonsLoaded,
   bulkAddPersonsSynced,
   deleteAllPersonsSynced,
   deletePersonSynced,
   ensurePersonsLoaded,
   refreshPersons,
-  updatePersonSynced,
   usePersonsState,
 } from '../db/personStore';
 import { useTourneeActive, useTourneesState } from '../db/tourneeStore';
@@ -30,7 +28,7 @@ import {
   updateRueSynced,
   useRues,
 } from '../db/rueStore';
-import type { Person, PersonInput } from '../types/person';
+import type { Person } from '../types/person';
 import type { Rue } from '../types/rue';
 import { normalizeText } from '../utils/normalizeText';
 import { buildAddressOptions, filterPersonsByAddresses } from '../utils/addressFilter';
@@ -38,7 +36,7 @@ import { ErreurFichierImport, lireFichierImport, type FichierImport } from '../s
 import { exporterTourneeCSV, exporterTourneeJSON } from '../services/exports';
 import ImportView from '../components/ImportView';
 import SauvegardeRestauration from '../components/SauvegardeRestauration';
-import PersonForm from '../components/PersonForm';
+import FormulaireDestinataire from '../components/FormulaireDestinataire';
 import RueManager from '../components/RueManager';
 import AddressFilterModal from '../components/AddressFilterModal';
 import {
@@ -295,32 +293,6 @@ export default function DatabasePage({
     window.setTimeout(() => setMessage(null), 3500);
   }
 
-  // En cas d'échec (tournée changée, lecture seule…), le formulaire RESTE
-  // ouvert avec la saisie intacte et un message explique pourquoi.
-  async function handleAdd(value: PersonInput) {
-    if (view.kind !== 'add') return;
-    try {
-      await addPersonSynced(view.tourneeId, value);
-    } catch (e) {
-      flash(messageErreur(e));
-      return;
-    }
-    setView({ kind: 'list' });
-    flash('Personne ajoutée.');
-  }
-
-  async function handleEdit(value: PersonInput) {
-    if (view.kind !== 'edit') return;
-    try {
-      await updatePersonSynced(view.tourneeId, { ...value, id: view.person.id });
-    } catch (e) {
-      flash(messageErreur(e));
-      return;
-    }
-    setView({ kind: 'list' });
-    flash('Modifications enregistrées.');
-  }
-
   async function confirmDelete() {
     if (!toDelete) return;
     try {
@@ -428,28 +400,29 @@ export default function DatabasePage({
         </header>
         <div className="screen-body">
           {/* La tournée de CE formulaire (mémorisée à son ouverture). */}
-          <p className="db-tournee-ligne">
-            Tournée{' '}
-            <strong className="db-tournee-nom">
-              {tournees.find((t) => t.id === view.tourneeId)?.nom ?? ''}
-            </strong>
-          </p>
-          {view.tourneeId !== tid && (
-            <p className="field-error" role="alert">
-              La tournée active a changé depuis l’ouverture de ce formulaire : il ne peut plus
-              être enregistré. Votre saisie reste affichée.
+          {isEdit && (
+            <p className="db-tournee-ligne">
+              Tournée{' '}
+              <strong className="db-tournee-nom">
+                {tournees.find((t) => t.id === view.tourneeId)?.nom ?? ''}
+              </strong>
             </p>
           )}
           {message && <div className="toast">{message}</div>}
-          <PersonForm
-            initial={isEdit ? view.person : undefined}
-            // Jamais les rues / adresses d'une autre tournée : si la tournée
-            // active a changé, le formulaire ne reçoit plus aucune donnée.
-            rues={view.tourneeId === tid ? rues : []}
-            persons={view.tourneeId === tid ? persons : []}
-            onSubmit={isEdit ? handleEdit : handleAdd}
-            onCancel={() => setView({ kind: 'list' })}
+          {/* En cas d'échec (tournée changée, lecture seule…), le formulaire
+              RESTE ouvert avec la saisie intacte et un message explicatif. */}
+          <FormulaireDestinataire
+            tourneeId={view.tourneeId}
+            person={isEdit ? view.person : undefined}
+            rues={rues}
+            persons={persons}
             autoFocusRemarque={isEdit && view.autoFocusRemarque === true}
+            onErreur={(texte) => (texte ? flash(texte) : setMessage(null))}
+            onEnregistre={(texte) => {
+              setView({ kind: 'list' });
+              flash(texte);
+            }}
+            onCancel={() => setView({ kind: 'list' })}
           />
         </div>
       </div>

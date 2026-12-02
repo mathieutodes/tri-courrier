@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { personneBrute, reinitialiserIndexedDB, seedPersonV3, seedRueV3, tourneePrincipale } from '../db/testSupport';
 import { createTournee, getPersons, getTourneeActiveId, setTourneeActiveId } from '../db/database';
+import { __resetBoitesForTests, enregistrerBoite, lireBoites, nouvelleBoite } from '../db/boiteStore';
+import { ligneDestinataire } from '../sync/modele';
+import type { Boite } from '../types/boite';
 import { __resetPersonStoreForTests } from '../db/personStore';
 import { __resetRueStoreForTests } from '../db/rueStore';
 import { __resetTourneeStoreForTests } from '../db/tourneeStore';
@@ -138,6 +141,94 @@ describe('Facteur : ajout avec choix de la tournée', () => {
     expect(await getPersons(B)).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'AJOUTER QUAND MÊME' }));
     await waitFor(async () => expect(await getPersons(B)).toHaveLength(2));
+  });
+});
+
+async function ouvrirListeAdmin() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Administration' }));
+  fireEvent.change(await screen.findByLabelText('Mot de passe administrateur'), { target: { value: 'mot-de-passe-local-fictif' } });
+  fireEvent.change(screen.getByLabelText('Confirmer le mot de passe'), { target: { value: 'mot-de-passe-local-fictif' } });
+  fireEvent.click(screen.getByRole('button', { name: 'CRÉER LE MOT DE PASSE' }));
+  await screen.findAllByRole('button', { name: 'Modifier' });
+}
+
+describe('ADMIN : ajout dans une autre tournée', () => {
+  it('même sélecteur, rues et doublons de la destination, tournée active conservée', async () => {
+    const B = (await createTournee('21')).id;
+    await setTourneeActiveId(A);
+    await seedRueV3(B, 'rb', 'Rue Bravo');
+    await seedPersonV3(B, personneBrute('b1', 'DURAND', { adresse: '8 Rue Bravo', rueId: 'rb', numeroRue: 8, colonne: 3 }));
+    __resetTourneeStoreForTests();
+    render(<App />);
+    await ouvrirListeAdmin();
+    fireEvent.click(screen.getByRole('button', { name: 'Ajouter une personne' }));
+    const tournee = (await screen.findByLabelText(/^Tournée/)) as HTMLSelectElement;
+    expect(tournee.value).toBe(A);
+    fireEvent.change(tournee, { target: { value: B } });
+    await waitFor(() => expect(tournee.value).toBe(B));
+    expect([...(screen.getByLabelText(/^Rue/) as HTMLSelectElement).options].map((o) => o.value)).toEqual(['', 'rb']);
+    for (const [l, v] of [[/^Nom/, 'DURAND'], [/^Numéro/, '8'], [/^Rue/, 'rb'], [/^Colonne/, '3']] as const) {
+      fireEvent.change(screen.getByLabelText(l), { target: { value: v } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'AJOUTER QUAND MÊME' }));
+    expect(await screen.findByText('Destinataire ajouté à la tournée 21')).not.toBeNull();
+    expect(await getPersons(B)).toHaveLength(2);
+    expect(await getPersons(A)).toHaveLength(1);
+    expect(await getTourneeActiveId()).toBe(A);
+  });
+});
+
+describe('Rattachement à la boîte aux lettres', () => {
+  let boite: Boite;
+  // Boîte avec colonne ET logement : non représentable telle quelle dans le formulaire.
+  const lieu = { adresse: '3 Rue Alpha', rueId: 'ra', numeroRue: 3, panneau: 1, colonne: 3, logement: 'A12' };
+  beforeEach(async () => {
+    __resetBoitesForTests();
+    boite = await enregistrerBoite(nouvelleBoite(A, lieu));
+    await seedPersonV3(A, personneBrute('a1', 'DUPONT', { ...lieu, boiteId: boite.id }));
+    await seedPersonV3(A, personneBrute('a2', 'MARTIN', { ...lieu, boiteId: boite.id }));
+  });
+  const fiche = async (id: string) => (await getPersons(A)).find((p) => p.id === id)!;
+  const saisir = (l: RegExp, value: string) => fireEvent.change(screen.getByLabelText(l), { target: { value } });
+  const enregistrer = () => fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
+
+  const ouvertures: [string, () => Promise<void>][] = [
+    ['facteur', async () => allerA('#/fiche/a1')],
+    ['ADMIN', async () => {
+      await ouvrirListeAdmin();
+      fireEvent.click(screen.getAllByRole('button', { name: 'Modifier' })[0]);
+    }],
+  ];
+
+  it.each(ouvertures)('%s : nom, prénom, remarque, réexpédition → boîte et emplacement conservés', async (_, ouvrir) => {
+    render(<App />);
+    await ouvrir();
+    await screen.findByLabelText(/^Nom/);
+    saisir(/^Nom/, 'DUPOND');
+    saisir(/^Prénom/, 'Jean');
+    saisir(/^Remarque/, 'Au fond');
+    fireEvent.click(screen.getByLabelText('Réexpédition'));
+    enregistrer();
+    await waitFor(async () => expect((await fiche('a1')).nom).toBe('DUPOND'));
+    const p = await fiche('a1');
+    expect(p).toMatchObject({ ...lieu, boiteId: boite.id, prenom: 'Jean', remarque: 'Au fond', reexpedition: true });
+    expect(ligneDestinataire(p as Parameters<typeof ligneDestinataire>[0])).toMatchObject({ boite_id: boite.id });
+  });
+
+  it.each(ouvertures)('%s : emplacement incompatible → confirmation ; boîte et autres occupants intacts', async (_, ouvrir) => {
+    render(<App />);
+    await ouvrir();
+    await screen.findByLabelText(/^Nom/);
+    saisir(/^Colonne/, '9');
+    enregistrer();
+    await screen.findByRole('dialog', { name: 'Boîte aux lettres' });
+    expect(await fiche('a1')).toMatchObject({ colonne: 3, boiteId: boite.id });
+    fireEvent.click(screen.getByRole('button', { name: 'DÉTACHER ET ENREGISTRER' }));
+    await waitFor(async () => expect((await fiche('a1')).colonne).toBe(9));
+    expect((await fiche('a1')).boiteId).toBeUndefined();
+    expect(await fiche('a2')).toMatchObject({ ...lieu, boiteId: boite.id });
+    expect(await lireBoites(A)).toEqual([boite]);
   });
 });
 

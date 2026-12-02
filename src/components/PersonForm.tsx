@@ -91,6 +91,8 @@ export default function PersonForm({
   destination,
 }: Props) {
   const [fields, setFields] = useState<RawPersonForm>(() => toRawForm(initial, rues));
+  // Saisie à l'ouverture : détecte un changement réel d'emplacement.
+  const [champsInitiaux] = useState(fields);
   const [errors, setErrors] = useState<PersonFormErrors>({});
   const addressOptions = buildAddressOptions(persons ?? []);
   const [selectedAddress, setSelectedAddress] = useState('');
@@ -224,8 +226,35 @@ export default function PersonForm({
         )
       : null;
 
+  function emplacementTouche(): boolean {
+    const f = fields;
+    const i = champsInitiaux;
+    return (
+      f.numero !== i.numero ||
+      (f.rueId !== i.rueId && f.rueId !== initial?.rueId) ||
+      f.mode !== i.mode ||
+      f.panneau !== i.panneau ||
+      (f.mode === 'colonne' ? f.colonne !== i.colonne : f.logement !== i.logement)
+    );
+  }
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    // Occupant d'une boîte aux lettres, emplacement non touché : repris mot
+    // pour mot. Une boîte peut combiner colonne ET logement, ou n'avoir qu'un
+    // panneau, ce que ce formulaire ne sait pas représenter : seuls les
+    // autres champs sont donc validés.
+    if (initial?.boiteId && !emplacementTouche()) {
+      const { adresse, numeroRue, rueId, colonne, panneau, logement } = initial;
+      const r = validatePersonForm(
+        { ...fields, rueId: '', mode: 'colonne', colonne: '1', panneau: '' },
+        rues,
+        { adresse, numeroRue, rueId },
+      );
+      if (r.valid && r.value) onSubmit({ ...r.value, colonne, panneau, logement });
+      else setErrors(r.errors);
+      return;
+    }
     const legacyAddress: LegacyAddress | null =
       initial && !addressTouched.current
         ? { adresse: initial.adresse, numeroRue: initial.numeroRue, rueId: initial.rueId }

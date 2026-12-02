@@ -417,6 +417,10 @@ export async function addPerson(tourneeId: string, input: PersonInput): Promise<
   });
 }
 
+/**
+ * `boiteId` absent (`undefined`) : rattachement à la boîte aux lettres
+ * CONSERVÉ tel qu'il est en base ; `null` : retiré explicitement.
+ */
 export async function updatePerson(tourneeId: string, person: Person): Promise<void> {
   exigerIdTournee(tourneeId);
   exigerEcrituresAutorisees();
@@ -431,7 +435,9 @@ export async function updatePerson(tourneeId: string, person: Person): Promise<v
       throw new DataLayerError('hors-tournee', 'Ce destinataire appartient à une autre tournée.');
     }
     await verifierRue(tx, tourneeId, person.rueId, existant.rueId);
-    await tx.objectStore('persons').put(toStored(person, tourneeId));
+    const { boiteId = existant.boiteId, ...reste } = person;
+    const maj: Person = boiteId ? { ...reste, boiteId } : reste;
+    await tx.objectStore('persons').put(toStored(maj, tourneeId));
   });
 }
 
