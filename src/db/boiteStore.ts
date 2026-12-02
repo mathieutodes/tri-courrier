@@ -56,6 +56,17 @@ export async function enregistrerBoite(b: Boite): Promise<Boite> {
   return b;
 }
 
+/** Fusion / détachement : boîtes écrites et boîtes retirées en UNE transaction. */
+export async function remplacerBoites(ecrire: Boite[], retirer: string[]): Promise<void> {
+  const db = await ouvrir();
+  const tx = db.transaction('boites', 'readwrite');
+  for (const b of ecrire) await tx.store.put(b);
+  for (const id of retirer) await tx.store.delete(id);
+  await tx.done;
+  signalerModificationLocale();
+  await rafraichirBoites();
+}
+
 export function nouvelleBoite(tourneeId: string, champs: Partial<Boite> & { adresse: string }): Boite {
   return {
     id: newId(),

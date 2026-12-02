@@ -216,6 +216,18 @@ create table tri.destinataires (
 create index destinataires_seq on tri.destinataires (seq);
 create index destinataires_tournee on tri.destinataires (tournee_id) where supprime_le is null;
 
+-- Boîtes FUSIONNÉES (contrôle d'adresse) : la boîte `source`, retirée, est
+-- remplacée par `cible`. Identifiants seulement ; toute saisie tardive visant
+-- la source est dirigée vers la cible (jamais de boîte recréée ni d'occupant
+-- perdu). Toujours un seul saut (voir tri.appliquer_operation).
+create table tri.fusions (
+  source uuid primary key,
+  cible uuid not null,
+  tournee_id uuid not null references tri.tournees (id) on delete cascade,
+  le timestamptz not null default now(),
+  check (source <> cible)
+);
+
 -- Suppressions définitives (après la corbeille) : seul l'identifiant est
 -- conservé, pour qu'un téléphone resté longtemps hors connexion ne fasse
 -- jamais réapparaître une fiche.
@@ -301,6 +313,7 @@ alter table tri.suppressions enable row level security;
 alter table tri.autorisations_suppression enable row level security;
 alter table tri.invitations enable row level security;
 alter table tri.boites enable row level security;
+alter table tri.fusions enable row level security;
 alter table tri.journal_retraits enable row level security;
 alter table tri.activite enable row level security;
 
@@ -378,10 +391,23 @@ create trigger boites_horodater before insert or update on tri.boites
 create trigger boites_tournee before update on tri.boites
   for each row execute function tri.tournee_immuable();
 
--- Cloisonnement : la boîte d'un destinataire appartient à SA tournée.
+-- Cloisonnement : la boîte d'un destinataire appartient à SA tournée. Une
+-- boîte fusionnée est remplacée par la boîte conservée (et son emplacement).
 create function tri.verifier_boite() returns trigger
 language plpgsql set search_path = '' as $$
+declare
+  v_cible tri.boites;
 begin
+  if new.boite_id is not null then
+    select b.* into v_cible from tri.fusions f join tri.boites b on b.id = f.cible
+      where f.source = new.boite_id and f.tournee_id = new.tournee_id;
+    if found then
+      new.boite_id := v_cible.id;
+      new.panneau := v_cible.panneau;
+      new.colonne := v_cible.colonne;
+      new.logement := v_cible.logement;
+    end if;
+  end if;
   if new.boite_id is not null and exists (
     select 1 from tri.boites b where b.id = new.boite_id and b.tournee_id <> new.tournee_id
   ) then
@@ -1054,6 +1080,7 @@ declare
   v_av jsonb;
   v_ap jsonb;
   v_tournee uuid;
+  v_cible uuid;
   v_maintenant timestamptz := now();
 begin
   if v_groupes is null or v_type not in ('creer', 'modifier', 'supprimer') or v_id is null or v_op_id is null then
@@ -1135,6 +1162,28 @@ begin
     elsif v_table = 'rues' then
       update tri.rues set supprime_le = v_maintenant where id = v_id;
     elsif v_table = 'boites' then
+      if p_op ->> 'fusion_vers' is not null then
+        -- FUSION : tous les occupants passent dans la boîte conservée, même
+        -- ceux que le téléphone ne connaissait pas encore.
+        v_cible := tri.uuid_ou_null(p_op ->> 'fusion_vers');
+        v_cible := coalesce((select cible from tri.fusions where source = v_cible), v_cible);
+        if v_cible = v_id then
+          -- Fusion inverse déjà faite ailleurs : CETTE boîte est la conservée.
+          return jsonb_build_object('statut', 'deja-applique');
+        end if;
+        if not exists (
+          select 1 from tri.boites b
+          where b.id = v_cible and b.tournee_id = v_tournee and b.supprime_le is null
+            and tri.normaliser(normalize(b.adresse, NFC)) = tri.normaliser(normalize(v_actuel ->> 'adresse', NFC))
+        ) then
+          raise exception 'fusion-impossible';
+        end if;
+        update tri.fusions set cible = v_cible where cible = v_id;
+        insert into tri.fusions (source, cible, tournee_id) values (v_id, v_cible, v_tournee)
+          on conflict (source) do update set cible = excluded.cible, le = now();
+        -- Boîte et emplacement remplacés par le déclencheur tri.verifier_boite.
+        update tri.destinataires set boite_id = v_id where boite_id = v_id and supprime_le is null;
+      end if;
       update tri.boites set supprime_le = v_maintenant where id = v_id;
     else
       update tri.destinataires set supprime_le = v_maintenant where id = v_id;
@@ -1309,6 +1358,7 @@ declare
   v_tournee uuid;
   v_visible boolean;
   v_retrait boolean;
+  v_fusion boolean;
   v_modifications integer := 0;
 begin
   perform tri.exiger_acces();
@@ -1396,7 +1446,11 @@ begin
     -- Exception volontaire : RETRAIT d'un occupant de SA boîte par un
     -- facteur (contrôle d'adresse), plafonné et journalisé.
     v_retrait := not v_admin and tri.retrait_autorise(v_op);
-    if not v_admin and not v_retrait and (v_op ->> 'type' = 'supprimer' or v_op ->> 'table' in ('tournees', 'rues')) then
+    -- Seconde exception : FUSION de deux boîtes de SA tournée (aucun
+    -- destinataire supprimé ; contrôles dans tri.appliquer_operation).
+    v_fusion := v_op ->> 'type' = 'supprimer' and v_op ->> 'table' = 'boites'
+      and tri.uuid_ou_null(v_op ->> 'fusion_vers') is not null;
+    if not v_admin and not v_retrait and not v_fusion and (v_op ->> 'type' = 'supprimer' or v_op ->> 'table' in ('tournees', 'rues')) then
       insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
         values (v_op ->> 'table', (v_op ->> 'id')::uuid, v_tournee, 'refus', v_op, 'admin-requis', v_op_id);
       v_resultats := v_resultats || jsonb_build_array(jsonb_build_object(

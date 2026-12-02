@@ -237,6 +237,23 @@ export class MoteurSync {
     });
   }
 
+  /**
+   * Fusion de boîtes : correspondances mémorisées AVANT l'écriture locale, et
+   * écriture faite entre deux cycles (une réception en cours ne peut pas
+   * remettre en place la boîte retirée).
+   */
+  async executerFusion(fusions: Record<string, string>, ecrireLocal: () => Promise<void>): Promise<void> {
+    await this.enFile(async () => {
+      const e = await this.o.meta.charger();
+      // Fusions successives hors connexion : chaque boîte retirée désigne
+      // toujours la boîte finalement conservée.
+      const anciennes = Object.entries(e.fusions ?? {}).map(([source, cible]) => [source, fusions[cible] ?? cible]);
+      e.fusions = { ...Object.fromEntries(anciennes), ...fusions };
+      await this.o.meta.enregistrer(e);
+      await ecrireLocal();
+    });
+  }
+
   async traiterConflit(id: string): Promise<void> {
     await this.enFile(async () => {
       const e = await this.o.meta.charger();
@@ -492,6 +509,7 @@ export class MoteurSync {
       delete e.base[k];
       delete e.refuses[k];
       if (e.retraits) delete e.retraits[b.ligne.id];
+      if (e.fusions) delete e.fusions[b.ligne.id];
     }
     for (const t of Object.keys(e.confirmations)) if (cible(t)) delete e.confirmations[t];
     for (const t of Object.keys(e.jetons)) if (cible(t)) delete e.jetons[t];
@@ -831,6 +849,13 @@ export class MoteurSync {
         b.table === 'destinataires' && retraits[b.ligne.id]
           ? String(b.ligne.boite_id ?? b.ligne.id)
           : undefined;
+      const fusion = b.table === 'boites' ? e.fusions?.[b.ligne.id] : undefined;
+      if (fusion) {
+        suppressions.boites.push(
+          nouvelOp({ op_id: this.o.genererId(), type: 'supprimer', table: 'boites', id: b.ligne.id, fusion_vers: fusion }, t),
+        );
+        continue;
+      }
       suppressions[b.table].push(
         nouvelOp(
           retrait
@@ -865,7 +890,8 @@ export class MoteurSync {
         }
       }
     }
-    const garder = (op: Operation) => toutes || !retenues.has(tourneeOp.get(op.op_id) as string);
+    const garder = (op: Operation) =>
+      toutes || (op.type === 'supprimer' && !!op.fusion_vers) || !retenues.has(tourneeOp.get(op.op_id) as string);
 
     return {
       operations: [
@@ -914,6 +940,29 @@ export class MoteurSync {
       const P = lot.preparation[k] ?? null;
       const S = r.ligne && !r.ligne.supprime ? donneesSync(op.table, r.ligne) : null;
 
+      if (op.type === 'supprimer' && op.fusion_vers) {
+        if (e.fusions) delete e.fusions[op.id];
+        if (S) {
+          // Boîte toujours active sur le serveur (fusion inverse faite ailleurs,
+          // ou fusion refusée) : rétablie ici.
+          e.base[k] = { table: op.table, ligne: S, version: Number(r.ligne?.version ?? 0) };
+          if (!L) ecrire(ch, op.table, { ...r.ligne, ...S });
+          if (r.statut === 'refuse') {
+            this.noterConflit(e, {
+              origine: 'local',
+              table: op.table,
+              enregistrementId: op.id,
+              tourneeId: tourneeDe(op.table, S),
+              type: 'refus',
+              groupe: null,
+              valeurRetenue: S,
+              valeurEcartee: null,
+              message: 'Fusion de boîtes refusée par le serveur : la boîte a été rétablie, aucun destinataire n’est supprimé.',
+            });
+          }
+          continue;
+        }
+      }
       if (r.statut === 'applique' || r.statut === 'deja-applique' || r.statut === 'conflit-resolu') {
         if (!S) {
           delete e.base[k];

@@ -1,5 +1,6 @@
 import { loadEnv } from 'vite';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import migration0008 from '../../supabase/migrations/0008_fusion_boites.sql?raw';
 import migration0006 from '../../supabase/migrations/0006_affectation_tournee.sql?raw';
 import { MOT_DE_PASSE_ADMIN_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
 
@@ -633,6 +634,64 @@ describe('Suppression DÉFINITIVE d’une tournée (ADMIN)', () => {
 
     // Dernière tournée active : refusée.
     await expect(s.rpc(TEL1, 'admin_supprimer_tournee_definitivement', [T2])).rejects.toThrow('derniere-tournee');
+  });
+});
+
+describe('Fusion de boîtes aux lettres', () => {
+  const [X, Y, Z, AILLEURS] = [1, 2, 3, 4].map((n) => `eeeeeeee-0000-4000-8000-00000000010${n}`);
+  const boite = (id: string, tournee_id = T1, extra: Record<string, unknown> = {}) => ({
+    op_id: opId(), type: 'creer', table: 'boites', id,
+    valeurs: { id, tournee_id, adresse: '1 Rue Test', panneau: 1, colonne: 2, ...extra },
+  });
+  const fusion = (id: string, fusion_vers: string) => ({ ...supprimer('boites', id), fusion_vers });
+  const occupants = () => s.admin('select id, boite_id, panneau, colonne, supprime_le, remarque from tri.destinataires order by id');
+
+  beforeEach(async () => {
+    await preparerBase();
+    await lot(FACTEUR, [
+      boite(X), boite(Y, T1, { adresse: '1 rue test', panneau: 2, colonne: 7 }), boite(Z),
+      creerDest(destId(1), T1, { boite_id: X, remarque: 'Gardée' }), creerDest(destId(2), T1, { boite_id: X }), creerDest(destId(3), T1, { boite_id: Y, panneau: 2, colonne: 7 }),
+    ]);
+  });
+
+  it('facteur : tous les occupants passent dans la boîte conservée ; saisie tardive redirigée ; boîte jamais recréée', async () => {
+    expect((await lot(FACTEUR, [fusion(X, Y)]))[0]).toMatchObject({ statut: 'applique', ligne: { supprime: true } });
+    // Autre téléphone, resté hors connexion : occupant ajouté à la boîte retirée, boîte recréée.
+    const [ajout, recree] = await lot(FACTEUR, [creerDest(destId(4), T1, { boite_id: X }), boite(X)]);
+    expect(ajout.ligne).toMatchObject({ boite_id: Y, panneau: 2, colonne: 7 });
+    expect(recree.statut).toBe('refuse-supprime');
+    const tous = await occupants();
+    expect(tous).toHaveLength(4);
+    for (const p of tous) expect(p).toMatchObject({ boite_id: Y, panneau: 2, colonne: 7, supprime_le: null });
+    expect(tous[0].remarque).toBe('Gardée');
+    // Fusion suivante : toujours un seul saut. Fusion inverse : sans effet.
+    expect((await lot(FACTEUR, [fusion(Y, Z)]))[0].statut).toBe('applique');
+    expect((await lot(FACTEUR, [creerDest(destId(5), T1, { boite_id: X })]))[0].ligne).toMatchObject({ boite_id: Z });
+    expect((await lot(FACTEUR, [fusion(Z, X)]))[0]).toMatchObject({ statut: 'deja-applique', ligne: { supprime: false } });
+    expect(await s.admin('select count(*)::int as n from tri.destinataires where boite_id = $1', [Z])).toEqual([{ n: 5 }]);
+  });
+
+  it('cloisonnement : autre tournée, autre adresse, boîte inconnue ou simple suppression refusées', async () => {
+    await lot(TEL1, [boite(AILLEURS, T2)]);
+    const avant = await occupants();
+    const LOIN = 'eeeeeeee-0000-4000-8000-000000000105';
+    await lot(FACTEUR, [boite(LOIN, T1, { adresse: '9 Rue Test' })]);
+    const r = await lot(FACTEUR, [fusion(X, AILLEURS), fusion(X, LOIN), fusion(X, destId(99)), supprimer('boites', X), fusion(AILLEURS, X)]);
+    expect(r.map((x) => x.message)).toEqual(['fusion-impossible', 'fusion-impossible', 'fusion-impossible', 'admin-requis', 'tournee-non-autorisee']);
+    expect((await lot(TEL1, [fusion(AILLEURS, X)]))[0].message).toBe('fusion-impossible');
+    expect(await occupants()).toEqual(avant);
+    await expect(s.requeteClient(FACTEUR, 'select * from tri.fusions')).rejects.toThrow(/permission denied/);
+  });
+
+  it('migration 0008 rejouable, sans effet sur les données ; tournée effacée : correspondances effacées', async () => {
+    await lot(FACTEUR, [fusion(X, Y)]);
+    const avant = await occupants();
+    await s.pg.exec(migration0008);
+    await s.pg.exec(migration0008);
+    expect(await occupants()).toEqual(avant);
+    await expect(s.requeteClient(FACTEUR, 'select * from tri.fusions')).rejects.toThrow(/permission denied/);
+    await s.rpc(TEL1, 'admin_supprimer_tournee_definitivement', [T1]);
+    expect(await s.admin('select * from tri.fusions')).toEqual([]);
   });
 });
 

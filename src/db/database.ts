@@ -441,6 +441,40 @@ export async function updatePerson(tourneeId: string, person: Person): Promise<v
   });
 }
 
+/** Occupants à placer dans une même boîte aux lettres (fusion, détachement). */
+export interface DeplacementOccupants {
+  /** Boîtes dont TOUS les occupants sont concernés. */
+  boitesEntieres: string[];
+  /** Destinataires précis, avec la boîte où ils doivent se trouver (`null` : aucune). */
+  occupants: { id: string; boiteId: string | null }[];
+  vers: { boiteId: string; panneau: number | null; colonne: number | null; logement: string | null };
+}
+
+/**
+ * Déplace des occupants en UNE transaction (tout ou rien). Seuls la boîte et
+ * l'emplacement changent, à partir des fiches relues dans la transaction.
+ * `strict` : refuse si un occupant précis n'est plus là où il était.
+ */
+export async function deplacerOccupants(tourneeId: string, d: DeplacementOccupants, strict = true): Promise<void> {
+  exigerIdTournee(tourneeId);
+  exigerEcrituresAutorisees();
+  return transaction(['tournees', 'persons'], 'readwrite', async (tx) => {
+    await exigerTournee(tx, tourneeId);
+    const store = tx.objectStore('persons');
+    const entieres = new Set(d.boitesEntieres);
+    const precis = new Map(d.occupants.map((o) => [o.id, o.boiteId]));
+    for (const p of await store.index('tourneeId').getAll(tourneeId)) {
+      const actuelle = p.boiteId || null;
+      const estPrecis = precis.has(p.id) && precis.get(p.id) === actuelle;
+      if (estPrecis) precis.delete(p.id);
+      if (estPrecis || (actuelle !== null && entieres.has(actuelle))) await store.put({ ...p, ...d.vers });
+    }
+    if (strict && precis.size > 0) {
+      throw new DataLayerError('donnees-modifiees', 'Cette boîte a changé entre-temps : rien n’a été modifié. Recommencez.');
+    }
+  });
+}
+
 export async function deletePerson(tourneeId: string, id: string): Promise<void> {
   exigerIdTournee(tourneeId);
   exigerEcrituresAutorisees();

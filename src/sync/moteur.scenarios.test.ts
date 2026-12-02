@@ -626,3 +626,83 @@ describe('Tournée du téléphone : réaffectation, migration, nettoyage local',
     expect(G.depot.donnees.destinataires.map((p) => p.nom).sort()).toEqual(['DE T2', 'LOCAL']);
   });
 });
+
+describe('Contrôle d’adresse : fusion de boîtes', () => {
+  const X = uuid('e');
+  const Y = uuid('e');
+  const D2 = uuid('d');
+  const D3 = uuid('d');
+  let F: Telephone;
+  const boite = (id: string, colonne: number) => ({
+    id, tourneeId: T1, adresse: '3 Rue des Essais', numeroRue: 3, rueId: R1, panneau: 1, colonne, logement: null,
+    etat: 'a-verifier' as const, verifieLe: null, signature: null, controleCompletLe: null, nbAjoutes: 0, nbModifies: 0, nbRetires: 0,
+  });
+  /** Écriture locale d'une fusion, comme l'application. */
+  const fusionner = (t: Telephone, de: string, vers: string, colonne: number) =>
+    t.moteur.executerFusion({ [de]: vers }, async () => {
+      for (const p of t.depot.donnees.destinataires) {
+        if (p.boiteId === de || p.boiteId === vers) Object.assign(p, { boiteId: vers, panneau: 1, colonne });
+      }
+      t.depot.donnees.boites = t.depot.donnees.boites!.filter((b) => b.id !== de);
+    });
+  const boites = (t: Telephone) => t.depot.donnees.boites?.map((b) => b.id);
+  const rattachements = (t: Telephone) => t.depot.donnees.destinataires.map((p) => p.boiteId);
+
+  beforeEach(async () => {
+    F = new Telephone(s, uuid('a'));
+    const { jeton } = await A.reseau.creerInvitation('Facteur fictif');
+    await F.reseau.inscrireAppareil(jeton, T1);
+    await F.sync();
+    F.depot.donnees.boites = [boite(X, 1), boite(Y, 2)];
+    F.depot.modifier(D1, { boiteId: X });
+    F.depot.ajouter(D2, T1, { nom: 'SECOND', boiteId: Y });
+    await F.sync();
+    await B.sync();
+  });
+
+  it('facteur hors connexion ; occupant ajouté ailleurs à la boîte retirée : tout converge, personne de perdu', async () => {
+    F.reseau.horsLigne = true;
+    await fusionner(F, X, Y, 2);
+    await F.sync();
+    B.depot.ajouter(D3, T1, { nom: 'TARDIF', boiteId: X });
+    B.depot.donnees.boites![0].etat = 'confirme';
+    await B.sync();
+    F.reseau.horsLigne = false;
+    await F.sync();
+    for (const t of [B, F, A]) {
+      await t.sync();
+      await t.sync();
+      expect(boites(t)).toEqual([Y]);
+      expect(rattachements(t)).toEqual([Y, Y, Y]);
+      expect(t.depot.donnees.destinataires.every((p) => p.colonne === 2)).toBe(true);
+    }
+    expect(F.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0 });
+    expect(F.meta.lireDirect().fusions).toEqual({});
+  });
+
+  it('fusions inverses simultanées : une seule boîte subsiste partout, avec tous les occupants', async () => {
+    await fusionner(F, X, Y, 2);
+    await fusionner(B, Y, X, 1);
+    await F.sync();
+    for (const t of [B, F, B, F]) await t.sync();
+    for (const t of [B, F]) {
+      expect(boites(t)).toEqual([Y]);
+      expect(rattachements(t)).toEqual([Y, Y]);
+      expect(t.moteur.etat.enAttente).toBe(0);
+    }
+    expect(B.depot.donnees.destinataires).toEqual(F.depot.donnees.destinataires);
+  });
+
+  it('fusions en chaîne hors connexion, via une boîte jamais envoyée', async () => {
+    const N = uuid('e');
+    const N2 = uuid('e');
+    F.depot.donnees.boites!.push(boite(N, 5), boite(N2, 6));
+    await fusionner(F, X, N, 5);
+    await fusionner(F, N, N2, 6);
+    await F.sync();
+    await B.sync();
+    expect(F.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0, conflitsNonLus: 0 });
+    expect(boites(B)!.sort()).toEqual([Y, N2].sort());
+    expect(B.depot.destinataire(D1)).toMatchObject({ boiteId: N2, colonne: 6 });
+  });
+});

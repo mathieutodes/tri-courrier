@@ -6,10 +6,12 @@ import {
   bulkAddPersonsResolvingRues,
   deleteAllPersons,
   deletePerson,
+  deplacerOccupants,
   getPersons,
   importerDansTournee,
   searchByNom,
   updatePerson,
+  type DeplacementOccupants,
   type DestinationImport,
   type ResultatImport,
 } from './database';
@@ -184,6 +186,12 @@ export async function updatePersonSynced(tourneeId: string, person: Person): Pro
   exigerTourneeActive(tourneeId);
   await updatePerson(tourneeId, person);
   await refreshPersons();
+}
+
+/** Fusion / détachement de boîtes : tous les occupants en une transaction. */
+export async function deplacerOccupantsSynced(tourneeId: string, d: DeplacementOccupants): Promise<void> {
+  exigerTourneeActive(tourneeId);
+  await deplacerOccupants(tourneeId, d);
 }
 
 export async function deletePersonSynced(tourneeId: string, id: string): Promise<void> {

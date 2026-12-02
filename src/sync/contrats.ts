@@ -53,6 +53,8 @@ export type Operation =
       id: string;
       /** Retrait d'un occupant de SA boîte par un facteur (contrôle d'adresse). */
       retrait_boite?: string;
+      /** Fusion de boîtes : boîte conservée, qui reçoit tous les occupants. */
+      fusion_vers?: string;
     };
 
 export type StatutOperation = 'applique' | 'deja-applique' | 'conflit-resolu' | 'refuse-supprime' | 'refuse' | 'efface';
@@ -262,6 +264,8 @@ export interface EtatPersistant {
    * le serveur l'autorise à un facteur.
    */
   retraits?: Record<string, string>;
+  /** Boîtes retirées par fusion sur ce téléphone : boîte retirée -> boîte conservée. */
+  fusions?: Record<string, string>;
   /** Dernier périmètre indiqué par le serveur (absent : version antérieure). */
   perimetre?: string;
   tourneeAffectee?: string | null;

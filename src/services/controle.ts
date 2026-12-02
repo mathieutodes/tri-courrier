@@ -1,6 +1,8 @@
-import { addPersonSynced, deletePersonSynced, updatePersonSynced } from '../db/personStore';
-import { enregistrerBoite, nouvelleBoite } from '../db/boiteStore';
-import { enregistrerRetrait } from '../sync/controleur';
+import { deplacerOccupants, type DeplacementOccupants } from '../db/database';
+import { DataLayerError, isDataLayerError } from '../db/errors';
+import { addPersonSynced, deletePersonSynced, deplacerOccupantsSynced, refreshPersons, updatePersonSynced } from '../db/personStore';
+import { enregistrerBoite, lireBoites, nouvelleBoite, remplacerBoites } from '../db/boiteStore';
+import { enregistrerRetrait, executerFusion } from '../sync/controleur';
 import type { Boite, EtatBoite } from '../types/boite';
 import type { Person, PersonInput } from '../types/person';
 import type { Rue } from '../types/rue';
@@ -351,6 +353,167 @@ export async function ajouterBoite(
   await enregistrerBoite(b);
   const vue: BoiteVue = { cle: b.id, reelle: b, occupants: [], ...adresse, ...emplacement, etat: 'a-verifier', verifieLe: null };
   await enregistrerEdition(tourneeId, vue, emplacement, occupants, []);
+}
+
+// ---------- Fusion et détachement ----------
+
+/**
+ * Les destinataires et les boîtes sont dans deux bases locales distinctes :
+ * une opération est décrite dans ce journal AVANT d'être écrite, puis terminée
+ * au démarrage suivant si l'application a été fermée entre les deux écritures.
+ */
+const CLE_JOURNAL = 'tri-courrier-fusion-en-cours';
+
+interface OperationBoites {
+  tourneeId: string;
+  deplacement: DeplacementOccupants;
+  ecrire: Boite[];
+  retirer: string[];
+}
+
+function ecrireJournal(op: OperationBoites | null): void {
+  try {
+    if (op) localStorage.setItem(CLE_JOURNAL, JSON.stringify(op));
+    else localStorage.removeItem(CLE_JOURNAL);
+  } catch {
+    // Stockage indisponible : l'opération se fait sans reprise automatique.
+  }
+}
+
+const changeEntreTemps = () =>
+  new DataLayerError('donnees-modifiees', 'Cette boîte a changé entre-temps : rien n’a été modifié. Recommencez.');
+
+async function executerOperationBoites(
+  tourneeId: string,
+  fusions: Record<string, string>,
+  preparer: (boites: Boite[]) => OperationBoites,
+): Promise<void> {
+  await executerFusion(fusions, async () => {
+    // Boîtes relues ici : jamais une version périmée de l'écran.
+    const op = preparer(await lireBoites(tourneeId));
+    ecrireJournal(op);
+    try {
+      await deplacerOccupantsSynced(tourneeId, op.deplacement);
+    } catch (e) {
+      ecrireJournal(null); // transaction annulée : rien n'a changé
+      throw e;
+    }
+    await remplacerBoites(op.ecrire, op.retirer);
+    ecrireJournal(null);
+  });
+  await refreshPersons();
+}
+
+/** Au démarrage : termine une fusion ou un détachement interrompu. */
+export async function reprendreOperationBoites(): Promise<void> {
+  let op: OperationBoites | null = null;
+  try {
+    op = JSON.parse(localStorage.getItem(CLE_JOURNAL) ?? 'null') as OperationBoites | null;
+  } catch {
+    ecrireJournal(null);
+  }
+  if (!op) return;
+  const { tourneeId, deplacement, ecrire, retirer } = op;
+  const cible = deplacement.vers.boiteId;
+  try {
+    await executerFusion(Object.fromEntries(retirer.map((id) => [id, cible])), async () => {
+      const locales = new Map((await lireBoites(tourneeId)).map((b) => [b.id, JSON.stringify(b)]));
+      // Boîtes déjà écrites (une seule transaction) : opération terminée, rien à refaire.
+      if (retirer.length > 0 ? !retirer.some((id) => locales.has(id)) : ecrire.every((b) => locales.get(b.id) === JSON.stringify(b))) {
+        return;
+      }
+      await deplacerOccupants(tourneeId, deplacement, false);
+      await remplacerBoites(ecrire, retirer);
+    });
+    ecrireJournal(null);
+    await refreshPersons();
+  } catch (e) {
+    // La tournée n'est plus sur ce téléphone : plus rien à terminer.
+    if (isDataLayerError(e) && e.code === 'tournee-introuvable') ecrireJournal(null);
+  }
+}
+
+const A_VERIFIER = { etat: 'a-verifier', verifieLe: null, signature: null } as const;
+
+/** Même panneau, colonne et logement : aucune question à poser. */
+export function emplacementsIdentiques(a: EmplacementSaisi, b: EmplacementSaisi): boolean {
+  return a.panneau === b.panneau && a.colonne === b.colonne && normalizeText(a.logement) === normalizeText(b.logement);
+}
+
+/**
+ * FUSIONNER deux boîtes de la même adresse. Seules les boîtes sont fusionnées :
+ * chaque fiche garde son identifiant, son nom, sa remarque et sa réexpédition.
+ * La boîte conservée redevient « à vérifier » ; l'autre est retirée.
+ */
+export async function fusionnerBoites(
+  tourneeId: string,
+  a: BoiteVue,
+  b: BoiteVue,
+  emplacement: EmplacementSaisi,
+): Promise<void> {
+  const horsTournee = [a, b].some(
+    (v) => (v.reelle && v.reelle.tourneeId !== tourneeId) || v.occupants.some((p) => p.tourneeId && p.tourneeId !== tourneeId),
+  );
+  if (a.cle === b.cle || horsTournee || cleAdresse(a.adresse) !== cleAdresse(b.adresse)) {
+    throw new DataLayerError('hors-tournee', 'Seules deux boîtes de la même adresse et de la même tournée peuvent être fusionnées.');
+  }
+  const { panneau, colonne, logement } = emplacement;
+  const lieu = { panneau, colonne, logement };
+  const base = b.reelle ?? a.reelle ?? nouvelleBoite(tourneeId, emplacementDe(b));
+  const retiree = a.reelle && a.reelle.id !== base.id ? a.reelle.id : null;
+  await executerOperationBoites(tourneeId, retiree ? { [retiree]: base.id } : {}, (boites) => {
+    const existante = boites.find((x) => x.id === base.id);
+    const autre = boites.find((x) => x.id === retiree);
+    if (((a.reelle || b.reelle) && !existante) || (retiree && !autre)) throw changeEntreTemps();
+    const garde = existante ?? base;
+    return {
+      tourneeId,
+      deplacement: {
+        boitesEntieres: [...new Set([garde.id, ...[a, b].map((v) => v.cle).filter((c) => !c.startsWith('implicite:'))])],
+        occupants: [a, b].flatMap((v) => v.occupants).map((p) => ({ id: p.id, boiteId: p.boiteId ?? null })),
+        vers: { boiteId: garde.id, ...lieu },
+      },
+      ecrire: [
+        {
+          ...garde,
+          ...lieu,
+          ...A_VERIFIER,
+          controleCompletLe: [garde.controleCompletLe, autre?.controleCompletLe].filter((d): d is string => !!d).sort().at(-1) ?? null,
+          nbAjoutes: garde.nbAjoutes + (autre?.nbAjoutes ?? 0),
+          nbModifies: garde.nbModifies + (autre?.nbModifies ?? 0),
+          nbRetires: garde.nbRetires + (autre?.nbRetires ?? 0),
+        },
+      ],
+      retirer: retiree ? [retiree] : [],
+    };
+  });
+}
+
+/** DÉTACHER un occupant : même fiche, placée dans une boîte distincte (à vérifier, comme l'ancienne). */
+export async function detacherOccupant(
+  tourneeId: string,
+  v: BoiteVue,
+  personId: string,
+  emplacement: EmplacementSaisi,
+): Promise<void> {
+  const p = v.occupants.find((x) => x.id === personId);
+  if (!p || v.occupants.length < 2) throw changeEntreTemps();
+  const { panneau, colonne, logement } = emplacement;
+  const lieu = { panneau, colonne, logement };
+  const nouvelle = nouvelleBoite(tourneeId, { ...emplacementDe(v), ...lieu });
+  await executerOperationBoites(tourneeId, {}, (boites) => {
+    const ancienne = boites.find((x) => x.id === v.cle);
+    return {
+      tourneeId,
+      deplacement: {
+        boitesEntieres: [],
+        occupants: [{ id: p.id, boiteId: p.boiteId ?? null }],
+        vers: { boiteId: nouvelle.id, ...lieu },
+      },
+      ecrire: [nouvelle, ...(ancienne ? [{ ...ancienne, ...A_VERIFIER }] : [])],
+      retirer: [],
+    };
+  });
 }
 
 /** Contrôle complet : date enregistrée sur toutes les boîtes de l'adresse. */

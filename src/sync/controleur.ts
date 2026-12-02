@@ -767,6 +767,12 @@ export async function enregistrerRetrait(destinataireId: string, boiteId: string
   if (moteur) await moteur.marquerRetrait(destinataireId, boiteId);
 }
 
+/** Fusion (ou détachement) de boîtes : écriture locale isolée des cycles de synchronisation. */
+export async function executerFusion(fusions: Record<string, string>, ecrireLocal: () => Promise<void>): Promise<void> {
+  if (moteur) await moteur.executerFusion(fusions, ecrireLocal);
+  else await ecrireLocal();
+}
+
 /** Des modifications de ce téléphone ne sont pas encore envoyées au serveur. */
 export function modificationsNonSynchronisees(): boolean {
   return etat.mode !== 'local' && (etat.sync.enAttente > 0 || etat.sync.statut === 'hors-connexion');

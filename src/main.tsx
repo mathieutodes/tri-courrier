@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 import App from './App';
+import { reprendreOperationBoites } from './services/controle';
 import { demarrerSynchronisation } from './sync/controleur';
 
 function afficher(): void {
@@ -19,4 +20,7 @@ void demarrerSynchronisation()
   .catch(() => {
     // Synchronisation indisponible : l'application fonctionne en local.
   })
-  .finally(afficher);
+  .finally(() => {
+    afficher();
+    void reprendreOperationBoites();
+  });
