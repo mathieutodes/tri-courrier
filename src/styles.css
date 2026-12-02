@@ -677,7 +677,33 @@ body {
 /* Pendant la saisie : le contenu se cale en haut, les suggestions prennent la place. */
 .home-inner-active {
   justify-content: flex-start;
-  padding-top: var(--s-4);
+}
+
+/* Hauteur TOUJOURS réservée à la tournée et aux boutons du haut (12 + 44 px
+   sous la zone de sécurité, puis 8 px d'air) : jamais de chevauchement.
+   Deux espaces égaux gardent le contenu centré, exactement comme avant, tant
+   que l'écran est assez haut (marges négatives : elles annulent `gap`). */
+.home-inner::before,
+.home-inner::after {
+  content: '';
+  flex: 1 1 0;
+}
+
+.home-inner::before {
+  min-height: calc(64px - var(--s-5));
+  margin-bottom: calc(-1 * var(--s-4));
+}
+
+.home-inner::after {
+  margin-top: calc(-1 * var(--s-4));
+}
+
+.home-inner-active::before {
+  flex: 0 0 auto;
+}
+
+.home-inner-active::after {
+  content: none;
 }
 
 /* Logo au-dessus du titre : sans cadre, sans carte, ~90–110px sur iPhone 375px. */
