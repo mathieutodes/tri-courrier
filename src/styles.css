@@ -2046,6 +2046,40 @@ select.input {
   text-align: center;
 }
 
+/* Invitation d'un téléphone : QR code (toujours noir sur blanc, pour être scannable). */
+.invitation {
+  max-height: 100%;
+  overflow-y: auto;
+  text-align: center;
+}
+
+.invitation-nom {
+  margin: 0 0 var(--s-3);
+  font-size: 15px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.invitation-qr {
+  width: 240px;
+  height: 240px;
+  margin: 0 auto var(--s-3);
+  background: #fff;
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+
+.invitation-qr svg {
+  display: block;
+}
+
+.invitation-delai,
+.invitation-succes {
+  margin: 0 0 var(--s-3);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Bouton d'ajout flottant — page d'accueil uniquement */
 .home-add-btn {
   position: fixed;

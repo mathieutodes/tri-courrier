@@ -9,6 +9,7 @@ import {
   useEtatControleur,
 } from '../sync/controleur';
 import { BackIcon } from './icons';
+import InvitationCreee, { type Invitation } from './InvitationCreee';
 
 interface Props {
   onBack: () => void;
@@ -34,7 +35,8 @@ function messageDe(e: unknown): string {
 export default function TelephonesAdmin({ onBack }: Props) {
   const sync = useEtatControleur();
   const [libelle, setLibelle] = useState('');
-  const [lien, setLien] = useState<{ lien: string; expire_le: string } | null>(null);
+  const [lien, setLien] = useState<Invitation | null>(null);
+  const [fenetre, setFenetre] = useState(false);
   const [appareils, setAppareils] = useState<AppareilServeur[] | null>(null);
   const [alertes, setAlertes] = useState<AlerteServeur[]>([]);
   const [aRetirer, setARetirer] = useState<AppareilServeur | 'tous' | null>(null);
@@ -82,11 +84,15 @@ export default function TelephonesAdmin({ onBack }: Props) {
     );
   }
 
-  async function creer() {
+  async function creer(nom: string) {
     setBusy(true);
     setErreur(null);
+    setMessage(null);
     try {
-      setLien(await creerLienInscription(libelle.trim()));
+      // État des inscriptions AVANT l'invitation : sert à détecter la nouvelle.
+      const avant = Object.fromEntries((await listerAppareils()).map((a) => [a.user_id, a.autorise_le]));
+      setLien({ ...(await creerLienInscription(nom)), nom, avant });
+      setFenetre(true);
       setLibelle('');
       charger();
     } catch (e) {
@@ -177,7 +183,7 @@ export default function TelephonesAdmin({ onBack }: Props) {
             value={libelle}
             onChange={(e) => setLibelle(e.target.value)}
           />
-          <button type="button" className="btn btn-primary btn-block" disabled={busy} onClick={() => void creer()}>
+          <button type="button" className="btn btn-primary btn-block" disabled={busy} onClick={() => void creer(libelle.trim())}>
             CRÉER UN LIEN D’INSCRIPTION
           </button>
           {lien && (
@@ -199,6 +205,9 @@ export default function TelephonesAdmin({ onBack }: Props) {
                     PARTAGER
                   </button>
                 )}
+                <button type="button" className="btn btn-secondary" onClick={() => setFenetre(true)}>
+                  QR CODE
+                </button>
               </div>
             </div>
           )}
@@ -238,6 +247,25 @@ export default function TelephonesAdmin({ onBack }: Props) {
           </button>
         </div>
       </div>
+
+      {lien && fenetre && (
+        <InvitationCreee
+          key={lien.lien}
+          invitation={lien}
+          busy={busy}
+          erreur={erreur}
+          message={message}
+          onCopier={() => void copier()}
+          onPartager={partageDisponible ? () => void partager() : undefined}
+          onRegenerer={() => void creer(lien.nom)}
+          onInscrit={charger}
+          onFermer={(inscrit) => {
+            setFenetre(false);
+            if (inscrit) setLien(null);
+            setMessage(null);
+          }}
+        />
+      )}
 
       {aRetirer && (
         <div className="modal-backdrop" onClick={() => !busy && setARetirer(null)}>

@@ -233,11 +233,11 @@ export async function demarrerSynchronisation(options: OptionsDemarrage = {}): P
   if (jeton) void inscrireAvecJeton(jeton);
 }
 
-/** iPhone / iPad, page ouverte dans Safari (pas dans l'application installée). */
+/** iPhone / iPad, page ouverte dans un navigateur (pas dans l'application installée). */
 function navigateurIosHorsApplication(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
-  return ios && (navigator as Navigator & { standalone?: boolean }).standalone === false;
+  return ios && (navigator as Navigator & { standalone?: boolean }).standalone !== true;
 }
 
 function lienDepuisJeton(jeton: string): string {
