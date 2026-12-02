@@ -66,7 +66,7 @@ describe('Navigation vers « Gérer les tournées »', () => {
   it('depuis l’accueil, ouverture directe', async () => {
     window.location.hash = '#/';
     render(<App />);
-    await screen.findByPlaceholderText('Nom du destinataire');
+    await screen.findByPlaceholderText('Nom ou prénom');
     allerA('#/database/tournees');
     expect(await screen.findByText('Gérer les tournées')).not.toBeNull();
   });

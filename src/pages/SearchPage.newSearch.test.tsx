@@ -26,11 +26,6 @@ const mocks = vi.hoisted(() => ({
   deletePersonSynced: vi.fn(async () => {}),
 }));
 
-vi.mock('../db/database', () => ({
-  filterByNomPrefix: (persons: Person[], q: string) =>
-    persons.filter((p) => p.nom.startsWith(q.trim().toUpperCase())),
-}));
-
 vi.mock('../db/tourneeStore', () => ({
   useTourneeActive: () => ({ id: 'T1', nom: 'Tournée test', creeLe: '' }),
   useTourneesState: () => ({
@@ -55,7 +50,7 @@ vi.mock('../db/personStore', () => ({
 }));
 
 function searchInput(): HTMLInputElement {
-  return screen.getByPlaceholderText('Nom du destinataire') as HTMLInputElement;
+  return screen.getByPlaceholderText('Nom ou prénom') as HTMLInputElement;
 }
 
 async function openResult() {

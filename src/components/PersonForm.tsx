@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Person, PersonInput } from '../types/person';
 import { buildAddressOptions } from '../utils/addressFilter';
 import type { Rue } from '../types/rue';
+import type { Tournee } from '../types/tournee';
 import { decomposeAdresse } from '../utils/adresse';
 import DateField from './DateField';
 import {
@@ -33,6 +34,11 @@ interface Props {
    * exactement comme pour n'importe quel champ de texte natif.
    */
   autoFocusRemarque?: boolean;
+  /**
+   * Ajout uniquement : tournée de destination, choisie en haut du formulaire.
+   * `rues` et `persons` doivent TOUJOURS être celles de `id` (changés ensemble).
+   */
+  destination?: { id: string; tournees: Tournee[]; onChange: (tourneeId: string) => void };
 }
 
 function toRawForm(person: Person | undefined, rues: Rue[]): RawPersonForm {
@@ -82,11 +88,25 @@ export default function PersonForm({
   onSubmit,
   onCancel,
   autoFocusRemarque = false,
+  destination,
 }: Props) {
   const [fields, setFields] = useState<RawPersonForm>(() => toRawForm(initial, rues));
   const [errors, setErrors] = useState<PersonFormErrors>({});
   const addressOptions = buildAddressOptions(persons ?? []);
   const [selectedAddress, setSelectedAddress] = useState('');
+  // Changement de tournée : la rue et l'adresse choisies (et l'emplacement de
+  // boîte qui va avec) n'existent pas dans la nouvelle tournée, elles sont
+  // réinitialisées pendant le rendu ; toute autre saisie est conservée.
+  const destinationId = destination?.id;
+  const [destinationPrecedente, setDestinationPrecedente] = useState(destinationId);
+  if (destinationId !== destinationPrecedente) {
+    setDestinationPrecedente(destinationId);
+    setErrors({});
+    if (selectedAddress !== '' || fields.rueId !== '') {
+      setSelectedAddress('');
+      setFields((f) => ({ ...f, numero: '', rueId: '', colonne: '', panneau: '', logement: '' }));
+    }
+  }
   const remarqueRef = useRef<HTMLTextAreaElement>(null);
 
   // Filet de sécurité (défense en profondeur) : si ce formulaire a malgré
@@ -233,6 +253,26 @@ export default function PersonForm({
 
   return (
     <form className="form" onSubmit={handleSubmit} noValidate>
+      {destination && (
+        <div className="form-card card">
+          <label className="field">
+            <span className="form-card-title">Tournée</span>
+            <select
+              className="input"
+              value={destination.id}
+              onChange={(e) => destination.onChange(e.target.value)}
+            >
+              {destination.tournees.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.nom}
+                </option>
+              ))}
+            </select>
+            <span className="field-hint">Le destinataire sera enregistré dans cette tournée.</span>
+          </label>
+        </div>
+      )}
+
       {/* Regroupement en cartes : purement présentationnel (voir tête de
           fichier) — les champs eux-mêmes, leurs noms, leur logique et leur
           ordre de saisie restent strictement identiques. */}

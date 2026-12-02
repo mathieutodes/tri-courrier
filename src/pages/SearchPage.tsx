@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { navigate } from '../App';
-import { filterByNomPrefix } from '../db/database';
 import {
   ensurePersonsLoaded,
   refreshPersons,
@@ -13,7 +12,8 @@ import TourneeSelector from '../components/TourneeSelector';
 import IndicateurSync from '../components/IndicateurSync';
 import { useEtatControleur } from '../sync/controleur';
 import type { Person } from '../types/person';
-import { normalizeText } from '../utils/normalizeText';
+import { effacerConfirmation, lireConfirmation } from '../utils/confirmation';
+import { rechercherDestinataires } from '../utils/recherche';
 import SearchResultView from '../components/SearchResultView';
 import { ChecklistIcon, DocumentIcon, LockIcon, PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
 import LogoMarque from '../components/LogoMarque';
@@ -31,16 +31,13 @@ function fullName(p: Person): string {
   return p.prenom ? `${p.nom} ${p.prenom}` : p.nom;
 }
 
-function sortByNom(a: Person, b: Person): number {
-  const c = normalizeText(a.nom).localeCompare(normalizeText(b.nom));
-  return c !== 0 ? c : normalizeText(a.prenom).localeCompare(normalizeText(b.prenom));
-}
-
 export default function SearchPage() {
   const [query, setQuery] = useState('');
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // Ex. « Destinataire ajouté à la tournée 21 » (retour du formulaire d'ajout).
+  const [confirmation, setConfirmation] = useState<string | null>(lireConfirmation);
   // Copie locale (store en mémoire) filtrée localement pour un preshot instantané.
   // Le store est resynchronisé avec IndexedDB à chaque écriture ET à chaque
   // retour sur cette page — voir src/db/personStore.ts.
@@ -65,9 +62,16 @@ export default function SearchPage() {
     void refreshPersons().catch(() => {});
   }, []);
 
-  /** Preshot : destinataires dont le NOM commence par la saisie (préfixe). */
+  useEffect(() => {
+    effacerConfirmation();
+    if (confirmation === null) return;
+    const minuterie = setTimeout(() => setConfirmation(null), 6000);
+    return () => clearTimeout(minuterie);
+  }, [confirmation]);
+
+  /** Preshot : début d'un mot du nom ou du prénom, nom de famille d'abord. */
   const suggestions = useMemo(
-    () => filterByNomPrefix(allPersons, query).sort(sortByNom).slice(0, MAX_SUGGESTIONS),
+    () => rechercherDestinataires(allPersons, query).slice(0, MAX_SUGGESTIONS),
     [query, allPersons],
   );
 
@@ -215,7 +219,7 @@ export default function SearchPage() {
               autoComplete="off"
               spellCheck={false}
               enterKeyHint="search"
-              placeholder="Nom du destinataire"
+              placeholder="Nom ou prénom"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -240,6 +244,12 @@ export default function SearchPage() {
               <span className="home-module-libelle">EXPORTER LES LISTES</span>
             </button>
           </div>
+        )}
+
+        {confirmation && !hasQuery && (
+          <p className="toast" role="status">
+            {confirmation}
+          </p>
         )}
 
         {notice && (
@@ -272,7 +282,7 @@ export default function SearchPage() {
         {hasQuery && pret && (
           <div className="suggestions" role="listbox" aria-label="Suggestions">
             {suggestions.length === 0 ? (
-              <p className="empty-note">Aucun nom ne commence par « {query.trim()} »</p>
+              <p className="empty-note">Aucun nom ou prénom ne commence par « {query.trim()} »</p>
             ) : (
               suggestions.map((p) => (
                 <button

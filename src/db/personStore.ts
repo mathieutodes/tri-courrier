@@ -17,6 +17,7 @@ import { DataLayerError } from './errors';
 import { refreshRues } from './rueStore';
 import {
   chargerTournees,
+  getEtatTournees,
   getTourneeActiveSnapshot,
   participerAuChangementDeTournee,
   resoudreTourneeActive,
@@ -162,6 +163,20 @@ export async function addPersonSynced(tourneeId: string, input: PersonInput): Pr
   exigerTourneeActive(tourneeId);
   const person = await addPerson(tourneeId, input);
   await refreshPersons();
+  return person;
+}
+
+/**
+ * Ajout dans une tournée CHOISIE dans le formulaire (éventuellement autre que
+ * l'active, qui ne change pas). La tournée doit être accessible sur ce
+ * téléphone ; la couche de données vérifie ensuite tournée et rue.
+ */
+export async function addPersonDansTournee(tourneeId: string, input: PersonInput): Promise<Person> {
+  if (!getEtatTournees().tournees.some((t) => t.id === tourneeId)) {
+    throw new DataLayerError('tournee-introuvable', 'Cette tournée n’est pas accessible.');
+  }
+  const person = await addPerson(tourneeId, input);
+  if (tourneeId === getTourneeActiveSnapshot()) await refreshPersons();
   return person;
 }
 

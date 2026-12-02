@@ -67,7 +67,7 @@ afterEach(() => {
 const selecteur = () => screen.getByLabelText(/^Tournée active/) as HTMLSelectElement;
 /** Nom affiché dans la pastille du sélecteur. */
 const nomAffiche = () => document.querySelector('.tournee-selector-name')?.textContent;
-const champRecherche = () => screen.getByPlaceholderText('Nom du destinataire') as HTMLInputElement;
+const champRecherche = () => screen.getByPlaceholderText('Nom ou prénom') as HTMLInputElement;
 
 describe('Accueil — sélecteur de tournée', () => {
   beforeEach(preparer);

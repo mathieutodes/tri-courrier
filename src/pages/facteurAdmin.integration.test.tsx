@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { personneBrute, reinitialiserIndexedDB, seedPersonV3, seedRueV3, tourneePrincipale } from '../db/testSupport';
-import { getPersons } from '../db/database';
+import { createTournee, getPersons, getTourneeActiveId, setTourneeActiveId } from '../db/database';
 import { __resetPersonStoreForTests } from '../db/personStore';
 import { __resetRueStoreForTests } from '../db/rueStore';
 import { __resetTourneeStoreForTests } from '../db/tourneeStore';
@@ -49,7 +49,7 @@ afterEach(() => {
 describe('Facteur : fiche', () => {
   it('modifier une fiche (remarque) par son ID, sans mot de passe, puis retour à la recherche', async () => {
     render(<App />);
-    await screen.findByPlaceholderText('Nom du destinataire');
+    await screen.findByPlaceholderText('Nom ou prénom');
     allerA('#/fiche/a1');
     expect(await screen.findByText('Modifier la fiche')).not.toBeNull();
     const remarque = (await screen.findByPlaceholderText(/Boîte au nom de MARTIN/)) as HTMLTextAreaElement;
@@ -70,6 +70,74 @@ describe('Facteur : fiche', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Ajouter une personne' }));
     expect(await screen.findByText('Ajouter un destinataire')).not.toBeNull();
     expect(screen.queryByLabelText('Mot de passe administrateur')).toBeNull();
+  });
+});
+
+describe('Facteur : ajout avec choix de la tournée', () => {
+  let B = '';
+  beforeEach(async () => {
+    B = (await createTournee('Tournée 21')).id;
+    await setTourneeActiveId(A);
+    await seedRueV3(B, 'rb', 'Rue Bravo');
+    await seedPersonV3(B, personneBrute('b1', 'DURAND', { adresse: '8 Rue Bravo', rueId: 'rb', numeroRue: 8, colonne: 3 }));
+    __resetTourneeStoreForTests();
+    __resetPersonStoreForTests();
+    __resetRueStoreForTests();
+  });
+
+  const tournee = () => screen.getByLabelText(/^Tournée/) as HTMLSelectElement;
+  const rue = () => screen.getByLabelText(/^Rue/) as HTMLSelectElement;
+  const libelles = (s: HTMLSelectElement) => [...s.options].map((o) => o.textContent);
+  const saisir = (label: RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+  async function ouvrir() {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ajouter une personne' }));
+    await screen.findByLabelText(/^Nom/);
+  }
+
+  it('active présélectionnée ; rues de la destination ; enregistré dans B ; A reste active', async () => {
+    await ouvrir();
+    expect(tournee().value).toBe(A);
+    expect(libelles(rue())).toContain('Rue Alpha');
+    saisir(/^Nom/, 'GEDEON');
+    saisir(/^Prénom/, 'Isley');
+    saisir(/^Numéro/, '3');
+    saisir(/^Rue/, 'ra');
+    saisir(/^Colonne/, '4');
+
+    fireEvent.change(tournee(), { target: { value: B } });
+    await waitFor(() => expect(tournee().value).toBe(B));
+    expect(libelles(rue())).toEqual(['— Choisir une rue —', 'Rue Bravo']);
+    expect(rue().value).toBe('');
+    expect((screen.getByLabelText(/^Colonne/) as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText(/^Nom/) as HTMLInputElement).value).toBe('GEDEON');
+    expect((screen.getByLabelText(/^Prénom/) as HTMLInputElement).value).toBe('Isley');
+
+    saisir(/^Numéro/, '8');
+    saisir(/^Rue/, 'rb');
+    saisir(/^Colonne/, '5');
+    fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
+    expect(await screen.findByText('Destinataire ajouté à la tournée 21')).not.toBeNull();
+    expect((await getPersons(B)).find((p) => p.nom === 'GEDEON')).toMatchObject({ rueId: 'rb', tourneeId: B, colonne: 5 });
+    expect((await getPersons(A)).map((p) => p.nom)).toEqual(['DUPONT']);
+    expect(await getTourneeActiveId()).toBe(A);
+    expect(screen.getByLabelText(/^Tournée active/)).toMatchObject({ value: A });
+  });
+
+  it('doublon recherché dans la tournée de destination, ajout possible après confirmation', async () => {
+    await ouvrir();
+    fireEvent.change(tournee(), { target: { value: B } });
+    await waitFor(() => expect(tournee().value).toBe(B));
+    saisir(/^Nom/, 'durand');
+    saisir(/^Numéro/, '8');
+    saisir(/^Rue/, 'rb');
+    saisir(/^Colonne/, '3');
+    fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
+    expect(await screen.findByRole('dialog', { name: 'Doublon possible' })).not.toBeNull();
+    expect(await getPersons(B)).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'AJOUTER QUAND MÊME' }));
+    await waitFor(async () => expect(await getPersons(B)).toHaveLength(2));
   });
 });
 

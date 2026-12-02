@@ -10,6 +10,7 @@ import { DataLayerError } from './errors';
 import { comparerEnregistrements, verifierRelations } from './integrity';
 import { __migrationTestHooks } from './testHooks';
 import { cleDoublon } from '../utils/doublons';
+import { rechercherDestinataires } from '../utils/recherche';
 import { empreinteDonnees, empreinteTournee, type DonneesCompletes } from './empreintes';
 import {
   META_TOURNEE_ACTIVE,
@@ -1097,34 +1098,11 @@ export async function reidentifierTourneeSiNecessaire(tourneeId: string): Promis
 // ---------- Recherche ----------
 
 /**
- * Preshot : filtre une liste déjà chargée (celle d'UNE tournée) sur le NOM
- * par PRÉFIXE. N'utilise jamais prénom / adresse / colonne / panneau.
- */
-export function filterByNomPrefix(persons: Person[], query: string): Person[] {
-  const q = normalizeText(query);
-  if (q === '') return [];
-  return persons.filter((p) => normalizeText(p.nom).startsWith(q));
-}
-
-/**
- * Recherche principale, limitée à UNE tournée, UNIQUEMENT sur le `nom` :
- * insensible à la casse et aux accents, accepte une partie du nom.
+ * Recherche principale, limitée à UNE tournée, sur le nom et le prénom
+ * (voir `rechercherDestinataires`) ; accepte aussi une partie du nom.
  */
 export async function searchByNom(tourneeId: string, query: string): Promise<Person[]> {
   exigerIdTournee(tourneeId);
-  const q = normalizeText(query);
-  if (q === '') return [];
-  const persons = await getPersons(tourneeId);
-  const matches = persons.filter((p) => normalizeText(p.nom).includes(q));
-  matches.sort((a, b) => {
-    const na = normalizeText(a.nom);
-    const nb = normalizeText(b.nom);
-    // Les noms qui commencent par la requête d'abord.
-    const pa = na.startsWith(q) ? 0 : 1;
-    const pb = nb.startsWith(q) ? 0 : 1;
-    if (pa !== pb) return pa - pb;
-    if (na !== nb) return na.localeCompare(nb);
-    return normalizeText(a.prenom).localeCompare(normalizeText(b.prenom));
-  });
-  return matches;
+  if (normalizeText(query) === '') return [];
+  return rechercherDestinataires(await getPersons(tourneeId), query, true);
 }
