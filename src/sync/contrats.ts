@@ -142,6 +142,9 @@ export type CodeErreurServeur =
   | 'session-requise'
   | 'acces-refuse'
   | 'admin-requis'
+  | 'appareil-actuel'
+  | 'appareil-introuvable'
+  | 'tournee-introuvable'
   | 'suppression-massive'
   | 'autre';
 

@@ -43,6 +43,7 @@ vi.mock('../db/tourneeStore', () => ({
   participerAuChangementDeTournee: () => () => {},
 }));
 
+import { ErreurServeur } from '../sync/contrats';
 import IndicateurSync from './IndicateurSync';
 import EnvoiDonneesTelephone from './EnvoiDonneesTelephone';
 import AnomaliesSync from './AnomaliesSync';
@@ -134,6 +135,9 @@ describe('Téléphones et alertes (ADMIN)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retirer l’accès' }));
     fireEvent.click(screen.getByRole('button', { name: 'RETIRER L’ACCÈS' }));
     await waitFor(() => expect(mocks.revoquerAppareil).toHaveBeenCalledWith('u2'));
+    // Confirmation, et liste à jour sans attendre.
+    expect((await screen.findAllByText(/^Accès retiré : « Téléphone 2 »/)).length).toBeGreaterThan(0);
+    await waitFor(() => expect(mocks.listerAppareils.mock.calls.length).toBeGreaterThan(1));
   });
 
   it('mode local : explication, aucun appel serveur', () => {
@@ -291,5 +295,17 @@ describe('Tournée du téléphone', () => {
     fireEvent.change(screen.getByLabelText('Nouvelle tournée'), { target: { value: 'T2' } });
     fireEvent.click(screen.getAllByText('CHANGER DE TOURNÉE').at(-1)!);
     await waitFor(() => expect(mocks.affecterTournee).toHaveBeenCalledWith('u2', 'T2'));
+  });
+});
+
+describe('Échec du retrait d’accès', () => {
+  it('cause explicite affichée dans la fenêtre, qui reste ouverte', async () => {
+    mocks.revoquerAppareil.mockRejectedValueOnce(new ErreurServeur('admin-requis', 'admin-requis'));
+    render(<TelephonesAdmin onBack={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retirer l’accès' }));
+    fireEvent.click(screen.getByRole('button', { name: 'RETIRER L’ACCÈS' }));
+    expect((await screen.findAllByText(/Session administrateur expirée/)).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'RETIRER L’ACCÈS' })).not.toBeNull();
+    expect(screen.queryByText(/^Accès retiré :/)).toBeNull();
   });
 });

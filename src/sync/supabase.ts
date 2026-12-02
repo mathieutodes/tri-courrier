@@ -71,7 +71,15 @@ interface ReponseAuth {
   expires_at?: number;
 }
 
-const CODES_CONNUS = new Set(['acces-refuse', 'session-requise', 'suppression-massive', 'admin-requis']);
+const CODES_CONNUS = new Set([
+  'acces-refuse',
+  'session-requise',
+  'suppression-massive',
+  'admin-requis',
+  'appareil-actuel',
+  'appareil-introuvable',
+  'tournee-introuvable',
+]);
 
 export class ClientSupabase implements ServeurSync, ServeurAcces {
   private readonly config: ConfigSupabase;
@@ -207,7 +215,9 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
         rep.status >= 500 ? 'Serveur momentanément indisponible.' : `Requête refusée (${rep.status}).`,
       );
     }
-    return (await rep.json()) as T;
+    // Fonction sans valeur de retour : 204, corps VIDE (ce n'est pas une erreur).
+    const texte = await rep.text();
+    return (texte === '' ? null : JSON.parse(texte)) as T;
   }
 
   async etatAcces(): Promise<EtatAccesServeur> {

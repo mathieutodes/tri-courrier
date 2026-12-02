@@ -121,6 +121,15 @@ describe('Appels serveur', () => {
     if (code === 'suppression-massive') expect(err.detail).toEqual({ tournee_id: 't', nombre: 25, cumul: 0 });
   });
 
+  it('fonction sans valeur de retour (204, corps vide) : succès, jamais une erreur', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    const c = new ClientSupabase({ url: URL_TEST, cleAnon: CLE }, stockageMemoire(sessionValide()), fetchMock as unknown as typeof fetch, () => MAINTENANT);
+    await expect(c.revoquerAppareil('u')).resolves.toBeUndefined();
+    await expect(c.revoquerTous()).resolves.toBeUndefined();
+    await expect(c.affecterTournee('u', 't')).resolves.toBeUndefined();
+    await expect(c.fermerSessionAdmin()).resolves.toBeUndefined();
+  });
+
   it('réseau coupé : erreur « réseau » (jamais un verrouillage)', async () => {
     const fetchMock = vi.fn(async () => {
       throw new TypeError('Failed to fetch');

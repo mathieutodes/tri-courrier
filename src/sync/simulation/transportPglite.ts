@@ -43,8 +43,9 @@ export class TransportPglite implements ServeurSync, ServeurAcces {
         if (e.message === 'suppression-massive') {
           throw new ErreurServeur('suppression-massive', e.message, e.detail ? JSON.parse(e.detail) : null);
         }
-        if (e.message === 'acces-refuse' || e.message === 'session-requise' || e.message === 'admin-requis') {
-          throw new ErreurServeur(e.message, e.message);
+        const codes = ['acces-refuse', 'session-requise', 'admin-requis', 'appareil-actuel', 'appareil-introuvable', 'tournee-introuvable'];
+        if (codes.includes(e.message)) {
+          throw new ErreurServeur(e.message as 'admin-requis', e.message);
         }
       }
       throw new ErreurServeur('autre', e instanceof Error ? e.message : String(e));

@@ -173,6 +173,29 @@ describe('Inscription des téléphones par lien individuel', () => {
     await expect(s.rpc(FACTEUR, 'changements_depuis', [0, 10])).resolves.toBeDefined();
   });
 
+  it('retrait : ADMIN seul, avec ou sans tournée, jamais le téléphone ADMIN utilisé, aucune donnée touchée', async () => {
+    await preparerBase();
+    await lot(TEL1, [creerDest(destId(1), T1)]);
+    const sans = destId(90);
+    await inscrire(sans);
+    await s.admin('update tri.appareils set tournee_id = null where user_id = $1', [sans]);
+    const photo = () => s.admin('select (select jsonb_agg(d) from tri.destinataires d) as d, (select jsonb_agg(t) from tri.tournees t) as t');
+    const avant = await photo();
+    await expect(s.rpc(FACTEUR, 'admin_revoquer_appareil', [sans])).rejects.toThrow('admin-requis');
+    await expect(s.rpc(INTRUS, 'admin_revoquer_appareil', [sans])).rejects.toThrow('acces-refuse');
+    await expect(s.rpc(TEL1, 'admin_revoquer_appareil', [TEL1])).rejects.toThrow('appareil-actuel');
+    await expect(s.rpc(TEL1, 'admin_revoquer_appareil', [destId(99)])).rejects.toThrow('appareil-introuvable');
+    for (const t of [FACTEUR, sans, TEL2]) {
+      await s.rpc(TEL1, 'admin_revoquer_appareil', [t]);
+      await s.rpc(TEL1, 'admin_revoquer_appareil', [t]); // second appui sans effet
+      await expect(s.rpc(t, 'changements_depuis_v3', [0, 10, T1])).rejects.toThrow('acces-refuse');
+      await expect(s.rpc(t, 'tournees_a_choisir')).rejects.toThrow('acces-refuse');
+      await expect(lot(t, [creerDest(destId(2), T1)])).rejects.toThrow('acces-refuse');
+    }
+    expect(await s.rpc(TEL1, 'etat_acces')).toMatchObject({ autorise: true, admin: true });
+    expect(await photo()).toEqual(avant);
+  });
+
   it('retrait de tous les autres téléphones : seul l’administrateur qui l’a demandé garde l’accès', async () => {
     await preparerBase();
     await s.rpc(TEL1, 'admin_revoquer_tous');

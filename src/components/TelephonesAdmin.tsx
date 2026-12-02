@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AlerteServeur, AppareilServeur } from '../sync/contrats';
+import { ErreurServeur, type AlerteServeur, type AppareilServeur, type CodeErreurServeur } from '../sync/contrats';
 import { useTourneesState } from '../db/tourneeStore';
 import {
   affecterTournee,
@@ -30,10 +30,19 @@ function statut(a: AppareilServeur): string {
   return a.tournee_nom ? 'Actif' : 'En attente de tournée';
 }
 
+const MESSAGES: Partial<Record<CodeErreurServeur, string>> = {
+  reseau: 'Serveur injoignable : vérifiez la connexion Internet, puis réessayez.',
+  'admin-requis': 'Session administrateur expirée : reconnectez-vous à la page ADMIN.',
+  'acces-refuse': 'Ce téléphone n’a plus accès au serveur : rouvrez une session ADMIN.',
+  'session-requise': 'Session de ce téléphone expirée : rouvrez une session ADMIN.',
+  'appareil-actuel': 'Vous utilisez ce téléphone : son accès ne peut pas être retiré d’ici.',
+  'appareil-introuvable': 'Ce téléphone n’existe plus dans la liste du serveur.',
+  'tournee-introuvable': 'Cette tournée n’existe plus sur le serveur : choisissez-en une autre.',
+};
+
 function messageDe(e: unknown): string {
-  if (e instanceof Error && e.message === 'admin-requis') return 'Session administrateur expirée : reconnectez-vous.';
-  if (e instanceof Error && /reseau|injoignable/i.test(e.message)) return 'Connexion Internet nécessaire.';
-  return 'Action impossible pour le moment. Réessayez.';
+  if (e instanceof ErreurServeur) return MESSAGES[e.code] ?? `Le serveur a refusé l’action : ${e.message}`;
+  return 'Réponse du serveur illisible. Vérifiez la liste des téléphones avant de réessayer.';
 }
 
 /**
@@ -150,14 +159,26 @@ export default function TelephonesAdmin({ onBack }: Props) {
     if (!aRetirer) return;
     setBusy(true);
     setErreur(null);
+    setMessage(null);
     try {
       if (aRetirer === 'tous') await revoquerTousLesAutres();
       else await revoquerAppareil(aRetirer.user_id);
       setARetirer(null);
-      setMessage('Accès retiré. Les données déjà présentes sur ce téléphone y sont verrouillées.');
+      // Liste à jour immédiatement, puis relue sur le serveur.
+      setAppareils((l) =>
+        (l ?? []).map((a) =>
+          !a.actuel && (aRetirer === 'tous' || a.user_id === aRetirer.user_id) ? { ...a, revoque: true, admin: false } : a,
+        ),
+      );
+      setMessage(
+        aRetirer === 'tous'
+          ? 'Accès retiré à tous les autres téléphones. Leurs données seront verrouillées à leur prochaine connexion.'
+          : `Accès retiré : « ${aRetirer.libelle ?? 'Téléphone sans nom'} ». Ses données seront verrouillées à sa prochaine connexion.`,
+      );
       charger();
     } catch (e) {
       setErreur(messageDe(e));
+      charger();
     } finally {
       setBusy(false);
     }
@@ -267,7 +288,10 @@ export default function TelephonesAdmin({ onBack }: Props) {
                         CHANGER DE TOURNÉE
                       </button>
                       {!a.actuel && (
-                        <button type="button" className="link-btn danger" onClick={() => setARetirer(a)}>
+                        <button type="button" className="link-btn danger" onClick={() => {
+                            setErreur(null);
+                            setARetirer(a);
+                          }}>
                           Retirer l’accès
                         </button>
                       )}
@@ -277,7 +301,10 @@ export default function TelephonesAdmin({ onBack }: Props) {
               ))}
             </ul>
           )}
-          <button type="button" className="btn btn-danger btn-block" onClick={() => setARetirer('tous')}>
+          <button type="button" className="btn btn-danger btn-block" onClick={() => {
+              setErreur(null);
+              setARetirer('tous');
+            }}>
             RETIRER L’ACCÈS À TOUS LES AUTRES TÉLÉPHONES
           </button>
         </div>
@@ -361,6 +388,14 @@ export default function TelephonesAdmin({ onBack }: Props) {
               Les données synchronisées y seront verrouillées (rien n’est supprimé). Une nouvelle
               inscription par lien sera nécessaire.
             </p>
+            {aRetirer !== 'tous' && aRetirer.admin && (
+              <p className="hint">Attention : une session ADMIN est ouverte sur ce téléphone.</p>
+            )}
+            {erreur && (
+              <p className="field-error" role="alert">
+                {erreur}
+              </p>
+            )}
             <div className="form-actions">
               <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setARetirer(null)}>
                 ANNULER
