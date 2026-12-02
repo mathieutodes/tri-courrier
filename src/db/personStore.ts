@@ -232,8 +232,9 @@ export async function importerDansTourneeSynced(
   destination: DestinationImport,
   inputs: PersonInput[],
   ruesSupplementaires: string[] = [],
+  onProgres?: (faits: number, total: number) => void,
 ): Promise<ResultatImport> {
-  const resultat = await importerDansTournee(destination, inputs, ruesSupplementaires);
+  const resultat = await importerDansTournee(destination, inputs, ruesSupplementaires, onProgres);
   if (resultat.tourneeCreee) await chargerTournees();
   if (resultat.tourneeId === getTourneeActiveSnapshot()) {
     await Promise.all([refreshPersons(), refreshRues()]);

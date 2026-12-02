@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { personneBrute, reinitialiserIndexedDB, seedPersonV3, tourneePrincipale } from '../db/testSupport';
-import { addPerson, createTournee, getPersons, listTournees, updatePerson } from '../db/database';
+import { addPerson, createTournee, getPersons, importerDansTournee, listTournees, updatePerson } from '../db/database';
 import { listerCopiesSecurite } from '../db/backupStore';
 import { __resetPersonStoreForTests } from '../db/personStore';
 import { __resetRueStoreForTests } from '../db/rueStore';
@@ -10,6 +10,7 @@ import {
   __resetControleurForTests,
   apercuEnvoi,
   choisirTournee,
+  compterSynchronises,
   creerLienInscription,
   demarrerSynchronisation,
   envoyerDonneesTelephone,
@@ -167,6 +168,30 @@ describe('Inscription par lien individuel', () => {
     await attendreSynchro();
     await vi.waitFor(() => expect(getEtatTournees().tournees.map((x) => x.nom)).toEqual(['Tournée Essai 01']));
   });
+
+  it('import hors connexion : enregistré localement, compté « synchronisé » seulement après acceptation du serveur', async () => {
+    const [t, autre] = [uuid('b'), uuid('b')];
+    admin.depot.ajouterTournee(t, 'Tournée 21');
+    admin.depot.ajouterTournee(autre, 'Tournée 22');
+    await admin.sync();
+    await tourneePrincipale();
+    await lancerApplication();
+    await ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST);
+    await attendreSynchro();
+    reseau.horsLigne = true;
+    // Plus d'un lot d'envoi (500), avec une rue à créer.
+    const { ids } = await importerDansTournee(
+      { kind: 'existante', tourneeId: t },
+      Array.from({ length: 620 }, (_, i) => fiche(`IMPORT ${i}`, { colonne: null, adresse: `${i + 1} Rue Importée` })),
+    );
+    await attendreSynchro();
+    expect(await getPersons(t)).toHaveLength(620);
+    expect(await compterSynchronises(ids)).toBe(0);
+    reseau.horsLigne = false;
+    await attendreSynchro();
+    expect(await compterSynchronises(ids)).toBe(620);
+    expect(await s.admin('select tournee_id, count(*)::int as n from tri.destinataires group by 1')).toEqual([{ tournee_id: t, n: 620 }]);
+  }, 60000);
 
   it('lien COLLÉ dans l’application installée (iPhone) : inscription ; texte quelconque refusé', async () => {
     expect(jetonDepuisTexte('https://exemple.test/#/inscription/A80C533DFFBA2B19')).toBe('a80c533dffba2b19');

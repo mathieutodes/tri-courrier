@@ -32,9 +32,8 @@ import type { Person } from '../types/person';
 import type { Rue } from '../types/rue';
 import { normalizeText } from '../utils/normalizeText';
 import { buildAddressOptions, filterPersonsByAddresses } from '../utils/addressFilter';
-import { ErreurFichierImport, lireFichierImport, type FichierImport } from '../services/importExport';
 import { exporterTourneeCSV, exporterTourneeJSON } from '../services/exports';
-import ImportView from '../components/ImportView';
+import ImportView, { FORMATS_IMPORT } from '../components/ImportView';
 import SauvegardeRestauration from '../components/SauvegardeRestauration';
 import FormulaireDestinataire from '../components/FormulaireDestinataire';
 import RueManager from '../components/RueManager';
@@ -82,7 +81,7 @@ type View =
   | { kind: 'telephones' }
   | { kind: 'sauvegarde' }
   // L'import choisit lui-même sa tournée de destination (voir ImportView).
-  | { kind: 'import'; fichier: FichierImport; nomFichier: string };
+  | { kind: 'import'; fichiers: File[] };
 
 interface LigneReglageProps {
   icone: React.ReactNode;
@@ -188,7 +187,6 @@ export default function DatabasePage({
   const [adminQuery, setAdminQuery] = useState('');
   const [toDelete, setToDelete] = useState<Person | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [importBusy, setImportBusy] = useState(false);
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const [deleteAllConfirmed, setDeleteAllConfirmed] = useState(false);
   const [deleteAllBusy, setDeleteAllBusy] = useState(false);
@@ -333,21 +331,11 @@ export default function DatabasePage({
     }
   }
 
-  async function handleFileChosen(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+  /** Lecture, contrôle et destination : traités dans l'écran d'aperçu. */
+  function handleFilesChosen(e: React.ChangeEvent<HTMLInputElement>) {
+    const fichiers = [...(e.target.files ?? [])];
     e.target.value = '';
-    if (!file) return;
-    setImportBusy(true);
-    try {
-      // Lecture et vérification du fichier (CSV ou JSON) ; la destination et
-      // les doublons sont traités dans l'écran d'aperçu.
-      const fichier = await lireFichierImport(file);
-      setView({ kind: 'import', fichier, nomFichier: file.name });
-    } catch (err) {
-      flash(err instanceof ErreurFichierImport ? err.message : 'Impossible de lire ce fichier.');
-    } finally {
-      setImportBusy(false);
-    }
+    if (fichiers.length > 0) setView({ kind: 'import', fichiers });
   }
 
   // Exports de la tournée ACTIVE, relus dans IndexedDB (nom de tournée et
@@ -477,13 +465,9 @@ export default function DatabasePage({
   if (view.kind === 'import') {
     return (
       <ImportView
-        fichier={view.fichier}
-        nomFichier={view.nomFichier}
+        fichiersInitiaux={view.fichiers}
         onAnnuler={() => setView({ kind: 'parametres' })}
-        onTermine={(texte) => {
-          setView({ kind: 'list' });
-          flash(texte);
-        }}
+        onTermine={() => setView({ kind: 'list' })}
       />
     );
   }
@@ -511,7 +495,6 @@ export default function DatabasePage({
               <LigneReglage
                 icone={<ImportIcon size={18} />}
                 libelle="Importer (Excel, CSV, JSON)"
-                detail={importBusy ? 'Lecture…' : undefined}
                 onClick={() => fileInputRef.current?.click()}
               />
               <LigneReglage icone={<ExportIcon size={18} />} libelle="Exporter en CSV" detail={nomTournee} onClick={() => void exportCSV()} />
@@ -524,8 +507,9 @@ export default function DatabasePage({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,text/csv,.json,application/json,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-              onChange={(e) => void handleFileChosen(e)}
+              accept={FORMATS_IMPORT}
+              multiple
+              onChange={handleFilesChosen}
               hidden
             />
             <p className="reglages-note">

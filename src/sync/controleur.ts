@@ -691,6 +691,11 @@ export async function synchroniserMaintenant(): Promise<void> {
   if (moteur && etat.acces === 'inscrit') await moteur.synchroniser();
 }
 
+/** Destinataires (parmi `ids`) réellement enregistrés sur le serveur. */
+export async function compterSynchronises(ids: string[]): Promise<number> {
+  return moteur ? moteur.compterAcceptes(ids) : 0;
+}
+
 // ---------- Outil de migration : envoyer les données de ce téléphone ----------
 
 export interface ApercuEnvoi {

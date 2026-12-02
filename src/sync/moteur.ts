@@ -1141,6 +1141,13 @@ export class MoteurSync {
       .reduce((n, op) => n + (op.table === 'tournees' ? (actifs.get(op.id) ?? 0) : op.table === 'destinataires' ? 1 : 0), 0);
   }
 
+  /** Parmi ces destinataires, combien ont été effectivement acceptés par le serveur. */
+  async compterAcceptes(ids: string[]): Promise<number> {
+    // Lecture directe, sans attendre la fin du cycle : l'avancement reste visible.
+    const { base } = await this.o.meta.charger();
+    return ids.filter((id) => base[cle('destinataires', id)]).length;
+  }
+
   /** Modifications locales non encore acceptées (lot en cours compris). */
   async compterEnAttente(e?: EtatPersistant): Promise<number> {
     const etat = e ?? (await this.lireEtat());

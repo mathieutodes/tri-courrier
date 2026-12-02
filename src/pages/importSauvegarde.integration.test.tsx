@@ -85,10 +85,15 @@ async function ouvrirBase() {
   fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
 }
 
-function choisirFichier(contenu: string, nom: string) {
+function choisirFichiers(...fichiers: [contenu: string, nom: string][]) {
   const input = document.querySelector('input[type=file]') as HTMLInputElement;
-  fireEvent.change(input, { target: { files: [new File([contenu], nom)] } });
+  expect(input.multiple).toBe(true);
+  fireEvent.change(input, { target: { files: fichiers.map(([contenu, nom]) => new File([contenu], nom)) } });
 }
+
+const choisirFichier = (contenu: string, nom: string) => choisirFichiers([contenu, nom]);
+const boutonImport = (n: number) => screen.findByRole('button', { name: `IMPORTER LES DESTINATAIRES (${n})` });
+const json = (...d: object[]) => JSON.stringify(d);
 
 const CSV = 'nom,prenom,adresse,colonne\nDURAND,,8 Rue Bravo,2\nNOUVEAU,,5 Rue Bravo,4\n';
 const destination = () => screen.getByLabelText(/Tournée de destination/) as HTMLSelectElement;
@@ -101,14 +106,15 @@ describe('Import : tournée de destination obligatoire', () => {
     expect(await screen.findByText('Aperçu de l\'import')).not.toBeNull();
     expect(destination().value).toBe(A);
     expect(await screen.findByText('Doublons dans « Tournée principale » : 0')).not.toBeNull();
-    expect(screen.getByRole('button', { name: 'IMPORTER 2 DANS « Tournée principale »' })).not.toBeNull();
+    expect(await boutonImport(2)).not.toBeNull();
 
     fireEvent.change(destination(), { target: { value: B } });
     expect(await screen.findByText('Doublons dans « Tournée 22 » : 1')).not.toBeNull();
-    expect(screen.getByRole('button', { name: 'IMPORTER 1 DANS « Tournée 22 »' })).not.toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: 'IMPORTER 1 DANS « Tournée 22 »' }));
-    expect(await screen.findByText(/1 destinataire importé dans « Tournée 22 », 1 doublon ignoré/)).not.toBeNull();
+    fireEvent.click(await boutonImport(1));
+    expect(await screen.findByText('Destinataires ajoutés : 1')).not.toBeNull();
+    expect(screen.getByText('Doublons ignorés : 1')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'TERMINER' }));
+    await screen.findByText('DUPONT');
     // Tournée active inchangée (A) et jamais modifiée.
     expect(screen.queryByText('NOUVEAU')).toBeNull();
     const brut = await lireBrut('persons');
@@ -127,7 +133,7 @@ describe('Import : tournée de destination obligatoire', () => {
     fireEvent.change(nom, { target: { value: 'tournee 22' } });
     expect(screen.getByText(/Une tournée porte déjà ce nom/)).not.toBeNull();
     fireEvent.change(nom, { target: { value: 'Tournée 23' } });
-    const bouton = (await screen.findByRole('button', { name: 'IMPORTER 2 DANS « Tournée 23 »' })) as HTMLButtonElement;
+    const bouton = (await boutonImport(2)) as HTMLButtonElement;
     expect(bouton.disabled).toBe(false);
 
     fireEvent.click(screen.getByRole('button', { name: 'ANNULER' }));
@@ -137,8 +143,8 @@ describe('Import : tournée de destination obligatoire', () => {
     await screen.findByText('Doublons dans « Tournée principale » : 0');
     fireEvent.change(destination(), { target: { value: '__nouvelle__' } });
     fireEvent.change(screen.getByLabelText(/Nom de la nouvelle tournée/), { target: { value: 'Tournée 23' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'IMPORTER 2 DANS « Tournée 23 »' }));
-    expect(await screen.findByText(/2 destinataires importés dans « Tournée 23 » \(nouvelle tournée\)/)).not.toBeNull();
+    fireEvent.click(await boutonImport(2));
+    expect(await screen.findByText(/« Tournée 23 » \(nouvelle tournée\)/)).not.toBeNull();
     const t23 = (await listTournees()).find((t) => t.nom === 'Tournée 23')!;
     expect((await lireBrut('persons')).filter((p) => p.tourneeId === t23.id)).toHaveLength(2);
   });
@@ -148,6 +154,80 @@ describe('Import : tournée de destination obligatoire', () => {
     choisirFichier('{"format":"tri-courrier-sauvegarde-complete"}', 'sauvegarde.json');
     expect(await screen.findByText(/utilisez « Restaurer une sauvegarde »/)).not.toBeNull();
   });
+});
+
+describe('Import de plusieurs fichiers', () => {
+  const F1 = json(
+    { nom: 'UN', adresse: '1 Rue Neuve', colonne: 3 },
+    { nom: 'VOISIN', adresse: '1 Rue Neuve', colonne: 3 }, // même boîte : pas un doublon
+    { nom: 'SANS', adresse: '2 Rue Neuve' },
+    { nom: 'DUPONT', adresse: '3 rue alpha' }, // déjà dans la destination
+  );
+  const F2 = json({ nom: 'un', adresse: '1 RUE NEUVE', colonne: 9 }, { nom: 'DURAND', adresse: '8 Rue Bravo' }, { nom: '', adresse: 'X' });
+
+  it('aperçu global, fichiers invalides isolés, ajout et retrait, import unique malgré des appuis répétés, cloisonnement', async () => {
+    await ouvrirBase();
+    const avantB = (await lireBrut('persons')).filter((p) => p.tourneeId === B);
+    choisirFichiers([F1, 'f1.json'], ['{oups', 'casse.json'], ['{"format":"tri-courrier-sauvegarde-complete"}', 'sauvegarde.json']);
+    await boutonImport(3);
+    expect(within(screen.getByRole('group', { name: 'casse.json' })).getByText(/illisible/)).not.toBeNull();
+    expect(within(screen.getByRole('group', { name: 'sauvegarde.json' })).getByText(/Restaurer une sauvegarde/)).not.toBeNull();
+
+    choisirFichiers([F2, 'f2.json'], [json({ nom: 'RETIRE', adresse: '7 Rue Neuve' }), 'f3.json']);
+    await boutonImport(5);
+    fireEvent.click(screen.getByRole('button', { name: 'Retirer f3.json' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retirer sauvegarde.json' }));
+    await boutonImport(4);
+    for (const t of [
+      'Tournée de destination : Tournée principale',
+      'Fichiers sélectionnés : 3',
+      'Adresses différentes : 5',
+      'Destinataires détectés : 7',
+      'Destinataires valides : 4',
+      'Doublons dans « Tournée principale » ou entre fichiers : 2',
+      'Destinataires invalides : 1',
+    ]) expect(screen.getByText(t)).not.toBeNull();
+
+    fireEvent.click(await boutonImport(4));
+    const confirmer = screen.getByRole('button', { name: 'IMPORTER' });
+    act(() => {
+      confirmer.click();
+      confirmer.click();
+    });
+    for (const t of ['Fichiers traités : 2', 'Fichiers non importés (illisibles) : 1', 'Destinataires ajoutés : 4', 'Doublons ignorés : 2', 'Destinataires non importés (invalides) : 1', 'Nouvelles rues créées : 2'])
+      expect(await screen.findByText(t)).not.toBeNull();
+    const brut = await lireBrut('persons');
+    expect(brut.filter((p) => p.tourneeId === A).map((p) => p.nom).sort()).toEqual(['DUPONT', 'DURAND', 'SANS', 'UN', 'VOISIN']);
+    expect(brut.find((p) => p.nom === 'SANS')).toMatchObject({ colonne: null, panneau: null, logement: null });
+    expect(brut.filter((p) => p.tourneeId === B)).toEqual(avantB);
+    fireEvent.click(screen.getByRole('button', { name: 'TERMINER' }));
+    expect(await screen.findByText('VOISIN')).not.toBeNull(); // base locale à jour
+  });
+
+  it('tout retirer : plus rien à importer, une nouvelle sélection reste possible', async () => {
+    await ouvrirBase();
+    choisirFichiers([F1, 'f1.json'], [F2, 'f2.json']);
+    await boutonImport(4);
+    fireEvent.click(screen.getByRole('button', { name: 'Tout retirer' }));
+    expect(((await boutonImport(0)) as HTMLButtonElement).disabled).toBe(true);
+    choisirFichier(F1, 'f1.json');
+    await boutonImport(3);
+  });
+
+  it('volumineux : 30 fichiers, 3 000 destinataires en une opération', async () => {
+    await ouvrirBase();
+    choisirFichiers(
+      ...Array.from({ length: 30 }, (_, f): [string, string] => [
+        json(...Array.from({ length: 100 }, (_, i) => ({ nom: `N${f}X${i}`, adresse: `${i + 1} Rue Volume ${f}` }))),
+        `v${f}.json`,
+      ]),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'IMPORTER LES DESTINATAIRES (3000)' }, { timeout: 15000 }));
+    fireEvent.click(screen.getByRole('button', { name: 'IMPORTER' }));
+    expect(await screen.findByRole('progressbar', { name: 'Import en cours :' })).not.toBeNull();
+    expect(await screen.findByText('Destinataires ajoutés : 3000', {}, { timeout: 40000 })).not.toBeNull();
+    expect(await lireBrut('persons')).toHaveLength(3002);
+  }, 70000);
 });
 
 describe('Exports de la tournée active', () => {

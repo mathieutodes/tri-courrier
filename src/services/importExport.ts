@@ -386,7 +386,47 @@ export async function lireFichierImport(file: File): Promise<FichierImport> {
  * rien n'est lu ni écrit.
  */
 export function construireApercu(fichier: FichierImport, existants: Person[]): ImportPreview {
-  const seen = new Set<string>(existants.map((p) => cleDoublon(p.nom, p.prenom, p.adresse)));
+  return apercuFichier(fichier, new Set(existants.map((p) => cleDoublon(p.nom, p.prenom, p.adresse))));
+}
+
+export interface ApercuGlobal {
+  /** Aperçu de chaque fichier, dans l'ordre reçu. */
+  parFichier: ImportPreview[];
+  total: number;
+  validCount: number;
+  invalidCount: number;
+  duplicateCount: number;
+  nbAdresses: number;
+  toImport: PersonInput[];
+  ruesSupplementaires: string[];
+}
+
+/**
+ * Aperçu d'un import de PLUSIEURS fichiers vers une même destination : mêmes
+ * règles que pour un seul, les doublons étant aussi recherchés d'un fichier à
+ * l'autre (le premier rencontré est gardé). L'emplacement n'intervient jamais.
+ */
+export function construireApercuGlobal(fichiers: FichierImport[], existants: Person[]): ApercuGlobal {
+  const vus = new Set(existants.map((p) => cleDoublon(p.nom, p.prenom, p.adresse)));
+  const parFichier = fichiers.map((f) => apercuFichier(f, vus));
+  const somme = (c: 'total' | 'validCount' | 'invalidCount' | 'duplicateCount') =>
+    parFichier.reduce((n, a) => n + a[c], 0);
+  const adresses = new Set(parFichier.flatMap((a) => a.rows.map((r) => normalizeText(r.display.adresse))));
+  adresses.delete('');
+  return {
+    parFichier,
+    total: somme('total'),
+    validCount: somme('validCount'),
+    invalidCount: somme('invalidCount'),
+    duplicateCount: somme('duplicateCount'),
+    nbAdresses: adresses.size,
+    toImport: parFichier.flatMap((a) => a.toImport),
+    ruesSupplementaires: parFichier.flatMap((a) => a.ruesSupplementaires),
+  };
+}
+
+/** `seen` : clés déjà présentes (destination, fichiers précédents), complété au passage. */
+function apercuFichier(fichier: FichierImport, seen: Set<string>): ImportPreview {
   const rows: ImportRow[] = [];
   const toImport: PersonInput[] = [];
 

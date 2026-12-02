@@ -590,7 +590,8 @@ async function ajouterEnResolvantLesRues(
   tourneeId: string,
   inputs: PersonInput[],
   ruesSupplementaires: string[] = [],
-): Promise<{ count: number; ruesCreated: number }> {
+  onProgres?: (faits: number, total: number) => void,
+): Promise<{ count: number; ruesCreated: number; ids: string[] }> {
   const rueStore = tx.objectStore('rues');
   const personStore = tx.objectStore('persons');
 
@@ -637,13 +638,17 @@ async function ajouterEnResolvantLesRues(
     resolved[index] = { ...resolved[index], numeroRue, rueId: rue.id };
   }
 
+  const ids: string[] = [];
   for (const input of resolved) {
     exigerMemeTournee(input as { tourneeId?: string }, tourneeId);
     await verifierRue(tx, tourneeId, input.rueId);
-    await personStore.put(toStored({ ...input, id: newId(), tourneeId }, tourneeId));
+    const id = newId();
+    await personStore.put(toStored({ ...input, id, tourneeId }, tourneeId));
+    ids.push(id);
+    if (ids.length % 50 === 0) onProgres?.(ids.length, resolved.length);
   }
 
-  return { count: resolved.length, ruesCreated: toCreate.size };
+  return { count: resolved.length, ruesCreated: toCreate.size, ids };
 }
 
 /**
@@ -675,6 +680,8 @@ export interface ResultatImport {
   /** Doublons découverts AU MOMENT de la confirmation (données changées depuis l'aperçu). */
   doublonsIgnores: number;
   tourneeCreee: boolean;
+  /** Identifiants des destinataires ajoutés (suivi de leur synchronisation). */
+  ids: string[];
 }
 
 /**
@@ -690,6 +697,7 @@ export async function importerDansTournee(
   destination: DestinationImport,
   inputs: PersonInput[],
   ruesSupplementaires: string[] = [],
+  onProgres?: (faits: number, total: number) => void,
 ): Promise<ResultatImport> {
   exigerEcrituresAutorisees();
   if (destination.kind === 'existante') exigerIdTournee(destination.tourneeId);
@@ -724,16 +732,17 @@ export async function importerDansTournee(
       aAjouter.push(input);
     }
 
-    const { count, ruesCreated } = await ajouterEnResolvantLesRues(
+    const { count, ruesCreated, ids } = await ajouterEnResolvantLesRues(
       tx,
       tourneeId,
       aAjouter,
       ruesSupplementaires,
+      onProgres,
     );
     if (__migrationTestHooks.failDuringImport) {
       throw new Error('Panne simulée pendant l’import');
     }
-    return { tourneeId, count, ruesCreated, doublonsIgnores, tourneeCreee: destination.kind === 'nouvelle' };
+    return { tourneeId, count, ruesCreated, doublonsIgnores, tourneeCreee: destination.kind === 'nouvelle', ids };
   });
 }
 

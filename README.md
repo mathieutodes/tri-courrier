@@ -34,7 +34,8 @@ Depuis l'écran principal, toucher **Base de données** (en bas).
   indépendants.
 - **MODIFIER** / **SUPPRIMER** chaque personne (la suppression demande une
   confirmation).
-- **IMPORTER UNE BASE** : fichier CSV au format
+- **IMPORTER** (ADMIN) : un ou plusieurs fichiers à la fois (JSON, CSV, Excel), vers
+  une seule tournée de destination. CSV au format
   `nom,prenom,adresse,colonne,panneau`. Un aperçu indique les lignes valides,
   invalides et les doublons avant de confirmer.
   Colonnes facultatives : `logement`, `emplacement` (texte sans champ désigné :
