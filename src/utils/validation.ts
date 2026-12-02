@@ -1,8 +1,11 @@
-import { MAX_COLONNE, MIN_COLONNE, type PersonInput } from '../types/person';
+import type { PersonInput } from '../types/person';
 import type { Rue } from '../types/rue';
 import { buildAdresse } from './adresse';
+import { validerEmplacement } from './emplacement';
 import { cleanStored } from './normalizeText';
 import { parseCivilDate, validateReexpeditionPeriode } from './reexpedition';
+
+export { parseColonne, parseLogement, parsePanneau } from './emplacement';
 
 // ---------- Champs CSV (import) ----------
 
@@ -30,17 +33,11 @@ export interface ValidationResult {
 
 // ---------- Champs du formulaire personne (numéro + rue) ----------
 
-/**
- * `mode` détermine quelle paire de champs le formulaire manuel utilise pour
- * la localisation : soit `colonne` (+ panneau facultatif), soit `logement`
- * (+ panneau obligatoire). L'interface n'autorise jamais les deux à la fois.
- */
 export interface RawPersonForm {
   nom: string;
   prenom: string;
   numero: string;
   rueId: string;
-  mode: 'colonne' | 'logement';
   colonne: string;
   panneau: string;
   logement: string;
@@ -66,26 +63,6 @@ export interface PersonFormResult {
 
 // ---------- Parseurs unitaires ----------
 
-/** Colonne : entier compris entre 1 et 16. `null` si invalide (ou vide). */
-export function parseColonne(raw: string): number | null {
-  const trimmed = raw.trim();
-  if (trimmed === '') return null;
-  if (!/^\d+$/.test(trimmed)) return null;
-  const n = Number(trimmed);
-  if (!Number.isInteger(n) || n < MIN_COLONNE || n > MAX_COLONNE) return null;
-  return n;
-}
-
-/** Panneau : facultatif ; si renseigné, entier positif (>= 1). */
-export function parsePanneau(raw: string): { ok: boolean; value: number | null } {
-  const trimmed = raw.trim();
-  if (trimmed === '') return { ok: true, value: null };
-  if (!/^\d+$/.test(trimmed)) return { ok: false, value: null };
-  const n = Number(trimmed);
-  if (!Number.isInteger(n) || n < 1) return { ok: false, value: null };
-  return { ok: true, value: n };
-}
-
 /**
  * Numéro de rue : entier STRICTEMENT positif, chiffres uniquement.
  * Pas de « bis », « ter », « A », « B »… `null` si invalide.
@@ -97,16 +74,6 @@ export function parseNumero(raw: string): number | null {
   const n = Number(trimmed);
   if (!Number.isInteger(n) || n < 1) return null;
   return n;
-}
-
-/**
- * Numéro de logement : texte court FACULTATIF (ex. "314", "12", "A12", "12B").
- * Un nombre n'est pas imposé afin de supporter des repères alphanumériques.
- * Espaces superflus normalisés. `null` si vide.
- */
-export function parseLogement(raw: string): string | null {
-  const trimmed = cleanStored(raw ?? '');
-  return trimmed === '' ? null : trimmed;
 }
 
 /** Valeurs CSV reconnues comme "vrai" pour `reexpedition` (casse/espaces ignorés). */
@@ -134,29 +101,6 @@ export function parseRemarque(raw: string | undefined): string | null {
   return trimmed === '' ? null : trimmed;
 }
 
-/**
- * Règle de localisation minimale, commune au CSV et au formulaire manuel :
- * - colonne seule                -> OK
- * - panneau + colonne            -> OK
- * - panneau + logement           -> OK
- * - ni colonne ni logement       -> refusé
- * - logement renseigné sans panneau -> refusé
- * Renvoie un message d'erreur, ou `null` si la localisation est exploitable.
- */
-function localisationError(
-  colonne: number | null,
-  logement: string | null,
-  panneau: number | null,
-): string | null {
-  if (colonne === null && logement === null) {
-    return 'Indiquez une colonne, ou un panneau accompagné d’un numéro de logement.';
-  }
-  if (logement !== null && panneau === null) {
-    return 'Le panneau est obligatoire lorsqu’un numéro de logement est renseigné.';
-  }
-  return null;
-}
-
 // ---------- Validation CSV (adresse libre) ----------
 
 /** Valide une ligne CSV. L'adresse reste une chaîne libre (compatibilité). */
@@ -169,34 +113,8 @@ export function validatePerson(fields: RawPersonFields): ValidationResult {
   const adresse = cleanStored(fields.adresse);
   if (adresse === '') errors.adresse = "L'adresse est obligatoire.";
 
-  // Colonne désormais FACULTATIVE : vide -> null ; renseignée mais hors 1..16 -> erreur.
-  const colonneRaw = fields.colonne.trim();
-  let colonne: number | null = null;
-  if (colonneRaw !== '') {
-    colonne = parseColonne(fields.colonne);
-    if (colonne === null) {
-      errors.colonne = `La colonne doit être un entier compris entre ${MIN_COLONNE} et ${MAX_COLONNE}.`;
-    }
-  }
-
-  const panneau = parsePanneau(fields.panneau);
-  if (!panneau.ok) errors.panneau = 'Le panneau doit être un entier positif.';
-
-  const logement = parseLogement(fields.logement);
-
-  // N'évalue la règle de localisation que si colonne/panneau sont déjà
-  // syntaxiquement valides (sinon on laisserait une erreur plus précise
-  // être masquée par un message générique).
-  if (!errors.colonne && !errors.panneau) {
-    const locErr = localisationError(colonne, logement, panneau.value);
-    if (locErr) {
-      if (logement !== null && panneau.value === null) {
-        errors.panneau = locErr;
-      } else {
-        errors.colonne = locErr;
-      }
-    }
-  }
+  const emplacement = validerEmplacement(fields);
+  Object.assign(errors, emplacement.erreurs);
 
   const prenomClean = cleanStored(fields.prenom);
   const prenom = prenomClean === '' ? null : prenomClean;
@@ -221,9 +139,7 @@ export function validatePerson(fields: RawPersonFields): ValidationResult {
       adresse,
       numeroRue: null,
       rueId: null,
-      colonne,
-      panneau: panneau.value,
-      logement,
+      ...emplacement.valeur,
       reexpedition,
       reexpeditionDebut: periode.debut,
       reexpeditionFin: periode.fin,
@@ -246,7 +162,7 @@ export interface LegacyAddress {
 
 /**
  * Valide le formulaire Ajouter / Modifier une personne (numéro + rue, puis
- * localisation selon `fields.mode`).
+ * emplacement : voir `validerEmplacement`).
  *
  * `legacyAddress`, fourni UNIQUEMENT en modification d'une fiche existante
  * dont l'utilisateur n'a pas lui-même touché Numéro/Rue (voir `PersonForm`) :
@@ -269,28 +185,8 @@ export function validatePersonForm(
   const nom = cleanStored(fields.nom);
   if (nom === '') errors.nom = 'Le nom est obligatoire.';
 
-  const panneau = parsePanneau(fields.panneau);
-  if (!panneau.ok) errors.panneau = 'Le panneau doit être un entier positif.';
-
-  // Le formulaire manuel impose l'UN ou l'AUTRE : jamais colonne + logement
-  // en même temps (l'interface ne montre que les champs du mode actif).
-  let colonne: number | null = null;
-  let logement: string | null = null;
-
-  if (fields.mode === 'colonne') {
-    colonne = parseColonne(fields.colonne);
-    if (colonne === null) {
-      errors.colonne = `La colonne doit être un entier compris entre ${MIN_COLONNE} et ${MAX_COLONNE}.`;
-    }
-  } else {
-    logement = parseLogement(fields.logement);
-    if (logement === null) {
-      errors.logement = 'Le numéro de logement est obligatoire.';
-    }
-    if (panneau.ok && panneau.value === null) {
-      errors.panneau = 'Le panneau est obligatoire lorsqu’un numéro de logement est renseigné.';
-    }
-  }
+  const emplacement = validerEmplacement(fields);
+  Object.assign(errors, emplacement.erreurs);
 
   const prenomClean = cleanStored(fields.prenom);
   const prenom = prenomClean === '' ? null : prenomClean;
@@ -351,9 +247,7 @@ export function validatePersonForm(
       adresse,
       numeroRue,
       rueId,
-      colonne,
-      panneau: panneau.value,
-      logement,
+      ...emplacement.valeur,
       reexpedition: fields.reexpedition,
       reexpeditionDebut,
       reexpeditionFin,

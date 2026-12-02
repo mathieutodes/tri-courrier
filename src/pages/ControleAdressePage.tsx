@@ -23,9 +23,10 @@ import {
 } from '../services/controle';
 import { dateFr } from '../services/exportListes';
 import type { Person } from '../types/person';
+import { validerEmplacement } from '../utils/emplacement';
 import { BackIcon, ExportIcon, PlusIcon } from '../components/icons';
 
-function emplacementTexte(v: { panneau: number | null; colonne: number | null; logement: string | null }): string {
+function emplacementTexte(v: EmplacementSaisi): string {
   const parts = [
     v.panneau !== null ? `Panneau ${v.panneau}` : null,
     v.colonne !== null ? `Colonne ${v.colonne}` : null,
@@ -380,19 +381,19 @@ export default function ControleAdressePage({ cle }: { cle: string }) {
   );
 }
 
-function versNombre(v: string): number | null {
-  const n = Number.parseInt(v, 10);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-/** Panneau / colonne / logement saisis ; message si la saisie est invalide. */
-function lireEmplacement(panneau: string, colonne: string, logement: string): EmplacementSaisi | string {
-  const col = versNombre(colonne);
-  if (colonne.trim() !== '' && (col === null || col > 16)) return 'La colonne doit être un nombre de 1 à 16.';
-  if (col === null && logement.trim() === '' && versNombre(panneau) === null) {
-    return 'Indiquez au moins une colonne, un panneau ou un logement.';
+/**
+ * Emplacement saisi ; message si la saisie est invalide. Un emplacement déjà
+ * enregistré et non touché (`actuel`) est repris tel quel.
+ */
+function lireEmplacement(saisie: ReturnType<typeof enTexte>, actuel: EmplacementSaisi | null): EmplacementSaisi | string {
+  if (actuel) {
+    const a = enTexte(actuel);
+    if (a.panneau === saisie.panneau && a.colonne === saisie.colonne && a.logement === saisie.logement) {
+      return { panneau: actuel.panneau, colonne: actuel.colonne, logement: actuel.logement };
+    }
   }
-  return { panneau: versNombre(panneau), colonne: col, logement: logement.trim() === '' ? null : logement.trim() };
+  const { erreurs, valeur } = validerEmplacement(saisie);
+  return erreurs.colonne ?? erreurs.panneau ?? valeur;
 }
 
 function ChampsEmplacement({
@@ -409,7 +410,8 @@ function ChampsEmplacement({
           <span className="field-label">{{ panneau: 'Panneau', colonne: 'Colonne', logement: 'Logement' }[champ]}</span>
           <input
             className="input"
-            inputMode={champ === 'logement' ? undefined : 'numeric'}
+            inputMode={champ === 'colonne' ? 'numeric' : undefined}
+            autoCapitalize={champ === 'panneau' ? 'characters' : undefined}
             value={valeur[champ]}
             onChange={(e) => onChange({ ...valeur, [champ]: e.target.value })}
           />
@@ -450,7 +452,7 @@ function ApercuFusion({
   const occupants = [...a.occupants, ...b.occupants].sort(comparerNoms);
 
   function valider() {
-    const e = identiques || choix === 'b' ? b : choix === 'a' ? a : lireEmplacement(autre.panneau, autre.colonne, autre.logement);
+    const e = identiques || choix === 'b' ? b : choix === 'a' ? a : lireEmplacement(autre, null);
     if (typeof e === 'string') setErreur(e);
     else onFusionner(e);
   }
@@ -546,7 +548,7 @@ function DetacherOccupant({
           className="btn btn-primary"
           disabled={busy}
           onClick={() => {
-            const e = lireEmplacement(lieu.panneau, lieu.colonne, lieu.logement);
+            const e = lireEmplacement(lieu, vue);
             if (typeof e === 'string') setErreur(e);
             else onDetacher(e);
           }}
@@ -589,7 +591,7 @@ function EditionBoite({
   }
 
   function valider() {
-    const emplacement = lireEmplacement(panneau, colonne, logement);
+    const emplacement = lireEmplacement({ panneau, colonne, logement }, vue);
     if (typeof emplacement === 'string') {
       setErreur(emplacement);
       return;
@@ -636,7 +638,7 @@ function EditionBoite({
       <div className="emplacement-champs">
         <label className="field">
           <span className="field-label">Panneau</span>
-          <input className="input" inputMode="numeric" value={panneau} onChange={(e) => setPanneau(e.target.value)} />
+          <input className="input" autoCapitalize="characters" value={panneau} onChange={(e) => setPanneau(e.target.value)} />
         </label>
         <label className="field">
           <span className="field-label">Colonne</span>

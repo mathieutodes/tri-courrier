@@ -4,7 +4,8 @@ import { canonicalJSON, empreinte } from '../db/integrity';
 import type { Boite, EtatBoite } from '../types/boite';
 import { empreinteDonnees, trierDonnees as trier } from '../db/empreintes';
 import { LONGUEUR_MAX_NOM_TOURNEE } from '../types/tournee';
-import { MAX_COLONNE, MIN_COLONNE } from '../types/person';
+import { MAX_COLONNE, MIN_COLONNE, type Panneau } from '../types/person';
+import { estPanneauValide } from '../utils/emplacement';
 import { cleanStored, normalizeText } from '../utils/normalizeText';
 import { cleDoublon } from '../utils/doublons';
 import { isValidCivilDate } from '../utils/reexpedition';
@@ -219,7 +220,7 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
       p.colonne === null || (entier(p.colonne) && p.colonne >= MIN_COLONNE && p.colonne <= MAX_COLONNE),
       'colonne invalide.',
     );
-    exiger(p.panneau === null || (entier(p.panneau) && p.panneau >= 1), 'panneau invalide.');
+    exiger(estPanneauValide(p.panneau), 'panneau invalide.');
     exiger(texteOuNull(p.logement), 'logement invalide.');
     exiger(typeof p.reexpedition === 'boolean', 'réexpédition invalide.');
     exiger(p.reexpeditionDebut === null || isValidCivilDate(p.reexpeditionDebut), 'date de début de réexpédition invalide.');
@@ -240,8 +241,8 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
         return void err('associé à une rue d’une autre tournée.');
       }
     }
-    if (p.colonne === null && (p.logement === null || p.panneau === null)) {
-      avertissements.push(`Destinataire ${nomAff} : localisation incomplète (ni colonne, ni panneau + logement).`);
+    if (p.colonne === null && p.logement === null) {
+      avertissements.push(`Destinataire ${nomAff} : localisation incomplète (ni colonne, ni logement).`);
     }
     const cle = `${String(p.tourneeId)}|${cleDoublon(p.nom as string, p.prenom as string | null, p.adresse as string)}`;
     cles.set(cle, (cles.get(cle) ?? 0) + 1);
@@ -256,7 +257,7 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
       numeroRue: p.numeroRue as number | null,
       rueId,
       colonne: p.colonne as number | null,
-      panneau: p.panneau as number | null,
+      panneau: p.panneau as Panneau | null,
       logement: p.logement as string | null,
       reexpedition: p.reexpedition as boolean,
       reexpeditionDebut: debut,
@@ -283,7 +284,7 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
       typeof b.adresse === 'string' && b.adresse.trim() !== '' ? null : 'adresse manquante',
       b.numeroRue === null || (entier(b.numeroRue) && b.numeroRue >= 1) ? null : 'numéro de rue invalide',
       texteOuNull(b.rueId) ? null : 'référence de rue invalide',
-      b.panneau === null || (entier(b.panneau) && b.panneau >= 1) ? null : 'panneau invalide',
+      estPanneauValide(b.panneau) ? null : 'panneau invalide',
       b.colonne === null || (entier(b.colonne) && b.colonne >= MIN_COLONNE && b.colonne <= MAX_COLONNE) ? null : 'colonne invalide',
       texteOuNull(b.logement) ? null : 'logement invalide',
       ETATS.includes(b.etat as EtatBoite) ? null : 'état de vérification invalide',
@@ -306,7 +307,7 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
       adresse: b.adresse as string,
       numeroRue: b.numeroRue as number | null,
       rueId,
-      panneau: b.panneau as number | null,
+      panneau: b.panneau as Panneau | null,
       colonne: b.colonne as number | null,
       logement: b.logement as string | null,
       etat: b.etat as EtatBoite,

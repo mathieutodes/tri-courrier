@@ -1181,6 +1181,23 @@ body {
   white-space: nowrap;
 }
 
+/* PANNEAU + COLONNE + LOGEMENT ensemble : même carte, valeurs resserrées. */
+.result-card-figures-3 {
+  gap: clamp(5px, 2vw, var(--s-4));
+}
+
+.result-card-figures-3 .rfig-label {
+  font-size: clamp(0.58rem, 2.6vw, 0.9rem);
+}
+
+.result-card-figures-3 .rfig-num {
+  font-size: clamp(1.6rem, 8.4vw, 2.6rem);
+}
+
+.result-card-figures-3 .rfig-num-logement {
+  font-size: clamp(1.2rem, 6.2vw, 2rem);
+}
+
 /* Séparation verticale TRÈS discrète entre PANNEAU et COLONNE/LOGEMENT :
    neutre, jamais teintée de la couleur de colonne (elle doit rester
    secondaire, un simple repère structurel). Hauteur alignée sur le contenu

@@ -1,3 +1,9 @@
+/**
+ * Panneau : nombre (1, 2…) ou lettres majuscules (G, D, M…). Toujours
+ * facultatif. Forme unique garantie par `normaliserPanneau`.
+ */
+export type Panneau = number | string;
+
 export interface Person {
   id: string;
   /**
@@ -21,16 +27,16 @@ export interface Person {
   /** Référence vers une rue enregistrée. `null` pour les anciennes entrées / imports libres. */
   rueId: string | null;
   /**
-   * Colonne (1 à 16). Facultative depuis l'ajout de `logement` : une fiche
-   * localisée par PANNEAU + LOGEMENT n'a pas de colonne.
-   * Voir `src/utils/validation.ts` pour la règle de localisation minimale.
+   * Colonne (1 à 16), obligatoire pour toute nouvelle saisie (règle unique :
+   * `validerEmplacement`, src/utils/emplacement.ts). `null` sur d'anciennes
+   * fiches localisées par PANNEAU + LOGEMENT : conservées telles quelles.
    */
   colonne: number | null;
-  panneau: number | null;
+  panneau: Panneau | null;
   /**
    * Numéro de logement (ex. "314", "A12"). Texte libre plutôt qu'un nombre
-   * pour supporter des repères alphanumériques. Facultatif ; `null` pour
-   * toutes les fiches localisées par colonne (le cas très largement majoritaire).
+   * pour supporter des repères alphanumériques. Toujours facultatif,
+   * indépendamment du panneau.
    */
   logement: string | null;
   /**
@@ -76,7 +82,7 @@ export interface PersonInput {
   numeroRue: number | null;
   rueId: string | null;
   colonne: number | null;
-  panneau: number | null;
+  panneau: Panneau | null;
   logement: string | null;
   reexpedition: boolean;
   reexpeditionDebut?: string | null;

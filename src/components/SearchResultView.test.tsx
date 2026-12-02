@@ -93,6 +93,15 @@ describe('SearchResultView', () => {
     expect(screen.getByText('314')).not.toBeNull();
   });
 
+  it.each([null, 'G'])('colonne + logement (panneau %s) : le logement reste affiché', (panneau) => {
+    render(<SearchResultView person={person({ colonne: 5, panneau, logement: 'A12' })} onNewSearch={() => {}} />);
+    expect([...document.querySelectorAll('.rfig')].map((x) => x.textContent)).toEqual([
+      ...(panneau ? ['PANNEAUG'] : []),
+      'COLONNE5',
+      'LOGEMENTA12',
+    ]);
+  });
+
   it('affiche le nom complet et la navigation "‹ Recherche" en haut', () => {
     render(<SearchResultView person={person({ colonne: 5 })} onNewSearch={() => {}} />);
     expect(screen.getByText('DUPONT Jean')).not.toBeNull();

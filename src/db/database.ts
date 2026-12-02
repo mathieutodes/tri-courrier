@@ -10,6 +10,7 @@ import { DataLayerError } from './errors';
 import { comparerEnregistrements, verifierRelations } from './integrity';
 import { __migrationTestHooks } from './testHooks';
 import { cleDoublon } from '../utils/doublons';
+import { normaliserPanneau, type EmplacementSaisi } from '../utils/emplacement';
 import { rechercherDestinataires } from '../utils/recherche';
 import { empreinteDonnees, empreinteTournee, type DonneesCompletes } from './empreintes';
 import {
@@ -143,7 +144,7 @@ async function verifierRue<Mode extends IDBTransactionMode>(
 // ---------- Conversions ----------
 
 function toStored(person: Person, tourneeId: string): StoredPerson {
-  return { ...person, tourneeId, nomNormalise: normalizeText(person.nom) };
+  return { ...person, panneau: normaliserPanneau(person.panneau), tourneeId, nomNormalise: normalizeText(person.nom) };
 }
 
 /** Normalise une entrée stockée (y compris ancienne v1/v2 migrée) vers `Person`. */
@@ -157,7 +158,7 @@ function fromStored(stored: StoredPerson): Person {
     numeroRue: stored.numeroRue ?? null,
     rueId: stored.rueId ?? null,
     colonne: stored.colonne ?? null,
-    panneau: stored.panneau ?? null,
+    panneau: normaliserPanneau(stored.panneau),
     logement: stored.logement ?? null,
     reexpedition: stored.reexpedition ?? false,
     // Absentes des fiches antérieures -> `null` (réexpédition sans période).
@@ -447,7 +448,7 @@ export interface DeplacementOccupants {
   boitesEntieres: string[];
   /** Destinataires précis, avec la boîte où ils doivent se trouver (`null` : aucune). */
   occupants: { id: string; boiteId: string | null }[];
-  vers: { boiteId: string; panneau: number | null; colonne: number | null; logement: string | null };
+  vers: { boiteId: string } & EmplacementSaisi;
 }
 
 /**

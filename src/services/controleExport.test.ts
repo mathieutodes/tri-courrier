@@ -153,6 +153,28 @@ describe('Exports', () => {
   });
 });
 
+describe('Emplacements sans panneau ou à panneau alphabétique', () => {
+  it('ordre : 2, 10, D, G, sans panneau ; logement présent dans PDF et Excel', async () => {
+    const liste = [
+      p('SANS', { colonne: 3, logement: 'B77' }),
+      p('GAUCHE', { colonne: 1, panneau: 'G', logement: 'C88' }),
+      p('DROITE', { colonne: 1, panneau: 'D' }),
+      p('DIX', { colonne: 1, panneau: 10 }),
+      p('DEUX', { colonne: 1, panneau: 2 }),
+    ];
+    expect(boitesDeLAdresse('8 rue des lilas', liste, []).map((v) => v.occupants[0].nom)).toEqual(['DEUX', 'DIX', 'DROITE', 'GAUCHE', 'SANS']);
+    const d = preparerExport('T', 'toutes', liste, [], []);
+    const pdf = await (await genererPdf(d)).text();
+    for (const v of ['(B77)', '(C88)', '(G)', '(D)']) expect(pdf).toContain(v);
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await (await genererExcel(d)).arrayBuffer());
+    const lignes = wb.getWorksheet('Liste complète')!.getRows(2, 5)!.map((r) => [1, 6, 7, 8].map((i) => r.getCell(i).value || null));
+    expect(lignes).toContainEqual(['SANS', null, 3, 'B77']);
+    expect(lignes).toContainEqual(['GAUCHE', 'G', 1, 'C88']);
+  });
+});
+
 describe('PDF : annuaire alphabétique compact', () => {
   const prenoms = ['Léa', 'Jean', 'Hugo', 'Marie', 'Paul', 'Lucas', 'Julie', 'Zoé'];
   const nomsBase = ['ANDRÉ', 'ARNAUD', 'BERNARD', 'BLANC', 'BONNET', 'CHEVALIER', 'DAVID', 'DUBOIS', 'DUPONT', 'DURAND',

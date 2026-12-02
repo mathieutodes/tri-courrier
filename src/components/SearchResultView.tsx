@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { navigateToEditPerson } from '../App';
 import type { Person } from '../types/person';
 import { formatReexpeditionPeriode, isReexpeditionActive } from '../utils/reexpedition';
@@ -75,29 +75,26 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
 
   const hasPanneau = person.panneau !== null && person.panneau !== undefined;
   const hasColonne = person.colonne !== null && person.colonne !== undefined;
-  // La colonne reste prioritaire à l'affichage si — cas limite — une fiche
-  // avait les deux (la validation l'empêche normalement côté formulaire
-  // manuel ; un CSV externe malformé pourrait théoriquement le produire).
   const hasLogement =
-    !hasColonne &&
-    person.logement !== null &&
-    person.logement !== undefined &&
-    person.logement.trim() !== '';
+    person.logement !== null && person.logement !== undefined && person.logement.trim() !== '';
 
-  const secondaryLabel = hasColonne ? 'COLONNE' : hasLogement ? 'LOGEMENT' : null;
-  const secondaryValue = hasColonne
-    ? String(person.colonne)
-    : hasLogement
-      ? (person.logement as string)
-      : null;
+  // Chaque information présente est affichée, indépendamment des autres.
+  const figures = [
+    hasPanneau && {
+      libelle: 'PANNEAU',
+      valeur: String(person.panneau),
+      classe: ` rfig-num-neutral${String(person.panneau).length > 3 ? ' rfig-num-logement' : ''}`,
+    },
+    hasColonne && { libelle: 'COLONNE', valeur: String(person.colonne), classe: '' },
+    // Le logement est une chaîne libre (ex. "8407", "A12") : taille réduite dédiée.
+    hasLogement && { libelle: 'LOGEMENT', valeur: person.logement as string, classe: ' rfig-num-logement' },
+  ].filter((f) => f !== false);
 
   // Avec colonne : `--card-accent` est explicitement fixé au bleu iOS (voir
   // `COLONNE_ACCENT` en tête de fichier). Sans colonne (cas PANNEAU +
   // LOGEMENT), on n'injecte rien : la carte garde le fallback CSS global
   // (également bleu iOS désormais — voir :root) — aucune couleur inventée.
   const cardStyle = hasColonne ? ({ '--card-accent': COLONNE_ACCENT } as CSSProperties) : undefined;
-
-  const showPanneauFigure = hasPanneau && secondaryValue !== null;
 
   return (
     <div className="result">
@@ -167,33 +164,16 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
         <span className="avatar avatar-blue avatar-lg result-card-icon" aria-hidden="true">
           <MailboxIcon size={26} />
         </span>
-        <div className="result-card-figures">
-          {showPanneauFigure && (
-            <>
-              {/* PANNEAU : même typographie de libellé que COLONNE/LOGEMENT
-                  (voir `.rfig-label` — plus aucun modificateur par titre) et
-                  même bleu iOS pour le chiffre — plus de distinction "neutre
-                  vs accent" (voir design system). */}
+        <div className={`result-card-figures${figures.length === 3 ? ' result-card-figures-3' : ''}`}>
+          {figures.map((f, i) => (
+            <Fragment key={f.libelle}>
+              {i > 0 && <div className="rfig-divider" aria-hidden="true" />}
               <div className="rfig">
-                <span className="rfig-label">PANNEAU</span>
-                <span className="rfig-num rfig-num-neutral">{person.panneau}</span>
+                <span className="rfig-label">{f.libelle}</span>
+                <span className={`rfig-num${f.classe}`}>{f.valeur}</span>
               </div>
-              <div className="rfig-divider" aria-hidden="true" />
-            </>
-          )}
-          {secondaryValue !== null && (
-            <div className="rfig">
-              <span className="rfig-label">{secondaryLabel}</span>
-              {/* Le logement est une chaîne libre (peut atteindre 4 caractères
-                  et plus, ex. "8407", "A12") : taille réduite dédiée pour
-                  toujours tenir dans sa case, sans toucher à PANNEAU/COLONNE. */}
-              <span
-                className={`rfig-num${secondaryLabel === 'LOGEMENT' ? ' rfig-num-logement' : ''}`}
-              >
-                {secondaryValue}
-              </span>
-            </div>
-          )}
+            </Fragment>
+          ))}
         </div>
       </div>
 

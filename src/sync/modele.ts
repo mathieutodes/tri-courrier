@@ -4,6 +4,7 @@ import type { Boite, EtatBoite } from '../types/boite';
 import type { Person } from '../types/person';
 import type { Rue } from '../types/rue';
 import type { Tournee } from '../types/tournee';
+import { normaliserPanneau } from '../utils/emplacement';
 
 /**
  * Modèle de synchronisation partagé avec le serveur
@@ -91,7 +92,8 @@ const CHAMPS_DATE_HEURE = new Set(['verifie_le', 'controle_complet_le']);
 export function donneesSync(table: TableSync, ligne: Record<string, unknown>): Ligne {
   const out: Record<string, unknown> = {};
   for (const c of CHAMPS[table]) {
-    out[c] = table === 'boites' && CHAMPS_DATE_HEURE.has(c) ? dateIso(ligne[c]) : (ligne[c] ?? null);
+    if (c === 'panneau') out[c] = normaliserPanneau(ligne[c]);
+    else out[c] = table === 'boites' && CHAMPS_DATE_HEURE.has(c) ? dateIso(ligne[c]) : (ligne[c] ?? null);
   }
   return out as Ligne;
 }
@@ -203,7 +205,7 @@ export function boiteDepuisLigne(l: Record<string, unknown>): Boite {
     adresse: String(l.adresse ?? ''),
     numeroRue: (l.numero_rue as number | null) ?? null,
     rueId: (l.rue_id as string | null) ?? null,
-    panneau: (l.panneau as number | null) ?? null,
+    panneau: normaliserPanneau(l.panneau),
     colonne: (l.colonne as number | null) ?? null,
     logement: (l.logement as string | null) ?? null,
     etat,
@@ -234,7 +236,7 @@ export function destinataireDepuisLigne(l: Record<string, unknown>): Person & { 
     numeroRue: (l.numero_rue as number | null) ?? null,
     rueId: (l.rue_id as string | null) ?? null,
     colonne: (l.colonne as number | null) ?? null,
-    panneau: (l.panneau as number | null) ?? null,
+    panneau: normaliserPanneau(l.panneau),
     logement: (l.logement as string | null) ?? null,
     reexpedition: l.reexpedition === true,
     reexpeditionDebut: (l.reexpedition_debut as string | null) ?? null,

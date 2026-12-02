@@ -29,94 +29,40 @@ afterEach(() => {
 });
 
 describe('PersonForm', () => {
-  it('mode Colonne actif par défaut pour une nouvelle personne', () => {
-    render(<PersonForm rues={rues} onSubmit={() => {}} onCancel={() => {}} />);
-    expect(screen.getByRole('tab', { name: 'Colonne' }).getAttribute('aria-selected')).toBe(
-      'true',
-    );
-    expect(screen.getByLabelText(/colonne \*/i)).not.toBeNull();
-    expect(screen.queryByLabelText(/numéro de logement/i)).toBeNull();
-  });
-
-  it('bascule vers Panneau + Logement : le champ Colonne disparaît, Logement apparaît', () => {
-    render(<PersonForm rues={rues} onSubmit={() => {}} onCancel={() => {}} />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Panneau + Logement' }));
-
-    expect(screen.getByLabelText(/numéro de logement/i)).not.toBeNull();
-    expect(screen.queryByLabelText(/colonne \*/i)).toBeNull();
-  });
-
-  it('10. édition d’une personne PANNEAU + LOGEMENT : mode présélectionné et champs pré-remplis', () => {
-    render(
-      <PersonForm
-        initial={existingPerson({})}
-        rues={rues}
-        onSubmit={() => {}}
-        onCancel={() => {}}
-      />,
-    );
-
-    expect(
-      screen.getByRole('tab', { name: 'Panneau + Logement' }).getAttribute('aria-selected'),
-    ).toBe('true');
-    expect((screen.getByLabelText(/panneau \*/i) as HTMLInputElement).value).toBe('4');
+  it('colonne, panneau et logement saisissables ensemble ; fiche existante préremplie', () => {
+    render(<PersonForm initial={existingPerson({ colonne: 5, panneau: 'G' })} rues={rues} onSubmit={() => {}} onCancel={() => {}} />);
+    expect((screen.getByLabelText(/colonne \*/i) as HTMLInputElement).value).toBe('5');
+    expect((screen.getByLabelText(/^panneau/i) as HTMLInputElement).value).toBe('G');
     expect((screen.getByLabelText(/numéro de logement/i) as HTMLInputElement).value).toBe('314');
   });
 
-  it('10bis. soumet la modification avec colonne=null et le logement mis à jour', () => {
+  it('ancienne fiche sans colonne : modifiable sans toucher à l’emplacement ; nouvel emplacement → colonne exigée', () => {
     const onSubmit = vi.fn();
-    render(
-      <PersonForm
-        initial={existingPerson({})}
-        rues={rues}
-        onSubmit={onSubmit}
-        onCancel={() => {}}
-      />,
-    );
-
-    fireEvent.change(screen.getByLabelText(/numéro de logement/i), {
-      target: { value: '315' },
-    });
+    render(<PersonForm initial={existingPerson({})} rues={rues} onSubmit={onSubmit} onCancel={() => {}} />);
+    fireEvent.change(screen.getByLabelText(/remarque/i), { target: { value: 'Au fond' } });
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ remarque: 'Au fond', colonne: null, panneau: 4, logement: '314', rueId: 'r1' });
 
+    fireEvent.change(screen.getByLabelText(/numéro de logement/i), { target: { value: '315' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    const value = onSubmit.mock.calls[0][0];
-    expect(value.colonne).toBeNull();
-    expect(value.logement).toBe('315');
-    expect(value.panneau).toBe(4);
-    expect(value.rueId).toBe('r1');
+    expect(screen.getByText(/colonne est obligatoire/i)).not.toBeNull();
+    fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText(/^panneau/i), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
+    expect(onSubmit.mock.calls[1][0]).toMatchObject({ colonne: 3, panneau: null, logement: '315' });
   });
 
-  it('édition d’une personne « colonne uniquement » : mode Colonne présélectionné', () => {
-    render(
-      <PersonForm
-        initial={existingPerson({ colonne: 5, panneau: null, logement: null })}
-        rues={rues}
-        onSubmit={() => {}}
-        onCancel={() => {}}
-      />,
-    );
-
-    expect(screen.getByRole('tab', { name: 'Colonne' }).getAttribute('aria-selected')).toBe(
-      'true',
-    );
-    expect((screen.getByLabelText(/colonne \*/i) as HTMLInputElement).value).toBe('5');
-  });
-
-  it('mode Logement sans panneau : rejette et n’appelle pas onSubmit', () => {
+  it('ajout avec colonne et logement, sans panneau : accepté', () => {
     const onSubmit = vi.fn();
     render(<PersonForm rues={rues} onSubmit={onSubmit} onCancel={() => {}} />);
-
     fireEvent.change(screen.getByLabelText(/^nom/i), { target: { value: 'DUPONT' } });
     fireEvent.change(screen.getByLabelText(/numéro \*/i), { target: { value: '3' } });
     fireEvent.change(screen.getByLabelText(/^rue/i), { target: { value: 'r1' } });
-    fireEvent.click(screen.getByRole('tab', { name: 'Panneau + Logement' }));
+    fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '7' } });
     fireEvent.change(screen.getByLabelText(/numéro de logement/i), { target: { value: '314' } });
-    // panneau volontairement laissé vide
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
-
-    expect(onSubmit).not.toHaveBeenCalled();
-    expect(screen.getByText(/panneau est obligatoire/i)).not.toBeNull();
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ colonne: 7, panneau: null, logement: '314' });
   });
 
   it('nouvelle fiche : la case Réexpédition est décochée par défaut', () => {
@@ -733,21 +679,20 @@ describe('PersonForm', () => {
       expect(value.remarque).toBe('Interphone cassé');
     });
 
-    it('la validation existante fonctionne toujours (ex. panneau obligatoire avec logement)', () => {
+    it('la validation existante fonctionne toujours (ex. colonne obligatoire)', () => {
       const onSubmit = vi.fn();
       render(<PersonForm rues={rues} onSubmit={onSubmit} onCancel={() => {}} />);
 
       fireEvent.change(screen.getByLabelText(/^nom/i), { target: { value: 'DUPONT' } });
       fireEvent.change(screen.getByLabelText(/numéro \*/i), { target: { value: '3' } });
       fireEvent.change(screen.getByLabelText(/^rue/i), { target: { value: 'r1' } });
-      fireEvent.click(screen.getByRole('tab', { name: 'Panneau + Logement' }));
       fireEvent.change(screen.getByLabelText(/numéro de logement/i), { target: { value: '314' } });
-      // panneau volontairement laissé vide + une remarque saisie en même temps
+      // colonne volontairement laissée vide + une remarque saisie en même temps
       fireEvent.change(screen.getByLabelText(/remarque/i), { target: { value: 'Test' } });
       fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
 
       expect(onSubmit).not.toHaveBeenCalled();
-      expect(screen.getByText(/panneau est obligatoire/i)).not.toBeNull();
+      expect(screen.getByText(/colonne est obligatoire/i)).not.toBeNull();
     });
   });
 });

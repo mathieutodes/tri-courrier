@@ -138,4 +138,26 @@ describe('FUSIONNER AVEC', () => {
     expect(Object.values(await fiches()).map((p) => [p.boiteId, p.colonne])).toEqual([[y.id, 5], [y.id, 5]]);
     expect(localStorage.length).toBe(0);
   });
+
+  it('ÉDITER : panneau « G » et logement conservés ; ancien emplacement sans colonne gardé tel quel, nouvel emplacement → colonne exigée', async () => {
+    await semer('a1', 'ALPHA', { colonne: null, panneau: 2, logement: 'B7' });
+    render(<ControleAdressePage cle={CLE} />);
+    const ouvrir = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /ALPHA/ }));
+      fireEvent.click(bouton('ÉDITER'));
+    };
+    await ouvrir();
+    fireEvent.change(screen.getByLabelText('Prénom'), { target: { value: 'Zoé' } });
+    fireEvent.click(bouton('ENREGISTRER'));
+    await waitFor(async () => expect((await fiches()).a1).toMatchObject({ prenom: 'Zoé', colonne: null, panneau: 2, logement: 'B7' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await ouvrir();
+    fireEvent.change(screen.getByLabelText('Panneau'), { target: { value: 'g' } });
+    fireEvent.click(bouton('ENREGISTRER'));
+    expect(screen.getByRole('alert').textContent).toMatch(/colonne est obligatoire/);
+    fireEvent.change(screen.getByLabelText('Colonne'), { target: { value: '3' } });
+    fireEvent.click(bouton('ENREGISTRER'));
+    await waitFor(async () => expect((await fiches()).a1).toMatchObject({ colonne: 3, panneau: 'G', logement: 'B7' }));
+    await waitFor(async () => expect((await lireBoites(T))[0]).toMatchObject({ colonne: 3, panneau: 'G', logement: 'B7', etat: 'modifie' }));
+  });
 });

@@ -1,5 +1,6 @@
 import { loadEnv } from 'vite';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import migration0009 from '../../supabase/migrations/0009_panneau_alphabetique.sql?raw';
 import migration0008 from '../../supabase/migrations/0008_fusion_boites.sql?raw';
 import migration0006 from '../../supabase/migrations/0006_affectation_tournee.sql?raw';
 import { MOT_DE_PASSE_ADMIN_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
@@ -662,7 +663,7 @@ describe('Fusion de boîtes aux lettres', () => {
     expect(recree.statut).toBe('refuse-supprime');
     const tous = await occupants();
     expect(tous).toHaveLength(4);
-    for (const p of tous) expect(p).toMatchObject({ boite_id: Y, panneau: 2, colonne: 7, supprime_le: null });
+    for (const p of tous) expect(p).toMatchObject({ boite_id: Y, panneau: '2', colonne: 7, supprime_le: null });
     expect(tous[0].remarque).toBe('Gardée');
     // Fusion suivante : toujours un seul saut. Fusion inverse : sans effet.
     expect((await lot(FACTEUR, [fusion(Y, Z)]))[0].statut).toBe('applique');
@@ -692,6 +693,39 @@ describe('Fusion de boîtes aux lettres', () => {
     await expect(s.requeteClient(FACTEUR, 'select * from tri.fusions')).rejects.toThrow(/permission denied/);
     await s.rpc(TEL1, 'admin_supprimer_tournee_definitivement', [T1]);
     expect(await s.admin('select * from tri.fusions')).toEqual([]);
+  });
+});
+
+describe('Panneau numérique ou alphabétique, logement indépendant', () => {
+  it('valeurs acceptées et refusées ; nombre transmis comme nombre', async () => {
+    await preparerBase();
+    const r = await lot(FACTEUR, [
+      creerDest(destId(1), T1, { panneau: null, logement: '314' }),
+      creerDest(destId(2), T1, { panneau: 'G', logement: 'A12' }),
+      creerDest(destId(3), T1, { panneau: 2 }),
+      creerDest(destId(4), T1, { panneau: '0' }),
+      creerDest(destId(5), T1, { panneau: 'g-2' }),
+    ]);
+    expect(r.map((x) => x.statut)).toEqual(['applique', 'applique', 'applique', 'refuse', 'refuse']);
+    expect(r.slice(0, 3).map((x) => [x.ligne?.panneau, x.ligne?.logement])).toEqual([[null, '314'], ['G', 'A12'], [2, null]]);
+  });
+
+  it('migration 0009 sur un serveur ancien (entiers) : rejouable, aucune valeur ni version modifiée', async () => {
+    await preparerBase();
+    await lot(FACTEUR, [creerDest(destId(1), T1, { panneau: 76, colonne: null, logement: '9' }), creerDest(destId(2), T1)]);
+    for (const t of ['destinataires', 'boites']) {
+      await s.pg.exec(`alter table tri.${t} drop constraint ${t}_panneau_check;
+        alter table tri.${t} alter column panneau type integer using panneau::integer;
+        alter table tri.${t} add constraint ${t}_panneau_check check (panneau is null or panneau >= 1);`);
+    }
+    const photo = () => s.admin('select d::text from tri.destinataires d order by id');
+    const avant = await photo();
+    await s.pg.exec(migration0009);
+    await s.pg.exec(migration0009);
+    expect(await photo()).toEqual(avant);
+    const r = await lot(FACTEUR, [modifier('destinataires', destId(1), { colonne: null, panneau: 76, logement: '9' }, { colonne: 4, panneau: 'D', logement: '9' })]);
+    expect(r[0]).toMatchObject({ statut: 'applique', ligne: { colonne: 4, panneau: 'D', logement: '9' } });
+    await expect(s.requeteClient(FACTEUR, `select tri.ligne('destinataires', '${destId(1)}')`)).rejects.toThrow(/permission denied/);
   });
 });
 

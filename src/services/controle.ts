@@ -4,9 +4,12 @@ import { addPersonSynced, deletePersonSynced, deplacerOccupantsSynced, refreshPe
 import { enregistrerBoite, lireBoites, nouvelleBoite, remplacerBoites } from '../db/boiteStore';
 import { enregistrerRetrait, executerFusion } from '../sync/controleur';
 import type { Boite, EtatBoite } from '../types/boite';
-import type { Person, PersonInput } from '../types/person';
+import type { Panneau, Person, PersonInput } from '../types/person';
 import type { Rue } from '../types/rue';
+import type { EmplacementSaisi } from '../utils/emplacement';
 import { normalizeText } from '../utils/normalizeText';
+
+export type { EmplacementSaisi };
 
 /**
  * Contrôle des boîtes aux lettres PAR ADRESSE.
@@ -27,7 +30,7 @@ export interface BoiteVue {
   adresse: string;
   numeroRue: number | null;
   rueId: string | null;
-  panneau: number | null;
+  panneau: Panneau | null;
   colonne: number | null;
   logement: string | null;
   etat: EtatAffiche;
@@ -56,15 +59,17 @@ export function comparerNoms(a: { nom: string; prenom: string | null }, b: { nom
   return collateur.compare(a.nom, b.nom) || collateur.compare(a.prenom ?? '', b.prenom ?? '');
 }
 
-const vide = (v: number | null) => v === null || v === undefined;
+const vide = (v: Panneau | null) => v === null || v === undefined;
 
 /** Ordre PHYSIQUE : panneau, colonne, logement (croissants ; non renseignés à la fin). */
 export function comparerEmplacements(
-  a: { panneau: number | null; colonne: number | null; logement: string | null },
-  b: { panneau: number | null; colonne: number | null; logement: string | null },
+  a: EmplacementSaisi,
+  b: EmplacementSaisi,
 ): number {
   if (vide(a.panneau) !== vide(b.panneau)) return vide(a.panneau) ? 1 : -1;
-  if ((a.panneau ?? 0) !== (b.panneau ?? 0)) return (a.panneau ?? 0) - (b.panneau ?? 0);
+  // Panneaux numériques d'abord (2 avant 10), puis alphabétiques.
+  const ordrePanneau = collateur.compare(String(a.panneau ?? ''), String(b.panneau ?? ''));
+  if (ordrePanneau !== 0) return ordrePanneau;
   if (vide(a.colonne) !== vide(b.colonne)) return vide(a.colonne) ? 1 : -1;
   if ((a.colonne ?? 0) !== (b.colonne ?? 0)) return (a.colonne ?? 0) - (b.colonne ?? 0);
   const la = a.logement ?? '';
@@ -240,11 +245,6 @@ export interface OccupantSaisi {
   prenom: string;
 }
 
-export interface EmplacementSaisi {
-  panneau: number | null;
-  colonne: number | null;
-  logement: string | null;
-}
 
 function nettoyerNom(nom: string): string {
   return nom.trim().replace(/\s+/g, ' ').toLocaleUpperCase('fr');

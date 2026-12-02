@@ -54,16 +54,11 @@ function toRawForm(person: Person | undefined, rues: Rue[]): RawPersonForm {
     }
   }
 
-  // Colonne prioritaire si (cas limite) une fiche avait les deux.
-  const mode: 'colonne' | 'logement' =
-    person && person.colonne === null && person.logement !== null ? 'logement' : 'colonne';
-
   return {
     nom: person?.nom ?? '',
     prenom: person?.prenom ?? '',
     numero,
     rueId,
-    mode,
     colonne: person?.colonne != null ? String(person.colonne) : '',
     panneau: person && person.panneau !== null ? String(person.panneau) : '',
     logement: person?.logement ?? '',
@@ -172,7 +167,7 @@ export default function PersonForm({
   // validation normale (rue obligatoire) doit s'appliquer pleinement.
   const addressTouched = useRef(false);
 
-  function set<K extends Exclude<keyof RawPersonForm, 'mode' | 'reexpedition'>>(
+  function set<K extends Exclude<keyof RawPersonForm, 'reexpedition'>>(
     key: K,
     value: string,
   ) {
@@ -201,10 +196,6 @@ export default function PersonForm({
     }
   }
 
-  function setMode(mode: RawPersonForm['mode']) {
-    setFields((f) => ({ ...f, mode }));
-  }
-
   function setReexpedition(value: boolean) {
     setFields((f) => ({ ...f, reexpedition: value }));
   }
@@ -226,32 +217,29 @@ export default function PersonForm({
         )
       : null;
 
-  function emplacementTouche(): boolean {
-    const f = fields;
-    const i = champsInitiaux;
-    return (
-      f.numero !== i.numero ||
-      (f.rueId !== i.rueId && f.rueId !== initial?.rueId) ||
-      f.mode !== i.mode ||
-      f.panneau !== i.panneau ||
-      (f.mode === 'colonne' ? f.colonne !== i.colonne : f.logement !== i.logement)
-    );
-  }
+  const lieuTouche =
+    fields.colonne !== champsInitiaux.colonne ||
+    fields.panneau !== champsInitiaux.panneau ||
+    fields.logement !== champsInitiaux.logement;
+  const adresseTouchee =
+    fields.numero !== champsInitiaux.numero ||
+    (fields.rueId !== champsInitiaux.rueId && fields.rueId !== initial?.rueId);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    // Occupant d'une boîte aux lettres, emplacement non touché : repris mot
-    // pour mot. Une boîte peut combiner colonne ET logement, ou n'avoir qu'un
-    // panneau, ce que ce formulaire ne sait pas représenter : seuls les
-    // autres champs sont donc validés.
-    if (initial?.boiteId && !emplacementTouche()) {
-      const { adresse, numeroRue, rueId, colonne, panneau, logement } = initial;
-      const r = validatePersonForm(
-        { ...fields, rueId: '', mode: 'colonne', colonne: '1', panneau: '' },
-        rues,
-        { adresse, numeroRue, rueId },
-      );
-      if (r.valid && r.value) onSubmit({ ...r.value, colonne, panneau, logement });
+    // Fiche existante dont l'emplacement n'est pas touché : repris mot pour
+    // mot (une ancienne fiche sans colonne reste modifiable). Seuls les autres
+    // champs sont validés ; l'adresse aussi est reprise pour l'occupant d'une
+    // boîte aux lettres.
+    const lieuConserve =
+      initial && !lieuTouche
+        ? { colonne: initial.colonne, panneau: initial.panneau, logement: initial.logement }
+        : null;
+    const aValider = lieuConserve ? { ...fields, colonne: '1', panneau: '', logement: '' } : fields;
+    if (initial?.boiteId && lieuConserve && !adresseTouchee) {
+      const { adresse, numeroRue, rueId } = initial;
+      const r = validatePersonForm({ ...aValider, rueId: '' }, rues, { adresse, numeroRue, rueId });
+      if (r.valid && r.value) onSubmit({ ...r.value, ...lieuConserve });
       else setErrors(r.errors);
       return;
     }
@@ -272,12 +260,12 @@ export default function PersonForm({
           }
         : null;
 
-    const result = validatePersonForm(fields, rues, legacyAddress ?? unresolvedAddress);
+    const result = validatePersonForm(aValider, rues, legacyAddress ?? unresolvedAddress);
     if (!result.valid || !result.value) {
       setErrors(result.errors);
       return;
     }
-    onSubmit(result.value);
+    onSubmit({ ...result.value, ...lieuConserve });
   }
 
   return (
@@ -398,90 +386,44 @@ export default function PersonForm({
 
       <div className="form-card card">
         <span className="form-card-title">Boîte aux lettres</span>
-        <div className="field">
-          <span className="field-label">Localisation *</span>
-          <div className="mode-toggle" role="tablist" aria-label="Type de localisation">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={fields.mode === 'colonne'}
-              className={`mode-toggle-btn${fields.mode === 'colonne' ? ' active' : ''}`}
-              onClick={() => setMode('colonne')}
-            >
-              Colonne
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={fields.mode === 'logement'}
-              className={`mode-toggle-btn${fields.mode === 'logement' ? ' active' : ''}`}
-              onClick={() => setMode('logement')}
-            >
-              Panneau + Logement
-            </button>
-          </div>
-          <span className="field-hint">
-            Choisissez soit une colonne, soit un panneau accompagné d'un numéro de logement.
-          </span>
-        </div>
+        <label className="field">
+          <span className="field-label">Colonne * (1 à 16)</span>
+          <input
+            className="input"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={16}
+            value={fields.colonne}
+            onChange={(e) => set('colonne', e.target.value)}
+          />
+          {errors.colonne && <span className="field-error">{errors.colonne}</span>}
+        </label>
 
-        {fields.mode === 'colonne' ? (
-          <>
-            <label className="field">
-              <span className="field-label">Colonne * (1 à 16)</span>
-              <input
-                className="input"
-                type="number"
-                inputMode="numeric"
-                min={1}
-                max={16}
-                value={fields.colonne}
-                onChange={(e) => set('colonne', e.target.value)}
-              />
-              {errors.colonne && <span className="field-error">{errors.colonne}</span>}
-            </label>
+        <label className="field">
+          <span className="field-label">Panneau</span>
+          <input
+            className="input"
+            type="text"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            placeholder="ex. 2, G, D, M"
+            value={fields.panneau}
+            onChange={(e) => set('panneau', e.target.value)}
+          />
+          {errors.panneau && <span className="field-error">{errors.panneau}</span>}
+        </label>
 
-            <label className="field">
-              <span className="field-label">Panneau</span>
-              <input
-                className="input"
-                type="number"
-                inputMode="numeric"
-                min={1}
-                value={fields.panneau}
-                onChange={(e) => set('panneau', e.target.value)}
-              />
-              {errors.panneau && <span className="field-error">{errors.panneau}</span>}
-            </label>
-          </>
-        ) : (
-          <>
-            <label className="field">
-              <span className="field-label">Panneau *</span>
-              <input
-                className="input"
-                type="number"
-                inputMode="numeric"
-                min={1}
-                value={fields.panneau}
-                onChange={(e) => set('panneau', e.target.value)}
-              />
-              {errors.panneau && <span className="field-error">{errors.panneau}</span>}
-            </label>
-
-            <label className="field">
-              <span className="field-label">Numéro de logement *</span>
-              <input
-                className="input"
-                type="text"
-                placeholder="ex. 314, A12"
-                value={fields.logement}
-                onChange={(e) => set('logement', e.target.value)}
-              />
-              {errors.logement && <span className="field-error">{errors.logement}</span>}
-            </label>
-          </>
-        )}
+        <label className="field">
+          <span className="field-label">Numéro de logement</span>
+          <input
+            className="input"
+            type="text"
+            placeholder="ex. 314, A12"
+            value={fields.logement}
+            onChange={(e) => set('logement', e.target.value)}
+          />
+        </label>
       </div>
 
       <div className="form-card card">

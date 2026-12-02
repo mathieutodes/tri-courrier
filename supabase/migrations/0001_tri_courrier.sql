@@ -163,7 +163,8 @@ create table tri.boites (
   adresse text not null check (length(btrim(adresse)) between 1 and 300),
   numero_rue integer check (numero_rue is null or numero_rue >= 1),
   rue_id uuid,
-  panneau integer check (panneau is null or panneau >= 1),
+  -- Nombre ou lettres (G, D, M…). Colonne et logement : aucune dépendance.
+  panneau text check (panneau is null or panneau ~ '^([1-9][0-9]{0,9}|[A-Z]{1,10})$'),
   colonne integer check (colonne is null or colonne between 1 and 16),
   logement text check (logement is null or length(logement) <= 50),
   etat text not null default 'a-verifier' check (etat in ('a-verifier', 'confirme', 'modifie')),
@@ -193,7 +194,8 @@ create table tri.destinataires (
   numero_rue integer check (numero_rue is null or numero_rue >= 1),
   rue_id uuid,
   colonne integer check (colonne is null or colonne between 1 and 16),
-  panneau integer check (panneau is null or panneau >= 1),
+  -- Nombre ou lettres (G, D, M…). Colonne et logement : aucune dépendance.
+  panneau text check (panneau is null or panneau ~ '^([1-9][0-9]{0,9}|[A-Z]{1,10})$'),
   logement text check (logement is null or length(logement) <= 50),
   reexpedition boolean not null default false,
   reexpedition_debut date,
@@ -867,6 +869,10 @@ begin
       'id', v -> 'id', 'tournee_id', coalesce(v -> 'tournee_id', v -> 'id'),
       'version', v -> 'version', 'seq', v -> 'seq', 'supprime', true
     );
+  end if;
+  -- Panneau numérique transmis comme un nombre (versions précédentes comprises).
+  if v ->> 'panneau' ~ '^[0-9]+$' then
+    v := jsonb_set(v, '{panneau}', to_jsonb((v ->> 'panneau')::bigint));
   end if;
   return (v - 'supprime_le') || jsonb_build_object('supprime', false);
 end $$;

@@ -40,19 +40,19 @@ describe('buildImportPreview — compatibilité avec l’ancien format CSV', () 
 });
 
 describe('buildImportPreview — nouveau format avec logement', () => {
-  it('7. "panneau,colonne,logement" avec colonne vide -> panneau + logement', async () => {
+  it('7. colonne + logement sans panneau : valide', async () => {
     const csv =
-      'nom,prenom,adresse,panneau,colonne,logement\nDUPONT,Jean,35 Rue Claude Kogan,2,,314\n';
+      'nom,prenom,adresse,panneau,colonne,logement\nDUPONT,Jean,35 Rue Claude Kogan,,7,314\n';
     const preview = await buildImportPreview(csvFile(csv), 'T1');
 
     expect(preview.validCount).toBe(1);
     const [row] = preview.toImport;
-    expect(row.panneau).toBe(2);
-    expect(row.colonne).toBeNull();
+    expect(row.panneau).toBeNull();
+    expect(row.colonne).toBe(7);
     expect(row.logement).toBe('314');
   });
 
-  it('rejette une ligne avec logement renseigné mais sans panneau', async () => {
+  it('rejette une ligne sans colonne, même avec un logement', async () => {
     const csv =
       'nom,prenom,adresse,panneau,colonne,logement\nDUPONT,Jean,35 Rue Claude Kogan,,,314\n';
     const preview = await buildImportPreview(csvFile(csv), 'T1');
@@ -70,12 +70,12 @@ describe('buildImportPreview — nouveau format avec logement', () => {
 
   it('l’ordre des colonnes du fichier est indifférent (lecture par nom d’en-tête)', async () => {
     const csv =
-      'logement,nom,colonne,adresse,prenom,panneau\n314,DUPONT,,35 Rue Claude Kogan,Jean,2\n';
+      'logement,nom,colonne,adresse,prenom,panneau\n314,DUPONT,7,35 Rue Claude Kogan,Jean,\n';
     const preview = await buildImportPreview(csvFile(csv), 'T1');
 
     expect(preview.validCount).toBe(1);
     expect(preview.toImport[0].logement).toBe('314');
-    expect(preview.toImport[0].colonne).toBeNull();
+    expect(preview.toImport[0]).toMatchObject({ colonne: 7, panneau: null });
   });
 });
 

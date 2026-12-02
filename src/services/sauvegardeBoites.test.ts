@@ -80,4 +80,21 @@ describe('Sauvegarde complète : boîtes aux lettres', () => {
     expect((await getPersons(A)).map((p) => p.boiteId)).toEqual([B1, B1]);
     expect(await listTournees()).toHaveLength(2);
   });
+
+  it('emplacements sans panneau, à panneau alphabétique ou sans colonne (anciens) : sauvegardés et restaurés à l’identique', async () => {
+    const lieux = [
+      { colonne: 5, panneau: null, logement: '314' },
+      { colonne: 6, panneau: 'G', logement: 'A12' },
+      { colonne: null, panneau: 2, logement: '9' },
+    ];
+    for (const [i, l] of lieux.entries()) await seedPersonV3(A, personneBrute(`q${i}`, `LIEU${i}`, l as never));
+    await enregistrerBoite(nouvelleBoite(A, { adresse: '8 Rue des Lilas', colonne: 5, panneau: 'D', logement: '1' }));
+    const d = await sauvegarde();
+    reinitialiserIndexedDB();
+    await tourneePrincipale();
+    await restaurerSauvegarde(d);
+    const fiches = (await getPersons(A)).filter((p) => p.nom.startsWith('LIEU')).sort((x, y) => x.nom.localeCompare(y.nom));
+    expect(fiches.map(({ colonne, panneau, logement }) => ({ colonne, panneau, logement }))).toEqual(lieux);
+    expect((await lireToutesLesBoites()).some((b) => b.panneau === 'D' && b.logement === '1')).toBe(true);
+  });
 });

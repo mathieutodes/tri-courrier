@@ -1,4 +1,5 @@
 import type { Boite } from '../types/boite';
+import type { Panneau } from '../types/person';
 import type { Person } from '../types/person';
 import type { Rue } from '../types/rue';
 import { adressesDeLaTournee, boitesDeLAdresse, comparerNoms, type AdresseVue } from './controle';
@@ -15,7 +16,7 @@ export interface LigneExport {
   numeroRue: number | null;
   rue: string;
   adresse: string;
-  panneau: number | null;
+  panneau: Panneau | null;
   colonne: number | null;
   logement: string | null;
   verifieLe: string | null;

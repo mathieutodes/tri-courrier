@@ -31,8 +31,8 @@ function personne(overrides: Partial<Person> = {}): Person {
     adresse: '3 Rue des Essais',
     numeroRue: 3,
     rueId: 'r1',
-    colonne: null,
-    panneau: 4,
+    colonne: 6,
+    panneau: null,
     logement: 'A12',
     reexpedition: true,
     reexpeditionDebut: '2027-01-01',
@@ -60,14 +60,24 @@ describe('Lecture des fichiers d’import', () => {
     expect(a.toImport[0]).toMatchObject({
       nom: 'TESTEUR',
       prenom: 'Alice',
-      panneau: 4,
+      panneau: null,
       logement: 'A12',
-      colonne: null,
+      colonne: 6,
       reexpedition: true,
       reexpeditionDebut: '2027-01-01',
       reexpeditionFin: '2027-06-30',
       remarque: 'Boîte « factice », ligne 1\nligne 2, avec virgule',
     });
+  });
+
+  it('panneau alphabétique : aller-retour CSV et JSON ; colonne absente signalée, jamais inventée', async () => {
+    const liste = [personne({ panneau: 'G' }), personne({ nom: 'SANS', colonne: null, panneau: 4 })];
+    for (const f of [fichier(personsToCSV(liste)), fichier(tourneeToJSON(TOURNEE, [], liste), 't.json')]) {
+      const a = construireApercu(await lireFichierImport(f), []);
+      expect(a.toImport).toHaveLength(1);
+      expect(a.toImport[0]).toMatchObject({ colonne: 6, panneau: 'G', logement: 'A12' });
+      expect(a.rows[1].errors.join()).toMatch(/^La colonne est obligatoire/);
+    }
   });
 
   it('ancien export JSON V1 (tableau, sans dates ni logement)', async () => {
@@ -98,7 +108,7 @@ describe('Lecture des fichiers d’import', () => {
     expect(f.tourneeOrigine).toBe('Tournée 21');
     expect(f.ruesSupplementaires).toEqual(['Rue des Essais', 'Impasse Vide']);
     const a = construireApercu(f, []);
-    expect(a.toImport[0]).toMatchObject({ panneau: 4, logement: 'A12', remarque: personne().remarque });
+    expect(a.toImport[0]).toMatchObject({ colonne: 6, panneau: null, logement: 'A12', remarque: personne().remarque });
   });
 
   it('fichier de récupération d’une sauvegarde de migration', async () => {

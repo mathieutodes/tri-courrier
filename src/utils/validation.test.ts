@@ -9,6 +9,7 @@ import {
   validatePerson,
   validatePersonForm,
 } from './validation';
+import { normaliserPanneau } from './emplacement';
 import type { Rue } from '../types/rue';
 
 describe('parseColonne', () => {
@@ -40,7 +41,14 @@ describe('parsePanneau', () => {
     expect(parsePanneau('2')).toEqual({ ok: true, value: 2 });
   });
 
-  it('refuse 0, négatif ou non entier', () => {
+  it('accepte des lettres (G, D, M…), mises en majuscules ; « 2 » reste un nombre', () => {
+    expect(parsePanneau(' g ')).toEqual({ ok: true, value: 'G' });
+    expect(parsePanneau('02')).toEqual({ ok: true, value: 2 });
+    expect([normaliserPanneau('2'), normaliserPanneau(2), normaliserPanneau('D'), normaliserPanneau(null)]).toEqual([2, 2, 'D', null]);
+  });
+
+  it('refuse 0, négatif, non entier ou mélange', () => {
+    expect(parsePanneau('G2').ok).toBe(false);
     expect(parsePanneau('0').ok).toBe(false);
     expect(parsePanneau('-1').ok).toBe(false);
     expect(parsePanneau('1.5').ok).toBe(false);
@@ -124,35 +132,26 @@ describe('validatePerson (CSV — adresse libre)', () => {
     expect(r.value?.logement).toBeNull();
   });
 
-  it('3. panneau + logement (sans colonne) : valide', () => {
-    const r = validatePerson({ ...base, colonne: '', panneau: '2', logement: '314' });
-    expect(r.valid).toBe(true);
-    expect(r.value).toEqual({
-      nom: 'DUPONT',
-      prenom: 'Jean',
-      adresse: '12 rue Victor Hugo',
-      numeroRue: null,
-      rueId: null,
-      colonne: null,
-      panneau: 2,
-      logement: '314',
-      reexpedition: false,
-      reexpeditionDebut: null,
-      reexpeditionFin: null,
-      remarque: null,
+  it.each([
+    ['', '314'],
+    ['G', '314'],
+    ['2', ''],
+    ['', ''],
+  ])('3. colonne + panneau « %s » + logement « %s » : valide, rien d’effacé ni d’inventé', (panneau, logement) => {
+    const r = validatePerson({ ...base, panneau, logement });
+    expect(r.errors).toEqual({});
+    expect(r.value).toMatchObject({
+      colonne: 5,
+      panneau: panneau === '' ? null : panneau === '2' ? 2 : panneau,
+      logement: logement || null,
     });
   });
 
-  it('4. logement sans panneau : refusé', () => {
-    const r = validatePerson({ ...base, colonne: '', panneau: '', logement: '314' });
-    expect(r.valid).toBe(false);
-    expect(r.errors.panneau).toBeDefined();
-  });
-
-  it('5. ni colonne ni logement : refusé', () => {
-    const r = validatePerson({ ...base, colonne: '', panneau: '', logement: '' });
-    expect(r.valid).toBe(false);
-    expect(r.errors.colonne).toBeDefined();
+  it('4. colonne absente : refusée, avec ou sans panneau et logement', () => {
+    for (const extra of [{}, { panneau: '2', logement: '314' }, { panneau: '', logement: '314' }]) {
+      const r = validatePerson({ ...base, colonne: '', ...extra });
+      expect(Object.keys(r.errors)).toEqual(['colonne']);
+    }
   });
 
   it('exige le nom', () => {
@@ -175,12 +174,12 @@ describe('validatePerson (CSV — adresse libre)', () => {
   });
 
   it('normalise les espaces du logement', () => {
-    const r = validatePerson({ ...base, colonne: '', panneau: '2', logement: '  314  ' });
+    const r = validatePerson({ ...base, panneau: '', logement: '  314  ' });
     expect(r.value?.logement).toBe('314');
   });
 });
 
-describe('validatePersonForm (numéro + rue + mode colonne/logement)', () => {
+describe('validatePersonForm (numéro + rue + emplacement)', () => {
   const rues: Rue[] = [
     { id: 'r1', nom: 'Rue Victor Hugo' },
     { id: 'r2', nom: 'Avenue de Paris' },
@@ -190,7 +189,6 @@ describe('validatePersonForm (numéro + rue + mode colonne/logement)', () => {
     prenom: 'Jean',
     numero: '24',
     rueId: 'r1',
-    mode: 'colonne' as const,
     colonne: '5',
     panneau: '1',
     logement: '',
@@ -198,7 +196,7 @@ describe('validatePersonForm (numéro + rue + mode colonne/logement)', () => {
     remarque: '',
   };
 
-  it('mode colonne : construit l’adresse et renseigne numeroRue / rueId, logement null', () => {
+  it('construit l’adresse et renseigne numeroRue / rueId, logement null', () => {
     const r = validatePersonForm(base, rues);
     expect(r.valid).toBe(true);
     expect(r.value).toEqual({
@@ -217,83 +215,35 @@ describe('validatePersonForm (numéro + rue + mode colonne/logement)', () => {
     });
   });
 
-  it('mode colonne : exige un numéro entier strictement positif', () => {
+  it('exige un numéro entier strictement positif', () => {
     expect(validatePersonForm({ ...base, numero: '0' }, rues).errors.numero).toBeDefined();
     expect(validatePersonForm({ ...base, numero: '12bis' }, rues).errors.numero).toBeDefined();
   });
 
-  it('mode colonne : exige une rue existante', () => {
+  it('exige une rue existante', () => {
     expect(validatePersonForm({ ...base, rueId: '' }, rues).errors.rueId).toBeDefined();
     expect(validatePersonForm({ ...base, rueId: 'inconnue' }, rues).errors.rueId).toBeDefined();
   });
 
-  it('mode colonne : colonne entre 1 et 16, panneau facultatif', () => {
+  it('colonne entre 1 et 16, panneau facultatif', () => {
     expect(validatePersonForm({ ...base, colonne: '17' }, rues).errors.colonne).toBeDefined();
     const r = validatePersonForm({ ...base, panneau: '' }, rues);
     expect(r.valid).toBe(true);
     expect(r.value?.panneau).toBeNull();
   });
 
-  it('3. mode logement : panneau + logement valides -> colonne null', () => {
-    const r = validatePersonForm(
-      { ...base, mode: 'logement', colonne: '', panneau: '2', logement: '314' },
-      rues,
-    );
-    expect(r.valid).toBe(true);
-    expect(r.value).toEqual({
-      nom: 'DUPONT',
-      prenom: 'Jean',
-      adresse: '24 Rue Victor Hugo',
-      numeroRue: 24,
-      rueId: 'r1',
-      colonne: null,
-      panneau: 2,
-      logement: '314',
-      reexpedition: false,
-      reexpeditionDebut: null,
-      reexpeditionFin: null,
-      remarque: null,
-    });
+  it('3. colonne + logement sans panneau : valide, même règle que l’import', () => {
+    const r = validatePersonForm({ ...base, panneau: '', logement: '  A 12  ' }, rues);
+    expect(r.value).toMatchObject({ colonne: 5, panneau: null, logement: 'A 12' });
+    expect(validatePersonForm({ ...base, panneau: 'm', logement: '8' }, rues).value).toMatchObject({ colonne: 5, panneau: 'M', logement: '8' });
   });
 
-  it('4. mode logement : logement sans panneau -> refusé', () => {
-    const r = validatePersonForm(
-      { ...base, mode: 'logement', colonne: '', panneau: '', logement: '314' },
-      rues,
-    );
-    expect(r.valid).toBe(false);
-    expect(r.errors.panneau).toBeDefined();
+  it('4. colonne obligatoire, même avec panneau et logement', () => {
+    const r = validatePersonForm({ ...base, colonne: '', panneau: '2', logement: '314' }, rues);
+    expect(Object.keys(r.errors)).toEqual(['colonne']);
   });
 
-  it('5. mode logement : logement manquant -> refusé (aucune localisation)', () => {
-    const r = validatePersonForm(
-      { ...base, mode: 'logement', colonne: '', panneau: '2', logement: '' },
-      rues,
-    );
-    expect(r.valid).toBe(false);
-    expect(r.errors.logement).toBeDefined();
-  });
-
-  it('mode logement : n’envoie jamais de colonne (exclusivité colonne/logement du formulaire)', () => {
-    const r = validatePersonForm(
-      { ...base, mode: 'logement', colonne: '9', panneau: '2', logement: 'A12' },
-      rues,
-    );
-    expect(r.valid).toBe(true);
-    expect(r.value?.colonne).toBeNull();
-    expect(r.value?.logement).toBe('A12');
-  });
-
-  it('accepte un logement alphanumérique avec espaces normalisés', () => {
-    const r = validatePersonForm(
-      { ...base, mode: 'logement', colonne: '', panneau: '3', logement: '  A 12  ' },
-      rues,
-    );
-    expect(r.valid).toBe(true);
-    expect(r.value?.logement).toBe('A 12');
-  });
-
-  it('mode colonne : la case Réexpédition cochée passe reexpedition = true', () => {
+  it('la case Réexpédition cochée passe reexpedition = true', () => {
     const r = validatePersonForm({ ...base, reexpedition: true }, rues);
     expect(r.valid).toBe(true);
     expect(r.value?.reexpedition).toBe(true);
@@ -385,7 +335,6 @@ describe('validatePersonForm — legacyAddress (protection contre la perte silen
     prenom: 'Jean',
     numero: '', // rue jamais résolue -> numéro non plus affiché
     rueId: '', // select resté sur "— Choisir une rue —"
-    mode: 'colonne' as const,
     colonne: '5',
     panneau: '',
     logement: '',

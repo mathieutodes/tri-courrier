@@ -29,8 +29,8 @@ avec les adresses : touchez la bonne personne pour voir sa colonne.
 
 Depuis l'écran principal, toucher **Base de données** (en bas).
 
-- **AJOUTER UNE PERSONNE** : Nom et Adresse et Colonne obligatoires ; Prénom et
-  Panneau facultatifs.
+- **AJOUTER UNE PERSONNE** : Nom et Adresse et Colonne obligatoires ; Prénom,
+  Panneau (nombre ou lettres : G, D, M…) et Logement facultatifs.
 - **MODIFIER** / **SUPPRIMER** chaque personne (la suppression demande une
   confirmation).
 - **IMPORTER UNE BASE** : fichier CSV au format

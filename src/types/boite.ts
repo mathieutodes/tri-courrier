@@ -1,3 +1,5 @@
+import type { Panneau } from './person';
+
 /**
  * Boîte aux lettres PHYSIQUE (contrôle par adresse). Ses occupants sont les
  * destinataires dont `boiteId` vaut son identifiant ; elle peut être vide.
@@ -12,7 +14,7 @@ export interface Boite {
   adresse: string;
   numeroRue: number | null;
   rueId: string | null;
-  panneau: number | null;
+  panneau: Panneau | null;
   colonne: number | null;
   logement: string | null;
   etat: EtatBoite;

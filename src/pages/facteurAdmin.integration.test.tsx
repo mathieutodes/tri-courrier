@@ -105,7 +105,7 @@ describe('Facteur : ajout avec choix de la tournée', () => {
     expect(libelles(rue())).toContain('Rue Alpha');
     saisir(/^Nom/, 'GEDEON');
     saisir(/^Prénom/, 'Isley');
-    saisir(/^Numéro/, '3');
+    saisir(/^Numéro \*/, '3');
     saisir(/^Rue/, 'ra');
     saisir(/^Colonne/, '4');
 
@@ -117,7 +117,7 @@ describe('Facteur : ajout avec choix de la tournée', () => {
     expect((screen.getByLabelText(/^Nom/) as HTMLInputElement).value).toBe('GEDEON');
     expect((screen.getByLabelText(/^Prénom/) as HTMLInputElement).value).toBe('Isley');
 
-    saisir(/^Numéro/, '8');
+    saisir(/^Numéro \*/, '8');
     saisir(/^Rue/, 'rb');
     saisir(/^Colonne/, '5');
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
@@ -133,7 +133,7 @@ describe('Facteur : ajout avec choix de la tournée', () => {
     fireEvent.change(tournee(), { target: { value: B } });
     await waitFor(() => expect(tournee().value).toBe(B));
     saisir(/^Nom/, 'durand');
-    saisir(/^Numéro/, '8');
+    saisir(/^Numéro \*/, '8');
     saisir(/^Rue/, 'rb');
     saisir(/^Colonne/, '3');
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
@@ -167,7 +167,7 @@ describe('ADMIN : ajout dans une autre tournée', () => {
     fireEvent.change(tournee, { target: { value: B } });
     await waitFor(() => expect(tournee.value).toBe(B));
     expect([...(screen.getByLabelText(/^Rue/) as HTMLSelectElement).options].map((o) => o.value)).toEqual(['', 'rb']);
-    for (const [l, v] of [[/^Nom/, 'DURAND'], [/^Numéro/, '8'], [/^Rue/, 'rb'], [/^Colonne/, '3']] as const) {
+    for (const [l, v] of [[/^Nom/, 'DURAND'], [/^Numéro \*/, '8'], [/^Rue/, 'rb'], [/^Colonne/, '3']] as const) {
       fireEvent.change(screen.getByLabelText(l), { target: { value: v } });
     }
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));

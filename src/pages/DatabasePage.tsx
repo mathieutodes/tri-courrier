@@ -728,7 +728,7 @@ export default function DatabasePage({
                   {p.colonne !== null && (
                     <span className="colonne-badge">Colonne {p.colonne}</span>
                   )}
-                  {p.colonne === null && p.logement !== null && p.logement !== '' && (
+                  {p.logement !== null && p.logement !== '' && (
                     <span className="logement-badge">Logement {p.logement}</span>
                   )}
                   {isReexpeditionActive(p, today) && (
