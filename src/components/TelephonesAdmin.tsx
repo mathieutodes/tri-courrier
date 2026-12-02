@@ -24,7 +24,6 @@ function dateHeure(iso: string): string {
 }
 
 function statut(a: AppareilServeur): string {
-  if (a.revoque) return 'Accès retiré';
   if (a.admin) return 'Session ADMIN';
   if (a.inactif) return 'Accès expiré (inactif)';
   return a.tournee_nom ? 'Actif' : 'En attente de tournée';
@@ -73,7 +72,8 @@ export default function TelephonesAdmin({ onBack }: Props) {
     Promise.all([listerAppareils(), alertesActivite()])
       .then(([a, al]) => {
         if (annule) return;
-        setAppareils(a);
+        // Téléphones révoqués : conservés sur le serveur (protection), jamais affichés.
+        setAppareils(a.filter((x) => !x.revoque));
         setAlertes(al);
       })
       .catch((e: unknown) => {
@@ -166,9 +166,7 @@ export default function TelephonesAdmin({ onBack }: Props) {
       setARetirer(null);
       // Liste à jour immédiatement, puis relue sur le serveur.
       setAppareils((l) =>
-        (l ?? []).map((a) =>
-          !a.actuel && (aRetirer === 'tous' || a.user_id === aRetirer.user_id) ? { ...a, revoque: true, admin: false } : a,
-        ),
+        l && l.filter((a) => a.actuel || (aRetirer !== 'tous' && a.user_id !== aRetirer.user_id)),
       );
       setMessage(
         aRetirer === 'tous'
@@ -260,7 +258,7 @@ export default function TelephonesAdmin({ onBack }: Props) {
         </div>
 
         <div className="form-card card">
-          <span className="form-card-title">Téléphones inscrits</span>
+          <span className="form-card-title">Téléphones inscrits{appareils ? ` (${appareils.length})` : ''}</span>
           {appareils === null ? (
             <p className="hint">Chargement…</p>
           ) : (
@@ -278,25 +276,23 @@ export default function TelephonesAdmin({ onBack }: Props) {
                     <span className="card-sub">Statut : {statut(a)}</span>
                     <span className="card-sub">Dernière activité : {dateHeure(a.dernier_acces)}</span>
                   </div>
-                  {!a.revoque && (
-                    <div className="row-actions">
-                      <button
-                        type="button"
-                        className="link-btn"
-                        onClick={() => setAAffecter({ appareil: a, tourneeId: a.tournee_nom ? (a.tournee_id ?? '') : '' })}
-                      >
-                        CHANGER DE TOURNÉE
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => setAAffecter({ appareil: a, tourneeId: a.tournee_nom ? (a.tournee_id ?? '') : '' })}
+                    >
+                      CHANGER DE TOURNÉE
+                    </button>
+                    {!a.actuel && (
+                      <button type="button" className="link-btn danger" onClick={() => {
+                          setErreur(null);
+                          setARetirer(a);
+                        }}>
+                        Retirer l’accès
                       </button>
-                      {!a.actuel && (
-                        <button type="button" className="link-btn danger" onClick={() => {
-                            setErreur(null);
-                            setARetirer(a);
-                          }}>
-                          Retirer l’accès
-                        </button>
-                      )}
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>

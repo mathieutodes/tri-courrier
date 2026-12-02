@@ -319,6 +319,37 @@ describe('Tournée du téléphone', () => {
   });
 });
 
+describe('Téléphones révoqués masqués', () => {
+  const tel = (n: number, revoque = false) => ({
+    user_id: `u${n}`, libelle: `Téléphone ${n}`, autorise_le: '', dernier_acces: '2027-03-05T09:07:00.000Z', admin: n === 1, revoque, actuel: n === 1,
+  });
+
+  it('jamais affichés, retirés aussitôt (un seul ou tous), compteur à jour, réinscription visible', async () => {
+    mocks.listerAppareils.mockResolvedValueOnce([tel(1), tel(2), tel(3), tel(4), tel(5, true)]);
+    const { unmount } = render(<TelephonesAdmin onBack={() => {}} />);
+    expect(await screen.findByText('Téléphones inscrits (4)')).not.toBeNull();
+    expect(screen.queryByText('Téléphone 5')).toBeNull();
+
+    // Relectures en attente : la liste change dès la confirmation du serveur.
+    mocks.listerAppareils.mockReturnValueOnce(new Promise(() => {})).mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Retirer l’accès' })[0]);
+    expect(screen.getByText('Téléphones inscrits (4)')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'RETIRER L’ACCÈS' }));
+    expect(await screen.findByText('Téléphones inscrits (3)')).not.toBeNull();
+    expect(screen.queryByText('Téléphone 2')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'RETIRER L’ACCÈS À TOUS LES AUTRES TÉLÉPHONES' }));
+    fireEvent.click(screen.getByRole('button', { name: 'RETIRER L’ACCÈS' }));
+    expect(await screen.findByText('Téléphones inscrits (1)')).not.toBeNull();
+    expect(screen.getByText('Téléphone 1 (ce téléphone)')).not.toBeNull();
+    unmount();
+
+    mocks.listerAppareils.mockResolvedValueOnce([tel(1), tel(2)]);
+    render(<TelephonesAdmin onBack={() => {}} />);
+    expect(await screen.findByText('Téléphone 2')).not.toBeNull();
+  });
+});
+
 describe('Échec du retrait d’accès', () => {
   it('cause explicite affichée dans la fenêtre, qui reste ouverte', async () => {
     mocks.revoquerAppareil.mockRejectedValueOnce(new ErreurServeur('admin-requis', 'admin-requis'));
