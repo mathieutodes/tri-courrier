@@ -132,7 +132,7 @@ describe('DatabasePage — ouverture directe via editPersonId (APPORTER UNE PRÉ
     render(<DatabasePage editPersonId="id-inexistant" />);
 
     expect(screen.queryByText('Modifier une personne')).toBeNull();
-    expect(screen.getByText('ADMIN')).not.toBeNull();
+    expect(screen.getByText('BASE DE DONNÉES')).not.toBeNull();
   });
 
   it('sans editPersonId, ouverture normale sur la liste', () => {
@@ -140,7 +140,7 @@ describe('DatabasePage — ouverture directe via editPersonId (APPORTER UNE PRÉ
     render(<DatabasePage />);
 
     expect(screen.queryByText('Modifier une personne')).toBeNull();
-    expect(screen.getByText('ADMIN')).not.toBeNull();
+    expect(screen.getByText('BASE DE DONNÉES')).not.toBeNull();
   });
 });
 

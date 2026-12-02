@@ -50,7 +50,7 @@ describe('Navigation vers « Gérer les tournées »', () => {
     allerA('#/database/tournees');
     expect(await screen.findByText('Gérer les tournées')).not.toBeNull();
     // Lien consommé : un nouveau clic changera à nouveau l'adresse.
-    await waitFor(() => expect(window.location.hash).toBe('#/admin'));
+    await waitFor(() => expect(window.location.hash).toBe('#/base'));
     expect(screen.getByText('Gérer les tournées')).not.toBeNull();
 
     // Retour : PARAMÈTRES, puis la liste des destinataires.

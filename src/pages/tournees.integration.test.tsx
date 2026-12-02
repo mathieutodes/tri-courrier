@@ -17,6 +17,7 @@ import { __resetPersonStoreForTests } from '../db/personStore';
 import { __resetRueStoreForTests, getRuesSnapshot } from '../db/rueStore';
 import { __resetTourneeStoreForTests, changerTournee, getEtatTournees } from '../db/tourneeStore';
 import SearchPage from './SearchPage';
+import { __resetControleurForTests, initialiserMotDePasseLocal } from '../sync/controleur';
 import DatabasePage from './DatabasePage';
 
 /**
@@ -56,6 +57,9 @@ function reinitStores() {
 
 beforeEach(() => {
   reinitialiserIndexedDB();
+  localStorage.clear();
+  __resetControleurForTests();
+  initialiserMotDePasseLocal('mot-de-passe-local-fictif', 'mot-de-passe-local-fictif');
   reinitStores();
   window.location.hash = '';
 });

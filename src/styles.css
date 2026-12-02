@@ -2454,16 +2454,7 @@ body.app-lecture-seule .home-add-btn {
   color: var(--text-2);
 }
 
-/* Accès ADMIN discret (accueil) et bandeau de session administrateur. */
-.home-admin {
-  width: auto;
-  padding: 0 10px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  opacity: 0.7;
-}
-
+/* Bandeau de session administrateur. */
 .bandeau-admin {
   display: flex;
   align-items: center;
@@ -2526,13 +2517,6 @@ body.app-lecture-seule .home-add-btn {
 
 .home-inner-active .home-title,
 .home-inner-active .home-title-accent {
-  color: var(--c-texte-2);
-}
-
-/* Cadenas ADMIN : pictogramme discret */
-.home-admin {
-  width: 44px;
-  padding: 0;
   color: var(--c-texte-2);
 }
 

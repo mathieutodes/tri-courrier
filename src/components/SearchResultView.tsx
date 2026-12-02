@@ -24,13 +24,16 @@ const COLONNE_ACCENT = 'var(--couleur-emplacement)';
 interface Props {
   person: Person;
   onNewSearch: () => void;
+  /** Fiche ouverte depuis la BASE DE DONNÉES : retour et modification y restent. */
+  depuisListe?: { onRetour: () => void; onModifier: () => void };
 }
 
 function fullName(person: Person): string {
   return person.prenom ? `${person.nom} ${person.prenom}` : person.nom;
 }
 
-export default function SearchResultView({ person, onNewSearch }: Props) {
+export default function SearchResultView({ person, onNewSearch, depuisListe }: Props) {
+  const modifier = depuisListe?.onModifier ?? (() => navigateToEditPerson(person.id));
   // Menu « ••• » : « Modifier la fiche » (même action que APPORTER UNE
   // PRÉCISION). La suppression est réservée à l'administrateur (page ADMIN,
   // contrôlée aussi par le serveur) : elle n'apparaît pas ici.
@@ -103,9 +106,9 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
           menu "•••" (Modifier / Supprimer) à droite — équilibrés
           horizontalement. */}
       <div className="result-topbar">
-        <button type="button" className="result-nav-back" onClick={onNewSearch}>
+        <button type="button" className="result-nav-back" onClick={depuisListe?.onRetour ?? onNewSearch}>
           <BackIcon size={16} />
-          <span>Recherche</span>
+          <span>{depuisListe ? 'Destinataires' : 'Recherche'}</span>
         </button>
         <button
           ref={menuButtonRef}
@@ -198,7 +201,7 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
       <button
         type="button"
         className="btn btn-primary btn-block result-secondary"
-        onClick={() => navigateToEditPerson(person.id)}
+        onClick={modifier}
       >
         <PencilIcon size={18} />
         APPORTER UNE PRÉCISION
@@ -242,7 +245,7 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
                 className="result-popover-item"
                 onClick={() => {
                   setMenuOpen(false);
-                  navigateToEditPerson(person.id);
+                  modifier();
                 }}
               >
                 <PencilIcon size={18} />

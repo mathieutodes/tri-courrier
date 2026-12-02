@@ -71,6 +71,7 @@ vi.mock('../services/importExport', () => ({
   timestampedName: vi.fn(() => 'tri-courrier.csv'),
 }));
 
+import { __resetControleurForTests, initialiserMotDePasseLocal } from '../sync/controleur';
 import DatabasePage from './DatabasePage';
 
 function person(id: string, nom: string): Person {
@@ -106,6 +107,9 @@ function getConfirmButton() {
 }
 
 beforeEach(() => {
+  localStorage.clear();
+  __resetControleurForTests();
+  initialiserMotDePasseLocal('mot-de-passe-local-fictif', 'mot-de-passe-local-fictif');
   mockPersons = [person('p1', 'DUPONT'), person('p2', 'MARTIN')];
   mockRues = [];
   mockDeleteAllPersonsSynced.mockClear();

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { personneBrute, reinitialiserIndexedDB, seedPersonV3, seedRueV3, tourneePrincipale } from '../db/testSupport';
 import { createTournee, getPersons, getTourneeActiveId, setTourneeActiveId } from '../db/database';
@@ -9,7 +9,7 @@ import type { Boite } from '../types/boite';
 import { __resetPersonStoreForTests } from '../db/personStore';
 import { __resetRueStoreForTests } from '../db/rueStore';
 import { __resetTourneeStoreForTests } from '../db/tourneeStore';
-import { __resetControleurForTests, demarrerSynchronisation } from '../sync/controleur';
+import { __resetControleurForTests, demarrerSynchronisation, initialiserMotDePasseLocal } from '../sync/controleur';
 import App from '../App';
 
 /**
@@ -145,10 +145,12 @@ describe('Facteur : ajout avec choix de la tournée', () => {
 });
 
 async function ouvrirListeAdmin() {
-  fireEvent.click(await screen.findByRole('button', { name: 'Administration' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Base de données' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Paramètres' }));
   fireEvent.change(await screen.findByLabelText('Mot de passe administrateur'), { target: { value: 'mot-de-passe-local-fictif' } });
   fireEvent.change(screen.getByLabelText('Confirmer le mot de passe'), { target: { value: 'mot-de-passe-local-fictif' } });
   fireEvent.click(screen.getByRole('button', { name: 'CRÉER LE MOT DE PASSE' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Destinataires/ }));
   await screen.findAllByRole('button', { name: 'Modifier' });
 }
 
@@ -233,43 +235,86 @@ describe('Rattachement à la boîte aux lettres', () => {
 });
 
 describe('Accès ADMIN (mode local)', () => {
-  it('bouton ADMIN discret : mot de passe créé à la première ouverture, données intactes, déconnexion', async () => {
+  it('carnet : liste sans mot de passe ni suppression ; roue dentée : mot de passe demandé, la liste reste en place', async () => {
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Administration' }));
-    expect(await screen.findByText('Créer le mot de passe administrateur')).not.toBeNull();
-    expect(screen.queryByText('DUPONT')).toBeNull(); // rien d'affiché avant la session
+    fireEvent.click(await screen.findByRole('button', { name: 'Base de données' }));
+    expect(await screen.findByText('DUPONT')).not.toBeNull();
+    expect(window.location.hash).toBe('#/base');
+    expect(screen.queryByLabelText('Mot de passe administrateur')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Supprimer' })).toBeNull();
 
+    // Fiche individuelle, puis retour à la liste.
+    fireEvent.click(screen.getByRole('button', { name: 'Consulter' }));
+    expect(screen.getByText('COLONNE')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Destinataires' }));
+
+    const roue = () => fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
+    roue();
+    expect(screen.getByText('Créer le mot de passe administrateur')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'ANNULER' }));
+    expect(screen.queryByLabelText('Mot de passe administrateur')).toBeNull();
+    expect(screen.getByText('DUPONT')).not.toBeNull();
+
+    roue();
     fireEvent.change(screen.getByLabelText('Mot de passe administrateur'), { target: { value: 'mot-de-passe-local-fictif' } });
     fireEvent.change(screen.getByLabelText('Confirmer le mot de passe'), { target: { value: 'autre-saisie-fictive' } });
     fireEvent.click(screen.getByRole('button', { name: 'CRÉER LE MOT DE PASSE' }));
     expect(await screen.findByText('Les deux saisies ne correspondent pas.')).not.toBeNull();
-
     fireEvent.change(screen.getByLabelText('Confirmer le mot de passe'), { target: { value: 'mot-de-passe-local-fictif' } });
     fireEvent.click(screen.getByRole('button', { name: 'CRÉER LE MOT DE PASSE' }));
-    expect(await screen.findByText('DUPONT')).not.toBeNull(); // données intactes
-    expect(screen.getByRole('button', { name: 'Supprimer' })).not.toBeNull(); // suppression : ADMIN uniquement
-    // Session et déconnexion : page PARAMÈTRES (roue dentée).
-    fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
-    expect(screen.getByText(/Session administrateur jusqu’à/)).not.toBeNull();
+    expect(await screen.findByText(/Session administrateur jusqu’à/)).not.toBeNull();
+
+    // Session active : accès direct ; suppression réservée à l'ADMIN.
+    fireEvent.click(screen.getByRole('button', { name: /Destinataires/ }));
+    expect(screen.getByRole('button', { name: 'Supprimer' })).not.toBeNull();
+    roue();
+    expect(screen.getByText('Zone de danger')).not.toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Se déconnecter' }));
     await waitFor(() => expect(window.location.hash).toBe('#/'));
-    allerA('#/admin');
-    expect(await screen.findByText('Mot de passe administrateur')).not.toBeNull();
+    allerA('#/base');
+    await screen.findByText('DUPONT');
+    roue();
     fireEvent.change(screen.getByLabelText('Mot de passe administrateur'), { target: { value: 'mauvais-mot-de-passe' } });
     fireEvent.click(screen.getByRole('button', { name: 'OUVRIR LA SESSION ADMIN' }));
     expect(await screen.findByText('Mot de passe incorrect.')).not.toBeNull();
-    expect(screen.queryByText('DUPONT')).toBeNull();
+    expect(screen.getByText('DUPONT')).not.toBeNull();
+    expect(screen.queryByText('Zone de danger')).toBeNull();
+  });
+
+  it('expiration de la session : réglages et suppressions refermés, liste conservée', async () => {
+    render(<App />);
+    allerA('#/base');
+    await screen.findByText('DUPONT');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      act(() => void initialiserMotDePasseLocal('mot-de-passe-local-fictif', 'mot-de-passe-local-fictif'));
+      fireEvent.click(screen.getByRole('button', { name: 'Supprimer' }));
+      expect(screen.getByText('Supprimer DUPONT ?')).not.toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Paramètres' }));
+      expect(screen.getByText('Zone de danger')).not.toBeNull();
+      act(() => void vi.advanceTimersByTime(12 * 3600_000 + 1000));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(screen.queryByText('Zone de danger')).toBeNull();
+    expect(screen.queryByText('Supprimer DUPONT ?')).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Accès aux paramètres' })).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'ANNULER' }));
+    expect(screen.getByText('DUPONT')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Supprimer' })).toBeNull();
   });
 });
 
 describe('Page PARAMÈTRES (roue dentée)', () => {
   async function ouvrirAdmin() {
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Administration' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Base de données' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Paramètres' }));
     fireEvent.change(await screen.findByLabelText('Mot de passe administrateur'), { target: { value: 'mot-de-passe-local-fictif' } });
     fireEvent.change(screen.getByLabelText('Confirmer le mot de passe'), { target: { value: 'mot-de-passe-local-fictif' } });
     fireEvent.click(screen.getByRole('button', { name: 'CRÉER LE MOT DE PASSE' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Destinataires/ }));
     await screen.findByText('DUPONT');
   }
 

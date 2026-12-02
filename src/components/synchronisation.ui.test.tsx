@@ -75,17 +75,10 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
-const Admin = () => (
-  <PorteAdmin>
-    <p>PAGE ADMIN</p>
-  </PorteAdmin>
-);
-
 describe('Porte ADMIN', () => {
   it('mode serveur : mot de passe vérifié par le serveur ; message d’erreur compréhensible', async () => {
     mocks.ouvrirSessionAdmin.mockResolvedValueOnce({ ok: false, message: 'Mot de passe incorrect.' } as never);
-    render(<Admin />);
-    expect(screen.queryByText('PAGE ADMIN')).toBeNull();
+    render(<PorteAdmin />);
     expect(screen.getByText(/vérifié par le serveur/)).not.toBeNull();
     fireEvent.change(screen.getByLabelText('Mot de passe administrateur'), { target: { value: 'mauvais' } });
     fireEvent.click(screen.getByRole('button', { name: 'OUVRIR LA SESSION ADMIN' }));
@@ -93,15 +86,9 @@ describe('Porte ADMIN', () => {
     expect(mocks.ouvrirSessionAdmin).toHaveBeenCalledWith('mauvais');
   });
 
-  it('session active : page ADMIN affichée', () => {
-    mockEtat = { ...mockEtat, admin: { actif: true, jusqua: '2027-03-05T21:07:00.000Z' } };
-    render(<Admin />);
-    expect(screen.getByText('PAGE ADMIN')).not.toBeNull();
-  });
-
   it('mode local, première ouverture : création du mot de passe (saisie confirmée)', async () => {
     mockEtat = { ...mockEtat, mode: 'local', motDePasseLocalAInitialiser: true };
-    render(<Admin />);
+    render(<PorteAdmin />);
     expect(screen.getByText(/Vos données ne sont pas modifiées/)).not.toBeNull();
     fireEvent.change(screen.getByLabelText('Mot de passe administrateur'), { target: { value: 'mot-de-passe-local' } });
     fireEvent.change(screen.getByLabelText('Confirmer le mot de passe'), { target: { value: 'mot-de-passe-local' } });

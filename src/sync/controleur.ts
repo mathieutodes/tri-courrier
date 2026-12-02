@@ -86,6 +86,11 @@ export interface EtatControleur {
   tourneeFixe: string | null;
   /** Téléphone inscrit sans tournée : aucune donnée accessible avant ce choix. */
   choixTourneeRequis: boolean;
+  /**
+   * Session ADMIN tout juste terminée : la tournée de ce téléphone n'est pas
+   * encore réappliquée, aucune liste ne doit être montrée d'ici là.
+   */
+  perimetreEnCours?: boolean;
   sync: EtatSync;
 }
 
@@ -135,6 +140,7 @@ let revocationEnCours = false;
 let reessaiInscription: (() => void) | null = null;
 
 function maj(partiel: Partial<EtatControleur>): void {
+  if (moteur && etat.admin.actif && partiel.admin?.actif === false) partiel = { ...partiel, perimetreEnCours: true };
   etat = { ...etat, ...partiel };
   for (const e of ecouteurs) e();
 }
@@ -451,6 +457,7 @@ function actualiserEtatPersistant(): Promise<EtatPersistant | null> {
 
 async function actualiserEtatPersistantMaintenant(): Promise<EtatPersistant | null> {
   if (!moteur) return null;
+  const adminAuDebut = etat.admin.actif;
   const e = await moteur.lireEtat();
   const relie = e.curseur !== null;
   const nonEnvoyees = new Set(e.tourneesNonPartagees);
@@ -487,6 +494,8 @@ async function actualiserEtatPersistantMaintenant(): Promise<EtatPersistant | nu
     cleFiltreAppliquee = cleFiltre;
     await definirFiltreTournees(filtre);
   }
+  // Calcul commencé avant la fin de session : le suivant fera foi.
+  if (etat.perimetreEnCours && adminAuDebut === etat.admin.actif) maj({ perimetreEnCours: false });
   return e;
 }
 

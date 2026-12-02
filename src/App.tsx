@@ -18,8 +18,9 @@ import { useEtatControleur } from './sync/controleur';
  *
  * Facteurs : `#/` (recherche), `#/fiche/nouvelle` (ajout), `#/fiche/<id>`
  * (modification, par ID STABLE — jamais par nom, correct avec des homonymes).
- * Administration : `#/admin` (et `#/admin/<vue>`), derrière la porte ADMIN.
- * Les anciennes adresses `#/database…` mènent à l'ADMIN.
+ * Base de données : `#/base`, sans mot de passe (tournée du téléphone). Les vues
+ * ADMIN (`#/admin/<vue>`, `#/database/<vue>`) y demandent la session ADMIN.
+ * `#/admin` : ouverture d'une session depuis un téléphone verrouillé ou sans tournée.
  */
 type VueAdmin = 'parametres' | 'tournees' | 'anomalies' | 'telephones' | 'envoi';
 
@@ -29,7 +30,7 @@ type Route =
   | { kind: 'adresse'; cle: string }
   | { kind: 'exporter'; cle: string | null }
   | { kind: 'fiche'; personId: string | null }
-  | { kind: 'admin'; vue?: VueAdmin };
+  | { kind: 'base'; admin: boolean; vue?: VueAdmin };
 
 const VUES_ADMIN = new Set<string>(['parametres', 'tournees', 'anomalies', 'telephones', 'envoi']);
 
@@ -43,16 +44,16 @@ function parseRoute(): Route {
   if (hash === '/fiche/nouvelle' || hash === '/database/add') return { kind: 'fiche', personId: null };
   const fiche = /^\/(?:fiche|database\/edit)\/([^/]+)$/.exec(hash);
   if (fiche) return { kind: 'fiche', personId: decodeURIComponent(fiche[1]) };
-  const admin = /^\/(?:admin|database)(?:\/([a-z]+))?$/.exec(hash);
+  const admin = /^\/(admin|database|base)(?:\/([a-z]+))?$/.exec(hash);
   if (admin) {
-    const vue = admin[1] === 'partage' ? 'envoi' : admin[1];
-    return { kind: 'admin', vue: vue && VUES_ADMIN.has(vue) ? (vue as VueAdmin) : undefined };
+    const vue = admin[2] === 'partage' ? 'envoi' : admin[2];
+    return { kind: 'base', admin: admin[1] === 'admin' || vue !== undefined, vue: vue && VUES_ADMIN.has(vue) ? (vue as VueAdmin) : undefined };
   }
   return { kind: 'search' };
 }
 
-export function navigate(route: 'search' | 'database' | 'admin'): void {
-  window.location.hash = route === 'search' ? '/' : '/admin';
+export function navigate(route: 'search' | 'database'): void {
+  window.location.hash = route === 'search' ? '/' : '/base';
 }
 
 /** Fiche « Modifier » d'un destinataire (APPORTER UNE PRÉCISION). */
@@ -63,20 +64,17 @@ export function navigateToEditPerson(personId: string): void {
 function Contenu({ route }: { route: Route }) {
   const sync = useEtatControleur();
   const tournees = useTourneesState();
-  if (route.kind === 'admin') {
-    return (
-      <PorteAdmin>
-        <DatabasePage ouvrirVue={route.vue} />
-      </PorteAdmin>
-    );
+  const verrouille = sync.mode !== 'local' && sync.acces !== 'inscrit' && tournees.statut === 'verrouille';
+  if (route.kind === 'base') {
+    // Les vues ADMIN sont protégées dans la page elle-même.
+    if (sync.admin.actif || !(sync.choixTourneeRequis || verrouille)) return <DatabasePage ouvrirVue={route.vue} />;
+    if (route.admin) return <PorteAdmin />;
   }
   // Téléphone de facteur sans tournée : aucune donnée avant son choix.
   if (sync.choixTourneeRequis) return <EcranChoixTournee />;
   // Téléphone révoqué (ou non inscrit) dont aucune tournée n'est visible :
   // simple explication, sans aucune saisie demandée au facteur.
-  if (sync.mode !== 'local' && sync.acces !== 'inscrit' && tournees.statut === 'verrouille') {
-    return <EcranVerrouille />;
-  }
+  if (verrouille) return <EcranVerrouille />;
   if (route.kind === 'fiche') return <FichePage key={route.personId ?? 'nouvelle'} personId={route.personId} />;
   if (route.kind === 'adresses') return <AdressesPage />;
   if (route.kind === 'adresse') return <ControleAdressePage key={route.cle} cle={route.cle} />;

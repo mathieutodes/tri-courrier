@@ -15,7 +15,7 @@ import type { Person } from '../types/person';
 import { effacerConfirmation, lireConfirmation } from '../utils/confirmation';
 import { rechercherDestinataires } from '../utils/recherche';
 import SearchResultView from '../components/SearchResultView';
-import { ChecklistIcon, DocumentIcon, LockIcon, PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
+import { CarnetIcon, ChecklistIcon, DocumentIcon, PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
 import LogoMarque from '../components/LogoMarque';
 
 type Phase =
@@ -189,11 +189,11 @@ export default function SearchPage() {
 
       <button
         type="button"
-        className="icon-btn home-db home-admin"
-        onClick={() => navigate('admin')}
-        aria-label="Administration"
+        className="icon-btn home-db"
+        onClick={() => navigate('database')}
+        aria-label="Base de données"
       >
-        <LockIcon size={20} />
+        <CarnetIcon size={20} />
       </button>
 
       <button

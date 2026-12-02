@@ -15,7 +15,7 @@ import TourneeManager from '../components/TourneeManager';
 import EnvoiDonneesTelephone from '../components/EnvoiDonneesTelephone';
 import AnomaliesSync from '../components/AnomaliesSync';
 import TelephonesAdmin from '../components/TelephonesAdmin';
-import { BandeauAdmin } from '../components/PorteAdmin';
+import { BandeauAdmin, DemandeAdmin } from '../components/PorteAdmin';
 import TourneeSelector from '../components/TourneeSelector';
 import { synchroniserMaintenant, useEtatControleur } from '../sync/controleur';
 import { LIBELLES, statutAffiche } from '../sync/libellesSync';
@@ -34,6 +34,7 @@ import { normalizeText } from '../utils/normalizeText';
 import { buildAddressOptions, filterPersonsByAddresses } from '../utils/addressFilter';
 import { exporterTourneeCSV, exporterTourneeJSON } from '../services/exports';
 import ImportView, { FORMATS_IMPORT } from '../components/ImportView';
+import SearchResultView from '../components/SearchResultView';
 import SauvegardeRestauration from '../components/SauvegardeRestauration';
 import FormulaireDestinataire from '../components/FormulaireDestinataire';
 import RueManager from '../components/RueManager';
@@ -79,6 +80,7 @@ type View =
   | { kind: 'envoi' }
   | { kind: 'anomalies' }
   | { kind: 'telephones' }
+  | { kind: 'fiche'; tourneeId: string; person: Person }
   | { kind: 'sauvegarde' }
   // L'import choisit lui-même sa tournée de destination (voir ImportView).
   | { kind: 'import'; fichiers: File[] };
@@ -152,10 +154,18 @@ export default function DatabasePage({
   const nomTournee = tourneeActive?.nom ?? '';
   // Jamais les destinataires d'une autre tournée : seulement si le cache
   // correspond bien à la tournée active affichée.
-  const pret = personsState.statut === 'pret' && personsState.tourneeId === tid;
+  const admin = sync.admin.actif;
+  // Téléphone de facteur : SA tournée, et rien tant qu'elle n'est pas établie
+  // (fin de session ADMIN, éventuellement hors connexion).
+  const facteurRelie = sync.mode !== 'local' && sync.acces === 'inscrit' && sync.relie && !admin;
+  const perimetreSur = !sync.perimetreEnCours && (!facteurRelie || (sync.tourneeFixe !== null && sync.tourneeFixe === tid));
+  const pret = perimetreSur && personsState.statut === 'pret' && personsState.tourneeId === tid;
   const persons = useMemo(() => (pret ? personsState.persons : []), [pret, personsState.persons]);
   const rues = useRues();
-  const [view, setView] = useState<View>(
+  const [toDelete, setToDelete] = useState<Person | null>(null);
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
+  const [deleteAllConfirmed, setDeleteAllConfirmed] = useState(false);
+  const [vueDemandee, setView] = useState<View>(
     openAdd
       ? { kind: 'add', tourneeId: tid }
       : openTournees
@@ -164,6 +174,19 @@ export default function DatabasePage({
           ? { kind: ouvrirVue }
           : { kind: 'list' },
   );
+  const vueFacteur =
+    vueDemandee.kind === 'list' || vueDemandee.kind === 'add' || vueDemandee.kind === 'edit' || vueDemandee.kind === 'fiche';
+  // Toute autre vue est réservée à l'ADMIN : sans session, la liste reste
+  // affichée et le mot de passe est demandé par-dessus.
+  const sessionRequise = !vueFacteur && !admin;
+  // Session terminée : aucune confirmation de suppression ne survit.
+  if (!admin && (deleteAllOpen || toDelete)) {
+    setDeleteAllOpen(false);
+    setDeleteAllConfirmed(false);
+    setToDelete(null);
+  }
+  if (!perimetreSur && vueFacteur && vueDemandee.kind !== 'list') setView({ kind: 'list' });
+  const view: View = sessionRequise || (vueFacteur && !perimetreSur) ? { kind: 'list' } : vueDemandee;
 
   // Lien « Voir les détails » (bandeau lecture seule) vers #/database/tournees
   // alors que cette page est DÉJÀ affichée : le composant n'est pas recréé,
@@ -178,17 +201,14 @@ export default function DatabasePage({
     if (lien) setView({ kind: lien });
   }
   useEffect(() => {
-    if (lien) navigate('admin');
+    if (lien) navigate('database');
   }, [lien]);
   // Évite de ré-imposer la vue « Modifier » si l'utilisateur revient ensuite
   // volontairement sur la liste (Retour) : un ID donné n'est consommé qu'UNE
   // SEULE fois.
   const appliedEditPersonId = useRef<string | null>(null);
   const [adminQuery, setAdminQuery] = useState('');
-  const [toDelete, setToDelete] = useState<Person | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
-  const [deleteAllConfirmed, setDeleteAllConfirmed] = useState(false);
   const [deleteAllBusy, setDeleteAllBusy] = useState(false);
   const [addressFilterOpen, setAddressFilterOpen] = useState(false);
   const [selectedAddresses, setSelectedAddresses] = useState<Set<string>>(new Set());
@@ -235,9 +255,9 @@ export default function DatabasePage({
     if (person) {
       setView({ kind: 'edit', tourneeId: tid, person, autoFocusRemarque: true });
     }
-    // Consomme le lien profond : l'URL redevient `#/admin`, pour qu'un
+    // Consomme le lien profond : l'URL redevient `#/base`, pour qu'un
     // rechargement ultérieur ne rouvre pas cette fiche indéfiniment.
-    navigate('admin');
+    navigate('database');
   }, [editPersonId, persons, rues, tid]);
 
   // Filtre par ADRESSE COMPLÈTE (page Base de données uniquement) : source =
@@ -292,7 +312,7 @@ export default function DatabasePage({
   }
 
   async function confirmDelete() {
-    if (!toDelete) return;
+    if (!toDelete || !admin) return;
     try {
       await deletePersonSynced(tid, toDelete.id);
       flash('Personne supprimée.');
@@ -313,7 +333,7 @@ export default function DatabasePage({
   }
 
   async function confirmDeleteAll() {
-    if (!deleteAllConfirmed) return;
+    if (!deleteAllConfirmed || !admin) return;
     setDeleteAllBusy(true);
     try {
       // Supprime uniquement les personnes DE LA TOURNÉE ACTIVE ; les rues
@@ -414,6 +434,21 @@ export default function DatabasePage({
           />
         </div>
       </div>
+    );
+  }
+
+  if (view.kind === 'fiche') {
+    // Version la plus récente (synchronisée pendant la consultation).
+    const person = persons.find((p) => p.id === view.person.id) ?? view.person;
+    return (
+      <SearchResultView
+        person={person}
+        onNewSearch={() => navigate('search')}
+        depuisListe={{
+          onRetour: () => setView({ kind: 'list' }),
+          onModifier: () => setView({ kind: 'edit', tourneeId: view.tourneeId, person, autoFocusRemarque: true }),
+        }}
+      />
     );
   }
 
@@ -574,7 +609,7 @@ export default function DatabasePage({
               <span className="reglages-icone" aria-hidden="true">
                 <LockIcon size={18} />
               </span>
-              <BandeauAdmin />
+              <BandeauAdmin onDeconnexion={() => setView({ kind: 'list' })} />
             </div>
           </section>
         </div>
@@ -627,7 +662,7 @@ export default function DatabasePage({
           <BackIcon size={20} />
           <span>Recherche</span>
         </button>
-        <span className="appbar-title">ADMIN</span>
+        <span className="appbar-title">BASE DE DONNÉES</span>
         {/* Roue dentée : barre supérieure collante, donc toujours accessible
             même en faisant défiler une très longue liste. */}
         <button
@@ -654,6 +689,7 @@ export default function DatabasePage({
           <button
             type="button"
             className="db-add-btn"
+            disabled={!perimetreSur}
             onClick={() => setView({ kind: 'add', tourneeId: tid })}
             aria-label="Ajouter une personne"
           >
@@ -726,17 +762,26 @@ export default function DatabasePage({
                   <button
                     type="button"
                     className="link-btn"
+                    onClick={() => setView({ kind: 'fiche', tourneeId: tid, person: p })}
+                  >
+                    Consulter
+                  </button>
+                  <button
+                    type="button"
+                    className="link-btn"
                     onClick={() => setView({ kind: 'edit', tourneeId: tid, person: p })}
                   >
                     Modifier
                   </button>
-                  <button
-                    type="button"
-                    className="link-btn danger"
-                    onClick={() => setToDelete(p)}
-                  >
-                    Supprimer
-                  </button>
+                  {admin && (
+                    <button
+                      type="button"
+                      className="link-btn danger"
+                      onClick={() => setToDelete(p)}
+                    >
+                      Supprimer
+                    </button>
+                  )}
                 </div>
               </li>
             );
@@ -753,7 +798,9 @@ export default function DatabasePage({
           )}
           {personsState.statut !== 'erreur' && !pret && (
             <li className="empty-row" role="status">
-              Chargement des destinataires…
+              {facteurRelie && !sync.perimetreEnCours && sync.tourneeFixe === null
+                ? 'La tournée de ce téléphone doit être confirmée par le serveur : connectez-vous à Internet.'
+                : 'Chargement des destinataires…'}
             </li>
           )}
           {pret && persons.length === 0 && (
@@ -766,45 +813,9 @@ export default function DatabasePage({
 
       </div>
 
-      {deleteAllOpen && (
-        <div className="modal-backdrop" onClick={cancelDeleteAll}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <p className="modal-text">
-              Supprimer tous les destinataires de la tournée « {nomTournee} » ?
-            </p>
-            <p className="hint">
-              Cette action supprimera définitivement les {persons.length} destinataire
-              {persons.length > 1 ? 's' : ''} de la tournée « {nomTournee} ». Les rues et les
-              autres tournées seront conservées. Cette action est irréversible.
-            </p>
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={deleteAllConfirmed}
-                onChange={(e) => setDeleteAllConfirmed(e.target.checked)}
-              />
-              <span>
-                Je confirme vouloir supprimer tous les destinataires de la tournée « {nomTournee} »
-              </span>
-            </label>
-            <div className="form-actions">
-              <button type="button" className="btn btn-secondary" onClick={cancelDeleteAll}>
-                ANNULER
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                disabled={!deleteAllConfirmed || deleteAllBusy}
-                onClick={() => void confirmDeleteAll()}
-              >
-                SUPPRIMER DÉFINITIVEMENT
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {sessionRequise && <DemandeAdmin onAnnuler={() => setView({ kind: 'list' })} />}
 
-      {toDelete && (
+      {admin && toDelete && (
         <div className="modal-backdrop" onClick={() => setToDelete(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <p className="modal-text">Supprimer {fullName(toDelete)} ?</p>

@@ -26,6 +26,7 @@ import {
 } from '../services/sauvegardeSession';
 import { exporterTourneeJSON } from '../services/exports';
 import { listerCopiesSecurite } from '../db/backupStore';
+import { __resetControleurForTests, initialiserMotDePasseLocal } from '../sync/controleur';
 import DatabasePage from './DatabasePage';
 
 /**
@@ -59,6 +60,9 @@ function reinitStores() {
 beforeEach(async () => {
   reinitialiserIndexedDB();
   __resetSauvegardeSessionForTests();
+  localStorage.clear();
+  __resetControleurForTests();
+  initialiserMotDePasseLocal('mot-de-passe-local-fictif', 'mot-de-passe-local-fictif');
   telecharges = [];
   let blobCourant: Blob | null = null;
   URL.createObjectURL = vi.fn((b: Blob) => {
