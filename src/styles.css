@@ -2139,6 +2139,12 @@ select.input {
   box-shadow: var(--focus-ring);
 }
 
+/* Téléphone de facteur : affichage fixe, non actionnable. */
+.tournee-selector.is-fixe {
+  cursor: default;
+  transform: none;
+}
+
 .tournee-selector.is-busy {
   opacity: 0.7;
 }

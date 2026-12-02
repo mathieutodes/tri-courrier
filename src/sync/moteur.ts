@@ -10,6 +10,9 @@ import {
   type EtatPersistant,
   type MetaSync,
   type Operation,
+  type PageChangements,
+  type ResultatOperation,
+  type SaisieHorsTournee,
   type ServeurSync,
 } from './contrats';
 import {
@@ -60,7 +63,8 @@ export type StatutSync =
   | 'erreur'
   | 'conflit'
   | 'acces-requis'
-  | 'confirmation-requise';
+  | 'confirmation-requise'
+  | 'tournee-requise';
 
 export interface EtatSync {
   statut: StatutSync;
@@ -71,6 +75,10 @@ export interface EtatSync {
   conflitsNonLus: number;
   /** Tournées dont des suppressions massives attendent une confirmation (tournée -> nombre). */
   confirmations: Record<string, number>;
+  /** Saisies d'une autre tournée gardées sur ce téléphone (en attente d'envoi). */
+  horsTournee: number;
+  /** Saisies d'une ancienne tournée transmises à l'administrateur. */
+  transmises: number;
 }
 
 export interface SeuilsSuppression {
@@ -124,6 +132,8 @@ export class MoteurSync {
     erreur: null,
     conflitsNonLus: 0,
     confirmations: {},
+    horsTournee: 0,
+    transmises: 0,
   };
 
   constructor(options: OptionsMoteur) {
@@ -290,6 +300,26 @@ export class MoteurSync {
     if (fait) await this.synchroniser();
   }
 
+  /** ADMIN : applique une saisie écartée parce que le téléphone avait changé de tournée. */
+  async appliquerSaisieEcartee(conflitId: string): Promise<void> {
+    await this.enFile(async () => {
+      const e = await this.o.meta.charger();
+      const c = e.conflits.find((x) => x.id === conflitId);
+      const op = c?.valeurEcartee as Operation | null | undefined;
+      if (!c || !op || !op.type || !op.table || e.perimetre !== 'tout') {
+        throw new ErreurServeur('admin-requis', 'Session administrateur requise.');
+      }
+      e.horsTournee = [
+        ...(e.horsTournee ?? []),
+        { tourneeId: c.tourneeId ?? '', operation: { ...op, op_id: this.o.genererId() }, admin: true },
+      ];
+      e.conflits = e.conflits.map((x) => (x.id === conflitId ? { ...x, traite: true } : x));
+      e.conflitsNonLus = e.conflits.filter((x) => !x.traite).length;
+      await this.o.meta.enregistrer(e);
+    });
+    await this.synchroniser();
+  }
+
   async marquerConflitsLus(): Promise<void> {
     await this.enFile(async () => {
       const e = await this.o.meta.charger();
@@ -317,6 +347,8 @@ export class MoteurSync {
         derniereSynchro: this.o.horloge().toISOString(),
         conflitsNonLus: e.conflitsNonLus,
         confirmations: { ...e.confirmations },
+        horsTournee: e.horsTournee?.length ?? 0,
+        transmises: e.transmises ?? 0,
       });
     } catch (err) {
       const e = await this.o.meta.charger().catch(() => null);
@@ -336,6 +368,7 @@ export class MoteurSync {
   }
 
   private statutApres(e: EtatPersistant, enAttente: number): StatutSync {
+    if (e.perimetre === 'aucun') return 'tournee-requise';
     if (Object.keys(e.confirmations).length > 0) return 'confirmation-requise';
     if (e.conflitsNonLus > 0) return 'conflit';
     return enAttente > 0 ? 'en-attente' : 'synchronise';
@@ -351,18 +384,236 @@ export class MoteurSync {
       e.curseur = 0;
       await this.o.meta.enregistrer(e);
     }
+    if (e.aPurger) e = await this.purger(e);
+    // Périmètre vérifié AVANT tout renvoi : une saisie préparée pour une
+    // tournée devenue inaccessible est mise de côté, jamais perdue.
+    if (e.lot || e.horsTournee?.length) {
+      const page = await this.o.serveur.changementsDepuis(e.curseur ?? 0, 1, e.perimetre ?? '');
+      if (page.changement_perimetre) e = await this.changerPerimetre(e, page);
+      if (e.perimetre === 'aucun') return e;
+    }
+    e = await this.envoyerHorsTournee(e);
     if (e.lot) e = await this.envoyerLot(e);
     e = await this.recevoir(e);
+    if (e.perimetre === 'aucun') return e;
     e = await this.preparerEtEnvoyer(e);
     e = await this.recupererConflits(e);
     return e;
+  }
+
+  // ---------- Périmètre (tournée du téléphone) ----------
+
+  /**
+   * Le SERVEUR a changé ce que ce téléphone peut consulter.
+   *  - 'aucun' : tout reste en place (l'application se verrouille et demande
+   *    de choisir une tournée) ; rien n'est envoyé ni supprimé.
+   *  - 'tout' (ADMIN) : relecture complète.
+   *  - une tournée : les saisies non envoyées des AUTRES tournées sont mises
+   *    de côté, puis leurs données retirées du téléphone. La dernière version
+   *    connue du serveur est oubliée dans la MÊME écriture d'état : ce retrait
+   *    local n'est jamais pris pour une suppression à envoyer.
+   */
+  private async changerPerimetre(e: EtatPersistant, page: PageChangements): Promise<EtatPersistant> {
+    const ancien = e.perimetre;
+    const nouveau = page.perimetre;
+    // Version antérieure de l'application : elle avait tout lu jusque-là.
+    if (ancien === undefined) e.curseursConflits = { tout: e.dernierConflitServeur };
+    e.tourneeAffectee = page.tournee?.id ?? null;
+    if (page.effacee && ancien) {
+      // Suppression DÉFINITIVE de l'ancienne tournée : aucune valeur conservée.
+      this.oublierTournees(e, (t) => t === ancien);
+      e.conflits = e.conflits.filter((c) => c.tourneeId !== ancien);
+      e.horsTournee = (e.horsTournee ?? []).filter((h) => h.tourneeId !== ancien);
+      if (e.lot) {
+        const gardees = e.lot.operations.filter((op) => this.tourneeOperation(e, op) !== ancien);
+        e.lot = gardees.length > 0 ? { ...e.lot, operations: gardees } : null;
+      }
+      e.aPurger = { tournees: [ancien], garder: null };
+    }
+    if (nouveau === ancien) {
+      await this.o.meta.enregistrer(e);
+      return e.aPurger ? this.purger(e) : e;
+    }
+    if (nouveau !== 'aucun' && nouveau !== 'tout') {
+      if (!page.tournee) throw new ErreurServeur('autre', 'Réponse du serveur incomplète.');
+      const locales = await this.o.depot.lire();
+      const nonPartagees = new Set(e.tourneesNonPartagees);
+      const hors = (t: string) => t !== nouveau && !nonPartagees.has(t);
+      const effacee = page.effacee ? ancien : undefined;
+      await this.mettreDeCote(e, (t) => hors(t) && t !== effacee);
+      this.oublierTournees(e, hors);
+      const aRetirer = new Set([...locales.tournees.map((t) => t.id).filter(hors), ...(effacee ? [effacee] : [])]);
+      for (const b of locales.boites ?? []) if (hors(b.tourneeId)) aRetirer.add(b.tourneeId);
+      e.aPurger = {
+        tournees: [...aRetirer],
+        garder: locales.tournees.some((t) => t.id === nouveau)
+          ? null
+          : { id: nouveau, nom: page.tournee.nom, creeLe: page.tournee.cree_le },
+      };
+      e.etaitAdmin = false;
+    }
+    if (nouveau === 'tout') e.etaitAdmin = true;
+    if (nouveau !== 'aucun') {
+      e.curseur = 0; // relecture complète du nouveau périmètre
+      if (ancien && ancien !== 'aucun') {
+        e.curseursConflits = { ...(e.curseursConflits ?? {}), [ancien]: e.dernierConflitServeur };
+      }
+      const connus = e.curseursConflits ?? {};
+      e.dernierConflitServeur = connus[nouveau] ?? connus.tout ?? 0;
+    }
+    e.perimetre = nouveau;
+    e.conflitsNonLus = e.conflits.filter((c) => !c.traite).length;
+    await this.o.meta.enregistrer(e); // l'état D'ABORD : voir `aPurger`
+    return e.aPurger ? this.purger(e) : e;
+  }
+
+  /** Retrait local (repris tel quel après un arrêt brutal). */
+  private async purger(e: EtatPersistant): Promise<EtatPersistant> {
+    const p = e.aPurger!;
+    const locales = await this.o.depot.lire();
+    const ch = changementsVides();
+    ch.tournees.supprimer.push(...p.tournees);
+    if (p.garder && !locales.tournees.some((t) => t.id === p.garder!.id)) ch.tournees.ecrire.push(p.garder);
+    const retirees = new Set(p.tournees);
+    const lignes = lignesLocales(locales);
+    for (const [k, { table, ligne }] of lignes) if (retirees.has(tourneeDe(table, ligne))) lignes.delete(k);
+    this.garderAuMoinsUneTournee(e, lignes, ch);
+    if (ch.tournees.ecrire.some((t) => t.id !== p.garder?.id)) await this.o.meta.enregistrer(e);
+    if (changementsNonVides(ch)) await this.o.depot.appliquer(ch);
+    delete e.aPurger;
+    await this.o.meta.enregistrer(e);
+    return e;
+  }
+
+  /** Oublie tout ce que l'état de synchronisation connaît de ces tournées. */
+  private oublierTournees(e: EtatPersistant, cible: (tournee: string) => boolean): void {
+    for (const [k, b] of Object.entries(e.base)) {
+      if (!cible(tourneeDe(b.table, b.ligne))) continue;
+      delete e.base[k];
+      delete e.refuses[k];
+      if (e.retraits) delete e.retraits[b.ligne.id];
+    }
+    for (const t of Object.keys(e.confirmations)) if (cible(t)) delete e.confirmations[t];
+    for (const t of Object.keys(e.jetons)) if (cible(t)) delete e.jetons[t];
+    // Anomalies venues du serveur : relisibles par une session ADMIN. Celles
+    // de CE téléphone (saisies écartées) restent, derrière l'accès ADMIN.
+    e.conflits = e.conflits.filter((c) => c.origine !== 'serveur' || !c.tourneeId || !cible(c.tourneeId));
+  }
+
+  private tourneeOperation(e: EtatPersistant, op: Operation): string {
+    if (op.table === 'tournees') return op.id;
+    if (op.type === 'creer') return String(op.valeurs.tournee_id);
+    const k = cle(op.table, op.id);
+    return String(e.base[k]?.ligne.tournee_id ?? e.lot?.preparation[k]?.tournee_id ?? '');
+  }
+
+  /** Met de côté TOUTES les saisies non envoyées des tournées visées. */
+  private async mettreDeCote(e: EtatPersistant, cible: (tournee: string) => boolean): Promise<void> {
+    const admin = e.etaitAdmin === true;
+    const deCote = [...(e.horsTournee ?? [])];
+    // Lot déjà préparé (peut-être reçu par le serveur) : mêmes identifiants
+    // d'opération, donc jamais appliqué deux fois.
+    if (e.lot) {
+      const gardees: Operation[] = [];
+      for (const op of e.lot.operations) {
+        const t = this.tourneeOperation(e, op);
+        if (!cible(t)) {
+          gardees.push(op);
+          continue;
+        }
+        deCote.push({ tourneeId: t, operation: op, admin });
+        const k = cle(op.table, op.id);
+        const p = e.lot.preparation[k];
+        if (op.type === 'supprimer' || !p) delete e.base[k];
+        else e.base[k] = { table: op.table, ligne: p, version: e.base[k]?.version ?? 0 };
+      }
+      e.lot = gardees.length > 0 ? { ...e.lot, operations: gardees } : null;
+    }
+    const { operations, tourneeOp } = await this.calculerOperations(e, true);
+    for (const op of operations) {
+      const t = tourneeOp.get(op.op_id) as string;
+      if (cible(t)) deCote.push({ tourneeId: t, operation: op, admin });
+    }
+    e.horsTournee = deCote;
+  }
+
+  /**
+   * Envoie les saisies mises de côté : appliquées si ce téléphone a de nouveau
+   * accès à leur tournée, sinon conservées par le serveur dans les anomalies
+   * de l'administrateur. Celles d'une session ADMIN attendent la suivante.
+   */
+  private async envoyerHorsTournee(e: EtatPersistant): Promise<EtatPersistant> {
+    for (;;) {
+      const lot = (e.horsTournee ?? [])
+        .filter((h) => e.perimetre === 'tout' || h.tourneeId === e.perimetre || !h.admin)
+        .slice(0, this.o.tailleLot);
+      if (lot.length === 0) return e;
+      let resultats: ResultatOperation[];
+      try {
+        resultats = await this.o.serveur.appliquerOperations({
+          operations: lot.map((h) => h.operation),
+          jetons_suppression: [],
+        });
+      } catch (err) {
+        if (!(err instanceof ErreurServeur) || err.code !== 'suppression-massive') throw err;
+        // Suppressions massives anciennes : jamais rejouées sans confirmation.
+        const t = String(err.detail?.tournee_id ?? '');
+        const estVisee = (h: SaisieHorsTournee) => h.operation.type === 'supprimer' && (t === '' || h.tourneeId === t);
+        const visees = (e.horsTournee ?? []).filter(estVisee);
+        if (visees.length === 0) throw err;
+        e.horsTournee = (e.horsTournee ?? []).filter((h) => !estVisee(h));
+        this.noterConflit(e, {
+          origine: 'local',
+          table: 'tournees',
+          enregistrementId: t,
+          tourneeId: t,
+          type: 'refus',
+          groupe: null,
+          valeurRetenue: null,
+          valeurEcartee: null,
+          message: `${visees.length} suppression(s) en attente n’ont pas été appliquées : les fiches sont conservées. Refaites-les si nécessaire.`,
+        });
+        await this.o.meta.enregistrer(e);
+        continue;
+      }
+      const recus = new Map(resultats.map((r) => [r.op_id, r]));
+      for (const h of lot) {
+        const r = recus.get(h.operation.op_id);
+        if (r?.statut !== 'refuse') continue;
+        if (r.message === 'tournee-non-autorisee') {
+          if (!r.rejoue) e.transmises = (e.transmises ?? 0) + 1;
+          continue;
+        }
+        this.noterConflit(e, {
+          origine: 'local',
+          table: h.operation.table,
+          enregistrementId: h.operation.id,
+          tourneeId: h.tourneeId,
+          type: 'refus',
+          groupe: null,
+          valeurRetenue: null,
+          valeurEcartee: h.operation.type === 'creer' ? h.operation.valeurs : h.operation.type === 'modifier' ? h.operation.apres : null,
+          message: r.message ?? 'Modification refusée par le serveur.',
+        });
+      }
+      const traitees = new Set(lot.map((h) => h.operation.op_id));
+      e.horsTournee = (e.horsTournee ?? []).filter((h) => !traitees.has(h.operation.op_id));
+      await this.o.meta.enregistrer(e);
+    }
   }
 
   // ---------- Réception ----------
 
   private async recevoir(e: EtatPersistant): Promise<EtatPersistant> {
     for (;;) {
-      const page = await this.o.serveur.changementsDepuis(e.curseur ?? 0, this.o.taillePage);
+      const page = await this.o.serveur.changementsDepuis(e.curseur ?? 0, this.o.taillePage, e.perimetre ?? '');
+      if (page.changement_perimetre) {
+        e = await this.changerPerimetre(e, page);
+        if (e.perimetre === 'aucun') return e;
+        if (e.horsTournee?.length) this.relancer = true; // envoyées au cycle suivant
+        continue;
+      }
+      e.tourneeAffectee = page.tournee?.id ?? null;
       if (page.changements.length > 0) {
         const lignes = lignesLocales(await this.o.depot.lire());
         const ch = changementsVides();
@@ -517,14 +768,15 @@ export class MoteurSync {
     return this.envoyerLot(e);
   }
 
-  private async calculerOperations(e: EtatPersistant): Promise<{
+  private async calculerOperations(e: EtatPersistant, toutes = false): Promise<{
     operations: Operation[];
     lignes: Map<string, Ligne>;
     tourneeOp: Map<string, string>;
     confirmationsModifiees: boolean;
   }> {
     const locales = lignesLocales(await this.o.depot.lire());
-    const nonPartagees = new Set(e.tourneesNonPartagees);
+    // Tournées en cours de retrait local : leurs fiches ne sont ni des créations ni des suppressions.
+    const nonPartagees = new Set([...e.tourneesNonPartagees, ...(e.aPurger?.tournees ?? [])]);
     const lignes = new Map<string, Ligne>();
     const tourneeOp = new Map<string, string>();
     const creations: Record<TableSync, Operation[]> = { tournees: [], rues: [], destinataires: [], boites: [] };
@@ -613,7 +865,7 @@ export class MoteurSync {
         }
       }
     }
-    const garder = (op: Operation) => !retenues.has(tourneeOp.get(op.op_id) as string);
+    const garder = (op: Operation) => toutes || !retenues.has(tourneeOp.get(op.op_id) as string);
 
     return {
       operations: [
@@ -705,6 +957,13 @@ export class MoteurSync {
           });
           supprimerLocal(ch, op.table, op.id);
         }
+      } else if (r.message === 'tournee-non-autorisee') {
+        // Réaffectation survenue pendant l'envoi : la saisie est déjà chez
+        // l'administrateur (ou déjà appliquée) ; le nettoyage suit.
+        if (!r.rejoue) e.transmises = (e.transmises ?? 0) + 1;
+        if (op.type === 'supprimer' || !P) delete e.base[k];
+        else e.base[k] = { table: op.table, ligne: P, version: 0 };
+        this.relancer = true;
       } else if (r.message === 'admin-requis' && S) {
         // Action réservée à l'administrateur (suppression, tournée, rue), par
         // exemple préparée hors connexion pendant une session ADMIN expirée
@@ -779,6 +1038,8 @@ export class MoteurSync {
     const liste = await this.o.serveur.conflitsDepuis(e.dernierConflitServeur);
     if (liste.length === 0) return e;
     for (const c of liste) {
+      // Déjà connu (relecture après un changement de périmètre).
+      if (e.conflits.some((x) => x.origine === 'serveur' && x.le === c.le && x.enregistrementId === c.enregistrement_id && x.groupe === c.groupe && x.type === c.type)) continue;
       this.noterConflit(e, {
         origine: 'serveur',
         table: c.table_nom,

@@ -7,6 +7,7 @@ import {
   type ServeurAcces,
   type Operation,
   type PageChangements,
+  type ReponseTournees,
   type ResultatOperation,
   type ServeurSync,
 } from '../contrats';
@@ -54,8 +55,24 @@ export class TransportPglite implements ServeurSync, ServeurAcces {
     return this.rpc<EtatAccesServeur>('etat_acces', []);
   }
 
-  inscrireAppareil(jeton: string) {
-    return this.rpc<{ ok: boolean; raison?: string }>('inscrire_appareil', [jeton]);
+  inscrireAppareil(jeton: string, tourneeId: string) {
+    return this.rpc<{ ok: boolean; raison?: string }>('inscrire_appareil_tournee', [jeton, tourneeId]);
+  }
+
+  tourneesPourInscription(jeton: string) {
+    return this.rpc<ReponseTournees>('tournees_pour_inscription', [jeton]);
+  }
+
+  tourneesAChoisir() {
+    return this.rpc<ReponseTournees>('tournees_a_choisir', []);
+  }
+
+  choisirTournee(tourneeId: string) {
+    return this.rpc<{ ok: boolean; raison?: string }>('choisir_tournee', [tourneeId]);
+  }
+
+  async affecterTournee(userId: string, tourneeId: string): Promise<void> {
+    await this.rpc<unknown>('admin_affecter_tournee', [userId, tourneeId]);
   }
 
   ouvrirSessionAdmin(motDePasse: string) {
@@ -94,8 +111,8 @@ export class TransportPglite implements ServeurSync, ServeurAcces {
     return this.rpc<{ statut: string; destinataires?: number }>('admin_supprimer_tournee_definitivement', [tourneeId]);
   }
 
-  changementsDepuis(curseur: number, limite: number): Promise<PageChangements> {
-    return this.rpc<PageChangements>('changements_depuis_v2', [curseur, limite]);
+  changementsDepuis(curseur: number, limite: number, perimetre: string): Promise<PageChangements> {
+    return this.rpc<PageChangements>('changements_depuis_v3', [curseur, limite, perimetre]);
   }
 
   async appliquerOperations(lot: { operations: Operation[]; jetons_suppression: string[] }): Promise<ResultatOperation[]> {

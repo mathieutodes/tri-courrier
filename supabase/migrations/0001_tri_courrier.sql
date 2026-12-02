@@ -9,7 +9,7 @@
 --    stocké haché (`tri.definir_mot_de_passe_admin`, éditeur SQL uniquement).
 --  - Permissions vérifiées ICI, opération par opération (y compris pour les
 --    opérations envoyées après une période hors connexion) : les facteurs
---    lisent tout, créent et modifient les destinataires ; seules les sessions
+--    lisent, créent et modifient les destinataires de LEUR tournée ; seules les sessions
 --    administrateur suppriment, gèrent tournées et rues, restaurent.
 --
 -- Principe de REFUS PAR DÉFAUT :
@@ -81,7 +81,11 @@ create table tri.appareils (
   dernier_acces timestamptz not null default now(),
   revoque_le timestamptz,
   -- Session administrateur ouverte sur ce téléphone jusqu'à cette date.
-  admin_jusqua timestamptz
+  admin_jusqua timestamptz,
+  -- Tournée du facteur (NULL : pas encore choisie, aucune donnée accessible).
+  -- Sans clé étrangère : une tournée supprimée laisse le téléphone SANS accès,
+  -- jusqu'à un nouveau choix ; une tournée restaurée lui est rendue.
+  tournee_id uuid
 );
 
 -- Liens d'inscription : seul le HACHAGE du jeton est conservé ; usage unique.
@@ -436,6 +440,59 @@ begin
   end if;
 end $$;
 
+-- -----------------------------------------------------------------------------
+-- PÉRIMÈTRE d'un téléphone, décidé ICI seulement (jamais d'après un
+-- identifiant envoyé par le téléphone) :
+--   'tout'  : session ADMIN valide ;
+--   <uuid>  : tournée d'affectation, tant qu'elle existe ;
+--   'aucun' : aucune tournée (ou tournée supprimée) -> aucune donnée.
+-- -----------------------------------------------------------------------------
+create function tri.tournee_affectee() returns uuid
+language sql stable security definer set search_path = '' as $$
+  select t.id from tri.appareils a join tri.tournees t on t.id = a.tournee_id
+  where a.user_id = auth.uid() and t.supprime_le is null and tri.est_autorise()
+$$;
+
+create function tri.perimetre() returns text
+language sql stable security definer set search_path = '' as $$
+  select case when tri.est_admin() then 'tout' else coalesce(tri.tournee_affectee()::text, 'aucun') end
+$$;
+
+-- Tournée RÉELLE d'un enregistrement (supprimé compris), ou NULL.
+create function tri.tournee_reelle(p_table text, p_id uuid) returns uuid
+language sql stable security definer set search_path = '' as $$
+  select coalesce(
+    case p_table
+      when 'tournees' then (select id from tri.tournees where id = p_id)
+      when 'rues' then (select tournee_id from tri.rues where id = p_id)
+      when 'destinataires' then (select tournee_id from tri.destinataires where id = p_id)
+      when 'boites' then (select tournee_id from tri.boites where id = p_id)
+    end,
+    (select tournee_id from tri.pierres_tombales where table_nom = p_table and id = p_id)
+  )
+$$;
+
+-- Liste de choix : identifiants et noms SEULEMENT.
+create function tri.liste_tournees() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'nom', nom) order by nom), '[]'::jsonb)
+  from tri.tournees where supprime_le is null
+$$;
+
+-- Limitation des tentatives d'inscription (NULL : autorisé).
+create function tri.blocage_inscription() returns text
+language sql stable security definer set search_path = '' as $$
+  select case
+    when (select count(*) from tri.tentatives
+          where user_id = auth.uid() and type = 'inscription' and le > now() - c.fenetre_echecs) >= c.max_echecs_appareil
+      then 'trop-de-tentatives'
+    when (select count(*) from tri.tentatives
+          where type = 'inscription' and le > now() - c.fenetre_echecs_global) >= c.max_echecs_global
+      then 'verrouillage-temporaire'
+  end
+  from tri.config c
+$$;
+
 -- Inscription d'un téléphone par lien individuel (usage unique, courte
 -- durée). Ne lève jamais d'erreur pour un jeton faux (l'échec est compté).
 create function public.inscrire_appareil(p_jeton text) returns jsonb
@@ -473,13 +530,105 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
+-- Tournées proposées au détenteur d'une invitation VALIDE : l'invitation
+-- n'est pas consommée ; un jeton faux est compté comme une tentative.
+create function public.tournees_pour_inscription(p_jeton text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_blocage text;
+begin
+  if auth.uid() is null then
+    raise exception 'session-requise' using errcode = '28000';
+  end if;
+  v_blocage := tri.blocage_inscription();
+  if v_blocage is not null then
+    return jsonb_build_object('ok', false, 'raison', v_blocage);
+  end if;
+  if not exists (
+    select 1 from tri.invitations
+    where p_jeton is not null and length(p_jeton) <= 200
+      and jeton_hash = encode(extensions.digest(p_jeton, 'sha256'), 'hex')
+      and utilise_le is null and expire_le > now()
+  ) then
+    insert into tri.tentatives (user_id, type) values (auth.uid(), 'inscription');
+    return jsonb_build_object('ok', false, 'raison', 'lien-invalide');
+  end if;
+  return jsonb_build_object('ok', true, 'tournees', tri.liste_tournees());
+end $$;
+
+-- Inscription ET affectation, en UNE transaction : si la tournée n'existe
+-- plus, l'invitation n'est pas consommée.
+create function public.inscrire_appareil_tournee(p_jeton text, p_tournee uuid) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_res jsonb;
+begin
+  if auth.uid() is null then
+    raise exception 'session-requise' using errcode = '28000';
+  end if;
+  perform 1 from tri.tournees where id = p_tournee and supprime_le is null for share;
+  if not found then
+    return jsonb_build_object('ok', false, 'raison', 'tournee-invalide');
+  end if;
+  v_res := public.inscrire_appareil(p_jeton);
+  if (v_res ->> 'ok')::boolean then
+    update tri.appareils set tournee_id = p_tournee where user_id = auth.uid();
+  end if;
+  return v_res;
+end $$;
+
+-- Téléphone DÉJÀ inscrit sans tournée (ou dont la tournée a été supprimée) :
+-- choix UNIQUE ; ensuite seul l'administrateur peut le changer.
+create function public.tournees_a_choisir() returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform tri.exiger_acces();
+  if tri.tournee_affectee() is not null then
+    return jsonb_build_object('ok', false, 'raison', 'deja-affecte');
+  end if;
+  return jsonb_build_object('ok', true, 'tournees', tri.liste_tournees());
+end $$;
+
+create function public.choisir_tournee(p_tournee uuid) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform tri.exiger_acces();
+  perform 1 from tri.appareils where user_id = auth.uid() for update;
+  if tri.tournee_affectee() is not null then
+    return jsonb_build_object('ok', false, 'raison', 'deja-affecte');
+  end if;
+  perform 1 from tri.tournees where id = p_tournee and supprime_le is null for share;
+  if not found then
+    return jsonb_build_object('ok', false, 'raison', 'tournee-invalide');
+  end if;
+  update tri.appareils set tournee_id = p_tournee where user_id = auth.uid();
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Réaffectation par l'ADMIN, sans réinscription : effet immédiat (même verrou
+-- que les écritures). Aucune donnée de tournée n'est modifiée.
+create function public.admin_affecter_tournee(p_user_id uuid, p_tournee uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform tri.exiger_admin();
+  perform pg_advisory_xact_lock(424242);
+  if not exists (select 1 from tri.tournees where id = p_tournee and supprime_le is null) then
+    raise exception 'tournee-introuvable';
+  end if;
+  update tri.appareils set tournee_id = p_tournee where user_id = p_user_id;
+  if not found then
+    raise exception 'appareil-introuvable';
+  end if;
+end $$;
+
 create function public.etat_acces() returns jsonb
 language sql stable security definer set search_path = '' as $$
   select jsonb_build_object(
     'session', auth.uid() is not null,
     'autorise', tri.est_autorise(),
     'admin', tri.est_admin(),
-    'admin_jusqua', (select admin_jusqua from tri.appareils where user_id = auth.uid() and admin_jusqua > now())
+    'admin_jusqua', (select admin_jusqua from tri.appareils where user_id = auth.uid() and admin_jusqua > now()),
+    'tournee_id', tri.tournee_affectee()
   )
 $$;
 
@@ -560,9 +709,13 @@ begin
       'user_id', a.user_id, 'libelle', a.libelle, 'autorise_le', a.autorise_le,
       'dernier_acces', a.dernier_acces, 'admin', coalesce(a.admin_jusqua > now(), false),
       'revoque', a.revoque_le is not null or a.generation <> c.generation,
-      'actuel', a.user_id = auth.uid()
+      'actuel', a.user_id = auth.uid(),
+      'inactif', a.dernier_acces <= now() - c.duree_inactivite_max,
+      'tournee_id', a.tournee_id, 'tournee_nom', t.nom,
+      'tournee_supprimee', a.tournee_id is not null and t.id is null
     ) order by a.autorise_le)
-    from tri.appareils a, tri.config c
+    from tri.appareils a cross join tri.config c
+    left join tri.tournees t on t.id = a.tournee_id and t.supprime_le is null
   ), '[]'::jsonb);
 end $$;
 
@@ -688,7 +841,9 @@ end $$;
 -- -----------------------------------------------------------------------------
 -- Pas STABLE : PostgREST exécuterait la fonction en LECTURE SEULE, or
 -- `tri.exiger_acces()` met à jour la date de dernier accès de l'appareil.
-create function public.changements_depuis(p_curseur bigint, p_limite integer default 500) returns jsonb
+-- Lecture commune : `p_tournee` NULL = toutes (ADMIN). Le périmètre est
+-- TOUJOURS fourni par `tri.perimetre()`, jamais par le téléphone.
+create function tri.changements(p_curseur bigint, p_limite integer, p_boites boolean, p_tournee uuid) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   v_limite integer := least(greatest(coalesce(p_limite, 500), 1), 1000);
@@ -696,12 +851,15 @@ declare
   v_n integer;
   v_curseur bigint;
 begin
-  perform tri.exiger_acces();
   with ch as (
-    select 'tournees' as t, id, seq from tri.tournees where seq > p_curseur
-    union all select 'rues', id, seq from tri.rues where seq > p_curseur
-    union all select 'destinataires', id, seq from tri.destinataires where seq > p_curseur
-    union all select table_nom, id, seq from tri.pierres_tombales where seq > p_curseur and table_nom <> 'boites'
+    select 'tournees' as t, id, seq from tri.tournees where seq > p_curseur and (p_tournee is null or id = p_tournee)
+    union all select 'rues', id, seq from tri.rues where seq > p_curseur and (p_tournee is null or tournee_id = p_tournee)
+    union all select 'destinataires', id, seq from tri.destinataires
+      where seq > p_curseur and (p_tournee is null or tournee_id = p_tournee)
+    union all select 'boites', id, seq from tri.boites
+      where p_boites and seq > p_curseur and (p_tournee is null or tournee_id = p_tournee)
+    union all select table_nom, id, seq from tri.pierres_tombales
+      where seq > p_curseur and (p_boites or table_nom <> 'boites') and (p_tournee is null or tournee_id = p_tournee)
   ), page as (
     select * from ch order by seq limit v_limite
   )
@@ -716,36 +874,63 @@ begin
   );
 end $$;
 
+-- Anciennes versions de l'application : même périmètre. Sans tournée, une
+-- erreur SANS verrouillage ('tournee-requise') : ces versions gardent leurs
+-- modifications en attente jusqu'à leur mise à jour automatique.
+create function tri.changements_ancienne_version(p_curseur bigint, p_limite integer, p_boites boolean) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_perimetre text;
+begin
+  perform tri.exiger_acces();
+  v_perimetre := tri.perimetre();
+  if v_perimetre = 'aucun' then
+    raise exception 'tournee-requise';
+  end if;
+  return tri.changements(p_curseur, p_limite, p_boites, case when v_perimetre <> 'tout' then v_perimetre::uuid end);
+end $$;
+
+create function public.changements_depuis(p_curseur bigint, p_limite integer default 500) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  return tri.changements_ancienne_version(p_curseur, p_limite, false);
+end $$;
+
 -- Version 2 (application avec contrôle d'adresse) : inclut les boîtes aux
 -- lettres. `changements_depuis` (sans boîtes) reste servie aux téléphones
 -- pas encore mis à jour, qui ne connaissent pas cette table.
 create function public.changements_depuis_v2(p_curseur bigint, p_limite integer default 500) returns jsonb
 language plpgsql security definer set search_path = '' as $$
+begin
+  return tri.changements_ancienne_version(p_curseur, p_limite, true);
+end $$;
+
+-- Version 3 : le téléphone annonce le périmètre qu'il CROIT avoir. S'il a
+-- changé, aucune donnée n'est transmise : le nouveau périmètre est indiqué,
+-- le téléphone sécurise ses modifications puis nettoie ses données locales.
+create function public.changements_depuis_v3(p_curseur bigint, p_limite integer, p_perimetre text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
 declare
-  v_limite integer := least(greatest(coalesce(p_limite, 500), 1), 1000);
-  v_lignes jsonb;
-  v_n integer;
-  v_curseur bigint;
+  v_perimetre text;
+  v_res jsonb;
 begin
   perform tri.exiger_acces();
-  with ch as (
-    select 'tournees' as t, id, seq from tri.tournees where seq > p_curseur
-    union all select 'rues', id, seq from tri.rues where seq > p_curseur
-    union all select 'destinataires', id, seq from tri.destinataires where seq > p_curseur
-    union all select 'boites', id, seq from tri.boites where seq > p_curseur
-    union all select table_nom, id, seq from tri.pierres_tombales where seq > p_curseur
-  ), page as (
-    select * from ch order by seq limit v_limite
-  )
-  select coalesce(jsonb_agg(jsonb_build_object('table', t, 'ligne', tri.ligne(t, id)) order by seq), '[]'::jsonb),
-         count(*), max(seq)
-    into v_lignes, v_n, v_curseur
-  from page;
-  return jsonb_build_object(
-    'changements', v_lignes,
-    'curseur', coalesce(v_curseur, p_curseur),
-    'termine', v_n < v_limite
+  v_perimetre := tri.perimetre();
+  v_res := jsonb_build_object(
+    'perimetre', v_perimetre,
+    'tournee', (select jsonb_build_object('id', id, 'nom', nom, 'cree_le', cree_le)
+                from tri.tournees where id = tri.tournee_affectee())
   );
+  if v_perimetre = 'aucun' or p_perimetre is distinct from v_perimetre then
+    return v_res || jsonb_build_object(
+      'changement_perimetre', true,
+      -- Ancienne tournée EFFACÉE définitivement : rien ne doit en rester.
+      'effacee', exists (select 1 from tri.pierres_tombales
+                         where table_nom = 'tournees' and motif = 'effacement' and id = tri.uuid_ou_null(p_perimetre)),
+      'changements', '[]'::jsonb, 'curseur', p_curseur, 'termine', true
+    );
+  end if;
+  return v_res || tri.changements(p_curseur, p_limite, true, case when v_perimetre <> 'tout' then v_perimetre::uuid end);
 end $$;
 
 -- -----------------------------------------------------------------------------
@@ -1111,15 +1296,24 @@ declare
   v_resultats jsonb := '[]'::jsonb;
   v_op_id uuid;
   v_admin boolean;
+  v_perimetre text;
+  v_tournee uuid;
+  v_visible boolean;
   v_retrait boolean;
   v_modifications integer := 0;
 begin
   perform tri.exiger_acces();
-  v_admin := tri.est_admin();
   if jsonb_typeof(v_ops) <> 'array' or jsonb_array_length(v_ops) > 500 then
     raise exception 'lot-invalide';
   end if;
   perform pg_advisory_xact_lock(424242);
+  -- Périmètre lu APRÈS le verrou : une réaffectation s'applique immédiatement.
+  v_perimetre := tri.perimetre();
+  v_admin := v_perimetre = 'tout';
+  if v_perimetre = 'aucun' then
+    -- Lot entier refusé sans rien enregistrer : le téléphone le conserve.
+    raise exception 'tournee-requise';
+  end if;
   -- Garde-fou de suppression massive : seules les sessions administrateur
   -- peuvent supprimer (les autres suppressions sont refusées plus bas).
   if v_admin then
@@ -1137,8 +1331,25 @@ begin
       ));
       continue;
     end if;
+    -- Tournée RÉELLE de la fiche ; à défaut (création), celle annoncée.
+    v_tournee := coalesce(
+      tri.tournee_reelle(v_op ->> 'table', (v_op ->> 'id')::uuid),
+      case when v_op ->> 'type' = 'creer' and v_op ->> 'table' <> 'tournees'
+           then tri.uuid_ou_null(v_op -> 'valeurs' ->> 'tournee_id') end
+    );
+    v_visible := v_admin or coalesce(v_tournee::text = v_perimetre, false);
     select resultat into v_res from tri.operations where op_id = v_op_id;
     if found then
+      if not v_visible then
+        -- Déjà traitée avant un changement de tournée : rien n'est révélé.
+        v_resultats := v_resultats || jsonb_build_array(jsonb_build_object(
+          'op_id', v_op_id, 'statut', 'refuse', 'message', 'tournee-non-autorisee', 'rejoue', true, 'ligne', null
+        ));
+        continue;
+      end if;
+      if not v_admin then
+        v_res := v_res - 'conflits';
+      end if;
       v_resultats := v_resultats || jsonb_build_array(
         v_res || jsonb_build_object('rejoue', true, 'ligne', tri.ligne(v_op ->> 'table', (v_op ->> 'id')::uuid))
       );
@@ -1151,8 +1362,21 @@ begin
       v_res := jsonb_build_object('op_id', v_op_id, 'statut', 'efface');
       insert into tri.operations (op_id, resultat) values (v_op_id, v_res);
       v_resultats := v_resultats || jsonb_build_array(
-        v_res || jsonb_build_object('ligne', tri.ligne(v_op ->> 'table', (v_op ->> 'id')::uuid))
+        v_res || jsonb_build_object('ligne', case when v_visible then tri.ligne(v_op ->> 'table', (v_op ->> 'id')::uuid) end)
       );
+      continue;
+    end if;
+    -- ISOLATION : un facteur n'agit que dans SA tournée. Rien n'est appliqué
+    -- ni révélé ; sa saisie est conservée UNE fois pour l'administrateur
+    -- (aucune perte silencieuse après une réaffectation).
+    if not v_visible then
+      if not exists (select 1 from tri.conflits where op_id = v_op_id and message = 'tournee-non-autorisee') then
+        insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
+          values (v_op ->> 'table', (v_op ->> 'id')::uuid, v_tournee, 'refus', v_op, 'tournee-non-autorisee', v_op_id);
+      end if;
+      v_resultats := v_resultats || jsonb_build_array(jsonb_build_object(
+        'op_id', v_op_id, 'statut', 'refuse', 'message', 'tournee-non-autorisee', 'ligne', null
+      ));
       continue;
     end if;
     -- PERMISSIONS, vérifiées au moment de l'application (même pour une
@@ -1165,8 +1389,7 @@ begin
     v_retrait := not v_admin and tri.retrait_autorise(v_op);
     if not v_admin and not v_retrait and (v_op ->> 'type' = 'supprimer' or v_op ->> 'table' in ('tournees', 'rues')) then
       insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
-        values (v_op ->> 'table', (v_op ->> 'id')::uuid, tri.uuid_ou_null(v_op -> 'valeurs' ->> 'tournee_id'),
-                'refus', v_op, 'admin-requis', v_op_id);
+        values (v_op ->> 'table', (v_op ->> 'id')::uuid, v_tournee, 'refus', v_op, 'admin-requis', v_op_id);
       v_resultats := v_resultats || jsonb_build_array(jsonb_build_object(
         'op_id', v_op_id, 'statut', 'refuse', 'message', 'admin-requis',
         'ligne', tri.ligne(v_op ->> 'table', (v_op ->> 'id')::uuid)
@@ -1181,7 +1404,7 @@ begin
       v_res := jsonb_build_object('statut', 'refuse', 'message', sqlerrm);
       insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
         values (coalesce(v_op ->> 'table', '?'), coalesce((v_op ->> 'id')::uuid, gen_random_uuid()),
-                tri.uuid_ou_null(v_op -> 'valeurs' ->> 'tournee_id'), 'refus', v_op, sqlerrm, v_op_id);
+                v_tournee, 'refus', v_op, sqlerrm, v_op_id);
     end;
     v_res := v_res || jsonb_build_object('op_id', v_op_id);
     insert into tri.operations (op_id, resultat) values (v_op_id, v_res);
@@ -1210,11 +1433,16 @@ end $$;
 -- -----------------------------------------------------------------------------
 create function public.conflits_depuis(p_id bigint) returns jsonb
 language plpgsql security definer set search_path = '' as $$
+declare
+  v_perimetre text;
 begin
   perform tri.exiger_acces();
+  v_perimetre := tri.perimetre();
   return coalesce((
     select jsonb_agg(to_jsonb(c) order by c.id) from (
-      select * from tri.conflits where id > coalesce(p_id, 0) order by id limit 500
+      select * from tri.conflits
+      where id > coalesce(p_id, 0) and (v_perimetre = 'tout' or tournee_id::text = v_perimetre)
+      order by id limit 500
     ) c
   ), '[]'::jsonb);
 end $$;
@@ -1330,6 +1558,12 @@ begin
   foreach f in array array[
     'public.inscrire_appareil(text)',
     'public.etat_acces()',
+    'public.inscrire_appareil_tournee(text, uuid)',
+    'public.tournees_pour_inscription(text)',
+    'public.tournees_a_choisir()',
+    'public.choisir_tournee(uuid)',
+    'public.admin_affecter_tournee(uuid, uuid)',
+    'public.changements_depuis_v3(bigint, integer, text)',
     'public.admin_ouvrir_session(text)',
     'public.admin_fermer_session()',
     'public.admin_creer_invitation(text)',

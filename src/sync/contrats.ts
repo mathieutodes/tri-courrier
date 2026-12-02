@@ -19,7 +19,22 @@ export interface PageChangements {
   changements: ChangementServeur[];
   curseur: number;
   termine: boolean;
+  /** Périmètre décidé par le SERVEUR : 'tout' (ADMIN), tournée, ou 'aucun'. */
+  perimetre: string;
+  /** Tournée d'affectation de ce téléphone (même pendant une session ADMIN). */
+  tournee: { id: string; nom: string; cree_le: string } | null;
+  /** Le périmètre annoncé n'est plus le bon : aucune donnée n'a été transmise. */
+  changement_perimetre?: boolean;
+  /** L'ancienne tournée a été supprimée définitivement. */
+  effacee?: boolean;
 }
+
+export interface TourneeProposee {
+  id: string;
+  nom: string;
+}
+
+export type ReponseTournees = { ok: boolean; raison?: string; tournees?: TourneeProposee[] };
 
 export type Operation =
   | { op_id: string; type: 'creer'; table: TableSync; id: string; valeurs: Ligne }
@@ -78,6 +93,11 @@ export interface AppareilServeur {
   admin: boolean;
   revoque: boolean;
   actuel: boolean;
+  /** Plus de 90 jours sans contact : accès expiré. */
+  inactif?: boolean;
+  tournee_id?: string | null;
+  tournee_nom?: string | null;
+  tournee_supprimee?: boolean;
 }
 
 export interface AlerteServeur {
@@ -89,7 +109,14 @@ export interface AlerteServeur {
 /** Fonctions d'accès et d'administration (protégées côté serveur). */
 export interface ServeurAcces {
   etatAcces(): Promise<EtatAccesServeur>;
-  inscrireAppareil(jeton: string): Promise<{ ok: boolean; raison?: string }>;
+  /** Tournées proposées au détenteur d'une invitation valide (jamais consommée ici). */
+  tourneesPourInscription(jeton: string): Promise<ReponseTournees>;
+  /** Inscription ET affectation, atomiques. */
+  inscrireAppareil(jeton: string, tourneeId: string): Promise<{ ok: boolean; raison?: string }>;
+  /** Téléphone déjà inscrit mais sans tournée : liste, puis choix unique. */
+  tourneesAChoisir(): Promise<ReponseTournees>;
+  choisirTournee(tourneeId: string): Promise<{ ok: boolean; raison?: string }>;
+  affecterTournee(userId: string, tourneeId: string): Promise<void>;
   ouvrirSessionAdmin(motDePasse: string): Promise<{ ok: boolean; raison?: string; admin_jusqua?: string }>;
   fermerSessionAdmin(): Promise<void>;
   creerInvitation(libelle: string): Promise<{ jeton: string; expire_le: string }>;
@@ -104,7 +131,7 @@ export interface ServeurAcces {
 }
 
 export interface ServeurSync {
-  changementsDepuis(curseur: number, limite: number): Promise<PageChangements>;
+  changementsDepuis(curseur: number, limite: number, perimetre: string): Promise<PageChangements>;
   appliquerOperations(lot: { operations: Operation[]; jetons_suppression: string[] }): Promise<ResultatOperation[]>;
   autoriserSuppressionMassive(tourneeId: string, nombre: number): Promise<{ jeton: string }>;
   conflitsDepuis(id: number): Promise<ConflitServeur[]>;
@@ -196,6 +223,17 @@ export interface ConflitLocal {
   message: string | null;
 }
 
+/** Saisie non envoyée d'une tournée devenue inaccessible à ce téléphone. */
+export interface SaisieHorsTournee {
+  tourneeId: string;
+  operation: Operation;
+  /**
+   * Préparée pendant une session ADMIN : gardée sur ce téléphone jusqu'à la
+   * prochaine session ADMIN. Sinon, transmise à l'administrateur (anomalies).
+   */
+  admin: boolean;
+}
+
 export interface EtatPersistant {
   /** `null` : téléphone jamais relié au serveur. */
   curseur: number | null;
@@ -221,6 +259,18 @@ export interface EtatPersistant {
    * le serveur l'autorise à un facteur.
    */
   retraits?: Record<string, string>;
+  /** Dernier périmètre indiqué par le serveur (absent : version antérieure). */
+  perimetre?: string;
+  tourneeAffectee?: string | null;
+  /** Une session ADMIN a eu accès à tout depuis le dernier nettoyage. */
+  etaitAdmin?: boolean;
+  /** Nettoyage local décidé mais peut-être interrompu (repris au démarrage). */
+  aPurger?: { tournees: string[]; garder: { id: string; nom: string; creeLe: string } | null };
+  horsTournee?: SaisieHorsTournee[];
+  /** Saisies hors tournée transmises à l'administrateur depuis ce téléphone. */
+  transmises?: number;
+  /** Curseur des anomalies, par périmètre. */
+  curseursConflits?: Record<string, number>;
 }
 
 export function etatInitial(): EtatPersistant {

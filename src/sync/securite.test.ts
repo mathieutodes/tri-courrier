@@ -61,6 +61,12 @@ describe('Contournement de l’inscription, de la session administrateur et des 
     const appels: [string, unknown[]][] = [
       ['inscrire_appareil', ['x']],
       ['etat_acces', []],
+      ['tournees_pour_inscription', ['x']],
+      ['inscrire_appareil_tournee', ['x', T]],
+      ['tournees_a_choisir', []],
+      ['choisir_tournee', [T]],
+      ['admin_affecter_tournee', [TEL, T]],
+      ['changements_depuis_v3', [0, 10, 'tout']],
       ['admin_ouvrir_session', [MOT_DE_PASSE_ADMIN_TEST]],
       ['admin_creer_invitation', ['x']],
       ['admin_invitation_utilisee', ['x']],

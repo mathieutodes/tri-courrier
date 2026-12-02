@@ -8,10 +8,10 @@ validation de l'employeur.
 
 - **Facteurs : rien à saisir.** Pas de compte, pas d'identifiant, pas de mot
   de passe. Chaque téléphone est inscrit une seule fois par l'administrateur.
-- **Une base centrale, toutes les tournées communes.** Plus de notion de
-  tournée « locale » ou « partagée » : la synchronisation est transparente. La
-  tournée active reste une préférence locale à chaque téléphone.
-- **Interface facteur minimale :** recherche, choix de la tournée, ajout et
+- **Une base centrale, une tournée par téléphone de facteur.** Chaque
+  téléphone est affecté à UNE tournée, seule accessible ; une session ADMIN
+  valide accède à toutes (la tournée active y reste une préférence locale).
+- **Interface facteur minimale :** recherche dans sa tournée, ajout et
   modification des destinataires (remarques, réexpéditions).
 - **Page ADMIN** (bouton discret de l'accueil, mot de passe, session de 12 h) :
   destinataires (dont suppressions), import xlsx/CSV/JSON, export, tournées,
@@ -26,7 +26,7 @@ validation de l'employeur.
 | Élément | Mise en œuvre |
 |---|---|
 | Identité technique du téléphone | Session **anonyme** Supabase (« Anonymous sign-ins »), créée automatiquement : invisible, sans e-mail ni nom |
-| Inscription d'un téléphone | **Lien individuel** créé dans ADMIN › Téléphones (`public.admin_creer_invitation`) : **usage unique**, valable **15 minutes**. Le jeton n'est renvoyé qu'une fois ; seul son **hachage SHA-256** est conservé. Ouvrir le lien (`#/inscription/<jeton>`) ne le consomme **jamais** : l'inscription (`public.inscrire_appareil`) n'a lieu qu'après validation explicite, de préférence dans l'application installée (lien collé, ou proposé automatiquement sur Android). ADMIN suit CETTE invitation par l'empreinte de son jeton (`public.admin_invitation_utilisee`). Sans réseau, le lien validé est gardé et l'inscription se fait au retour de la connexion |
+| Inscription d'un téléphone | **Lien individuel** créé dans ADMIN › Téléphones (`public.admin_creer_invitation`) : **usage unique**, valable **15 minutes**. Le jeton n'est renvoyé qu'une fois ; seul son **hachage SHA-256** est conservé. Ouvrir le lien (`#/inscription/<jeton>`) ne le consomme **jamais** : l'inscription (`public.inscrire_appareil_tournee`, avec le choix de la tournée) n'a lieu qu'après validation explicite, de préférence dans l'application installée (lien collé, ou proposé automatiquement sur Android). ADMIN suit CETTE invitation par l'empreinte de son jeton (`public.admin_invitation_utilisee`). Sans réseau, le lien validé est gardé et l'inscription se fait au retour de la connexion |
 | QR code | Non affiché : il faudrait une dépendance supplémentaire, non validée. Le lien peut être copié ou partagé (feuille de partage du téléphone) |
 | Mot de passe administrateur | **Aucune longueur minimale** (choix validé ; non vide, 200 caractères au plus), défini uniquement dans l'éditeur SQL (`tri.definir_mot_de_passe_admin`), stocké en **bcrypt** (coût 12), vérifié par le serveur. Le changer ferme toutes les sessions administrateur. La limitation des tentatives est alors la principale protection : un mot de passe plus long reste conseillé |
 | Session administrateur | **12 heures** (`duree_session_admin`), liée au téléphone. Bouton « Se déconnecter » dans ADMIN |
@@ -67,12 +67,13 @@ nouveau : aucune donnée n'est touchée.
 - **Refus par défaut :**
   - toutes les tables sont dans le schéma privé `tri`, non exposé par l'API ;
   - RLS est activé sans aucune règle, et aucun droit n'est accordé ;
-  - les seules entrées sont 15 fonctions `public.*`, réservées au rôle
+  - les seules entrées sont les fonctions `public.*`, réservées au rôle
     `authenticated`, qui vérifient l'inscription (et, pour l'administration,
     la session ADMIN) **à chaque appel** ;
   - l'exécution accordée par défaut à `anon` est retirée.
 - **Permissions imposées par le serveur, opération par opération :**
-  - facteurs : lecture de tout, création et modification des destinataires ;
+  - facteurs : lecture, création et modification des destinataires de LEUR
+    tournée seulement (voir « Affectation ») ;
   - réservé à une session ADMIN valide : **toute suppression** (même d'une
     seule fiche), création/modification des **tournées** et des **rues**,
     corbeille, restauration, autorisation de suppression massive, liens
@@ -132,6 +133,33 @@ update tri.config set corbeille_jours = 30;           -- durée de la corbeille
 update tri.config set seuil_suppressions = 20, seuil_pourcentage = 10;
 update tri.config set duree_inactivite_max = '90 days';
 ```
+
+### Affectation des téléphones (migration 0006)
+
+- `tri.appareils.tournee_id` et `tri.perimetre()` décident seuls de l'accès :
+  `tout` (session ADMIN), l'identifiant de la tournée, ou `aucun`. Un
+  identifiant envoyé par le téléphone n'est jamais cru : c'est la tournée
+  **réelle** de chaque fiche qui est contrôlée, en lecture comme en écriture.
+- **Inscription :** `tournees_pour_inscription` (identifiants et noms, sans
+  consommer l'invitation), puis `inscrire_appareil_tournee` (atomique).
+- **Téléphone déjà inscrit sans tournée, ou tournée supprimée :** aucune
+  donnée ; `tournees_a_choisir` / `choisir_tournee`, une seule fois. Ensuite,
+  seul `admin_affecter_tournee` peut changer l'affectation.
+- **Changement de périmètre** (`changements_depuis_v3`) : le téléphone met de
+  côté ses saisies non envoyées, oublie la base de comparaison des tournées
+  retirées, puis les efface localement. Ce retrait n'est jamais envoyé comme
+  une suppression ; il est repris après un arrêt brutal (`aPurger`).
+- **Saisies mises de côté :** celles d'un facteur sont refusées par le serveur
+  et conservées dans les anomalies ADMIN (bouton « Appliquer », 30 jours côté
+  serveur) ; celles d'une session ADMIN expirée attendent la suivante sur le
+  téléphone.
+- **Anciennes versions de l'application :** même isolation côté serveur. Sans
+  tournée, elles reçoivent `tournee-requise` (erreur sans verrouillage) et
+  gardent leurs modifications jusqu'à leur mise à jour ; leur ancien cache
+  n'est nettoyé qu'après cette mise à jour.
+- **Limites :** un téléphone hors connexion garde ses données jusqu'à sa
+  prochaine synchronisation. Les copies de sécurité locales et les tournées
+  jamais envoyées ne sont pas effacées (accessibles seulement par ADMIN).
 
 ## 4. Moteur de synchronisation (`src/sync`)
 

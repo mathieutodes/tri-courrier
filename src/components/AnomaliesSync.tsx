@@ -7,6 +7,7 @@ import { chargerTournees, renommerTournee, useTourneesState } from '../db/tourne
 import type { ConflitLocal } from '../sync/contrats';
 import {
   annulerSuppressions,
+  appliquerSaisieEcartee,
   confirmerSuppressions,
   historiqueConflits,
   reessayer,
@@ -65,7 +66,8 @@ function Valeurs({ v }: { v: unknown }) {
   );
 }
 
-function genre(c: ConflitLocal): 'nom-tournee' | 'rue-invalide' | 'refus' | 'conflit' | 'supprime' {
+function genre(c: ConflitLocal): 'nom-tournee' | 'rue-invalide' | 'refus' | 'conflit' | 'supprime' | 'hors-tournee' {
+  if (c.message === 'tournee-non-autorisee') return 'hors-tournee';
   if (c.type === 'meme-champ') return 'conflit';
   if (c.type === 'modification-sur-supprime') return 'supprime';
   const m = (c.message ?? '').toLowerCase();
@@ -80,7 +82,16 @@ const TITRES = {
   refus: 'Modification refusée par le serveur',
   conflit: 'Conflit de modification',
   supprime: 'Fiche supprimée sur un autre téléphone',
+  'hors-tournee': 'Saisie d’un téléphone qui a changé de tournée',
 };
+
+const ACTIONS: Record<string, string> = { creer: 'Ajout', modifier: 'Modification', supprimer: 'Retrait' };
+
+/** Saisie hors tournée : l'opération complète est conservée dans l'anomalie. */
+function operationEcartee(v: unknown): { action: string; valeurs: unknown } {
+  const op = (v ?? {}) as { type?: string; valeurs?: unknown; apres?: unknown };
+  return { action: ACTIONS[op.type ?? ''] ?? 'Saisie', valeurs: op.valeurs ?? op.apres };
+}
 
 async function rafraichirEcrans() {
   await chargerTournees().catch(() => {});
@@ -219,8 +230,12 @@ export default function AnomaliesSync({ onBack }: Props) {
             <div key={c.id} className="form-card card">
               <span className="form-card-title">{TITRES[g]}</span>
               <p className="etat-base-ligne">
-                {c.table === 'destinataires' ? 'Fiche' : c.table === 'rues' ? 'Rue' : 'Tournée'} · « {nomTournee(c.tourneeId)} »
-                {c.message ? ` · ${c.message}` : ''}
+                {c.table === 'destinataires' ? 'Fiche' : c.table === 'rues' ? 'Rue' : c.table === 'boites' ? 'Boîte' : 'Tournée'} · « {nomTournee(c.tourneeId)} »
+                {g === 'hors-tournee'
+                  ? ` · ${operationEcartee(c.valeurEcartee).action} non appliqué(e), à vérifier.`
+                  : c.message
+                    ? ` · ${c.message}`
+                    : ''}
               </p>
               {g === 'conflit' ? (
                 <>
@@ -229,6 +244,8 @@ export default function AnomaliesSync({ onBack }: Props) {
                   <p className="etat-base-ligne">Valeur écartée (conservée ici) :</p>
                   <Valeurs v={c.valeurEcartee} />
                 </>
+              ) : g === 'hors-tournee' ? (
+                <Valeurs v={operationEcartee(c.valeurEcartee).valeurs} />
               ) : (
                 <Valeurs v={c.valeurEcartee} />
               )}
@@ -246,6 +263,11 @@ export default function AnomaliesSync({ onBack }: Props) {
                 {g === 'rue-invalide' && (
                   <button type="button" className="link-btn" disabled={busy} onClick={() => void action(() => retirerRue(c), 'Référence de rue retirée : la fiche sera renvoyée.')}>
                     Retirer la rue
+                  </button>
+                )}
+                {g === 'hors-tournee' && (
+                  <button type="button" className="link-btn" disabled={busy} onClick={() => void action(() => appliquerSaisieEcartee(c.id), 'Saisie appliquée.')}>
+                    Appliquer
                   </button>
                 )}
                 {g === 'refus' && (

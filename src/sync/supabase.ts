@@ -7,6 +7,7 @@ import {
   type ServeurAcces,
   type Operation,
   type PageChangements,
+  type ReponseTournees,
   type ResultatOperation,
   type ServeurSync,
 } from './contrats';
@@ -215,9 +216,26 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
   }
 
   /** Inscription par lien individuel (la session anonyme est créée au besoin). */
-  async inscrireAppareil(jeton: string) {
+  async inscrireAppareil(jeton: string, tourneeId: string) {
     await this.ouvrirSession();
-    return this.rpc<{ ok: boolean; raison?: string }>('inscrire_appareil', { p_jeton: jeton });
+    return this.rpc<{ ok: boolean; raison?: string }>('inscrire_appareil_tournee', { p_jeton: jeton, p_tournee: tourneeId });
+  }
+
+  async tourneesPourInscription(jeton: string) {
+    await this.ouvrirSession();
+    return this.rpc<ReponseTournees>('tournees_pour_inscription', { p_jeton: jeton });
+  }
+
+  tourneesAChoisir() {
+    return this.rpc<ReponseTournees>('tournees_a_choisir', {});
+  }
+
+  choisirTournee(tourneeId: string) {
+    return this.rpc<{ ok: boolean; raison?: string }>('choisir_tournee', { p_tournee: tourneeId });
+  }
+
+  async affecterTournee(userId: string, tourneeId: string): Promise<void> {
+    await this.rpc<unknown>('admin_affecter_tournee', { p_user_id: userId, p_tournee: tourneeId });
   }
 
   async ouvrirSessionAdmin(motDePasse: string) {
@@ -261,8 +279,8 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
     });
   }
 
-  changementsDepuis(curseur: number, limite: number): Promise<PageChangements> {
-    return this.rpc<PageChangements>('changements_depuis_v2', { p_curseur: curseur, p_limite: limite });
+  changementsDepuis(curseur: number, limite: number, perimetre: string): Promise<PageChangements> {
+    return this.rpc<PageChangements>('changements_depuis_v3', { p_curseur: curseur, p_limite: limite, p_perimetre: perimetre });
   }
 
   async appliquerOperations(lot: { operations: Operation[]; jetons_suppression: string[] }): Promise<ResultatOperation[]> {

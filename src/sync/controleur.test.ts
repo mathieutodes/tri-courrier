@@ -9,17 +9,19 @@ import {
   __moteurPourTests,
   __resetControleurForTests,
   apercuEnvoi,
+  choisirTournee,
   creerLienInscription,
   demarrerSynchronisation,
   envoyerDonneesTelephone,
   fermerSessionAdmin,
   getEtatControleur,
-  inscrireAvecJeton,
   inscrireAvecLienColle,
   invitationUtilisee,
   jetonDepuisTexte,
   ouvrirSessionAdmin,
+  preparerInscription,
   synchroniserMaintenant,
+  tourneesAChoisir,
 } from './controleur';
 import { MOT_DE_PASSE_ADMIN_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
 import { TransportPglite } from './simulation/transportPglite';
@@ -73,6 +75,19 @@ async function lien(): Promise<string> {
   return (await admin.reseau.creerInvitation('Téléphone fictif')).jeton;
 }
 
+/** Inscription avec la PREMIÈRE tournée proposée (créée au besoin). */
+async function inscrire(texte: string) {
+  const [t] = await s.admin('select id from tri.tournees where supprime_le is null order by nom limit 1');
+  return inscrireAvecLienColle(texte, String(t?.id ?? uuid('b')));
+}
+
+async function tourneeServeur(nom = 'Tournée 21'): Promise<string> {
+  const t = uuid('b');
+  admin.depot.ajouterTournee(t, nom);
+  await admin.sync();
+  return t;
+}
+
 /** Ouverture du lien d'inscription, puis validation explicite. */
 async function lancerParLien() {
   const jeton = await lien();
@@ -80,7 +95,7 @@ async function lancerParLien() {
   // Ouvrir le lien ne l'utilise pas : validation explicite nécessaire.
   expect(getEtatControleur()).toMatchObject({ acces: 'non-inscrit', lienRecu: `#/inscription/${jeton}` });
   expect(await s.admin('select utilise_le from tri.invitations where utilise_le is not null')).toEqual([]);
-  expect(await inscrireAvecLienColle(getEtatControleur().lienRecu ?? '')).toMatchObject({ ok: true });
+  expect(await inscrire(getEtatControleur().lienRecu ?? '')).toMatchObject({ ok: true });
   await attendreSynchro();
 }
 
@@ -143,7 +158,9 @@ describe('Inscription par lien individuel', () => {
 
   it('tournée commune reçue APRÈS l’inscription : la tournée locale vide est masquée sans redémarrage', async () => {
     await tourneePrincipale(); // installation neuve : tournée locale VIDE
-    await lancerParLien(); // aucune tournée commune encore : la locale reste visible
+    await lancerApplication();
+    await ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST); // aucune tournée commune encore : la locale reste visible
+    await attendreSynchro();
     expect(getEtatTournees().tournees.map((x) => x.nom)).toEqual(['Tournée principale']);
     admin.depot.ajouterTournee(uuid('b'), 'Tournée Essai 01');
     await admin.sync();
@@ -154,10 +171,11 @@ describe('Inscription par lien individuel', () => {
   it('lien COLLÉ dans l’application installée (iPhone) : inscription ; texte quelconque refusé', async () => {
     expect(jetonDepuisTexte('https://exemple.test/#/inscription/A80C533DFFBA2B19')).toBe('a80c533dffba2b19');
     expect(jetonDepuisTexte('bonjour')).toBeNull();
+    await tourneeServeur();
     await tourneePrincipale();
     await lancerApplication();
-    expect(await inscrireAvecLienColle('n’importe quoi')).toMatchObject({ ok: false });
-    expect(await inscrireAvecLienColle(`  https://tri-courrier.test/#/inscription/${await lien()}  `)).toMatchObject({ ok: true });
+    expect(await inscrire('n’importe quoi')).toMatchObject({ ok: false });
+    expect(await inscrire(`  https://tri-courrier.test/#/inscription/${await lien()}  `)).toMatchObject({ ok: true });
     expect(getEtatControleur().acces).toBe('inscrit');
   });
 
@@ -168,17 +186,18 @@ describe('Inscription par lien individuel', () => {
     const b = await creerLienInscription('Léa');
     expect(a.empreinte).toMatch(/^[0-9a-f]{64}$/);
     const jetonB = jetonDepuisTexte(b.lien) ?? '';
-    expect(await new TransportPglite(s, uuid('a')).inscrireAppareil(jetonB)).toEqual({ ok: true });
+    expect(await new TransportPglite(s, uuid('a')).inscrireAppareil(jetonB, await tourneeServeur('Autre'))).toEqual({ ok: true });
     expect(await invitationUtilisee(a.empreinte)).toBe(false);
     expect(await invitationUtilisee(b.empreinte)).toBe(true);
+    await attendreSynchro(); // ne laisse aucun cycle en cours au test suivant
   });
 
   it('lien déjà utilisé : message clair, téléphone non inscrit', async () => {
     const jeton = await lien();
-    expect(await new TransportPglite(s, uuid('a')).inscrireAppareil(jeton)).toEqual({ ok: true });
+    expect(await new TransportPglite(s, uuid('a')).inscrireAppareil(jeton, await tourneeServeur('Autre'))).toEqual({ ok: true });
     await tourneePrincipale();
     await lancerApplication();
-    const r = await inscrireAvecJeton(jeton);
+    const r = await inscrire(jeton);
     expect(r).toMatchObject({ ok: false, texte: expect.stringMatching(/plus valable/) });
     expect(getEtatControleur().acces).toBe('non-inscrit');
   });
@@ -186,11 +205,12 @@ describe('Inscription par lien individuel', () => {
   it('lien ouvert hors connexion : conservé, l’inscription aboutit au retour du réseau', async () => {
     await tourneePrincipale();
     await lancerApplication();
+    await tourneeServeur();
     const jeton = await lien();
     reseau.horsLigne = true;
-    expect(await inscrireAvecJeton(jeton)).toMatchObject({ ok: false, texte: expect.stringMatching(/automatiquement/) });
+    expect(await inscrire(jeton)).toMatchObject({ ok: false, texte: expect.stringMatching(/automatiquement/) });
     reseau.horsLigne = false;
-    expect(await inscrireAvecJeton(jeton)).toMatchObject({ ok: true });
+    expect(await inscrire(jeton)).toMatchObject({ ok: true });
     expect(getEtatControleur().acces).toBe('inscrit');
   });
 });
@@ -231,6 +251,7 @@ describe('Outil de migration : envoyer au serveur les données de ce téléphone
     await addPerson(principale, fiche('LOCAL'));
     // Ancienne fiche dont la rue a été supprimée (état hérité de la V1).
     await seedPersonV3(principale, personneBrute('ancien-1', 'ANCIEN', { rueId: 'rue-disparue' }));
+    await tourneeServeur();
     await lancerParLien();
     await expect(envoyerDonneesTelephone([principale])).rejects.toThrow(/administrateur/);
 
@@ -296,9 +317,9 @@ describe('Retrait de l’accès d’un téléphone', () => {
 
     // Nouveau lien : déverrouillage, la modification en attente est envoyée.
     reseau.horsLigne = false;
-    expect(await inscrireAvecJeton(await lien())).toMatchObject({ ok: true });
+    expect(await inscrire(await lien())).toMatchObject({ ok: true });
     await attendreSynchro();
-    expect(getEtatTournees().tournees.map((t) => t.nom).sort()).toEqual(['Tournée 21', 'Tournée principale']);
+    await vi.waitFor(() => expect(getEtatTournees().tournees.map((t) => t.nom)).toEqual(['Tournée 21']));
     expect(await s.admin('select remarque from tri.destinataires where id = $1', [p.id])).toEqual([{ remarque: 'En attente' }]);
   });
 
@@ -307,7 +328,7 @@ describe('Retrait de l’accès d’un téléphone', () => {
     reseau.horsLigne = true;
     await attendreSynchro();
     expect(getEtatControleur()).toMatchObject({ acces: 'inscrit', sync: { statut: 'hors-connexion' } });
-    expect(getEtatTournees().tournees).toHaveLength(2);
+    expect(getEtatTournees().tournees.map((t) => t.nom)).toEqual(['Tournée 21']);
   });
 
   it('expiration après 90 jours d’inactivité : même verrouillage, modifications conservées', async () => {
@@ -317,7 +338,7 @@ describe('Retrait de l’accès d’un téléphone', () => {
     await attendreSynchro();
     await vi.waitFor(() => expect(getEtatControleur().acces).toBe('revoque'));
     expect(await __moteurPourTests()!.compterEnAttente()).toBe(1);
-    await inscrireAvecJeton(await lien());
+    await inscrire(await lien());
     await attendreSynchro();
     expect(await s.admin('select remarque from tri.destinataires where id = $1', [p.id])).toEqual([{ remarque: 'Après expiration' }]);
   });
@@ -336,5 +357,54 @@ describe('Retrait de l’accès d’un téléphone', () => {
     await vi.waitFor(() => expect(getEtatControleur().acces).toBe('revoque'));
     await vi.waitFor(() => expect(getEtatTournees().statut).toBe('verrouille'));
     expect((await listTournees()).length).toBeGreaterThan(0); // rien n'est supprimé
+  });
+});
+
+describe('Tournée du téléphone', () => {
+  it('facteur : seule sa tournée est visible, aussi hors connexion ; réaffectation appliquée à la synchronisation', async () => {
+    const t1 = await tourneeServeur('Tournée 21');
+    const t2 = await tourneeServeur('Tournée 22');
+    admin.depot.ajouter(uuid('d'), t2, { nom: 'DE T2' });
+    await admin.sync();
+    await tourneePrincipale();
+    await lancerApplication();
+    const jeton = await lien();
+    expect((await preparerInscription(jeton))?.map((t) => t.nom)).toEqual(['Tournée 21', 'Tournée 22']);
+    expect(await inscrireAvecLienColle(jeton, t1)).toMatchObject({ ok: true });
+    await attendreSynchro();
+    await vi.waitFor(() => expect(getEtatControleur()).toMatchObject({ tourneeFixe: t1, choixTourneeRequis: false }));
+    expect(getEtatTournees().tournees.map((t) => t.id)).toEqual([t1]);
+    expect(await getPersons(t2).catch(() => [])).toEqual([]);
+
+    reseau.horsLigne = true;
+    await lancerApplication();
+    expect(getEtatControleur()).toMatchObject({ tourneeFixe: t1, acces: 'inscrit' });
+    expect(getEtatTournees().activeId).toBe(t1);
+    await admin.reseau.affecterTournee(ceTelephone, t2);
+    reseau.horsLigne = false;
+    await attendreSynchro();
+    await vi.waitFor(() => expect(getEtatTournees().activeId).toBe(t2));
+    expect((await listTournees()).some((t) => t.id === t1)).toBe(false);
+    expect((await getPersons(t2)).map((p) => p.nom)).toEqual(['DE T2']);
+    expect(getEtatControleur().tourneeFixe).toBe(t2);
+  });
+
+  it('ADMIN : accès à tout ; à la déconnexion sans tournée, choix obligatoire et aucune donnée visible', async () => {
+    const t1 = await tourneeServeur('Tournée 21');
+    await tourneeServeur('Tournée 22');
+    await tourneePrincipale();
+    await lancerApplication();
+    await ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST);
+    await attendreSynchro();
+    await vi.waitFor(() => expect(getEtatTournees().tournees).toHaveLength(2));
+    expect(getEtatControleur()).toMatchObject({ tourneeFixe: null, choixTourneeRequis: false });
+    await fermerSessionAdmin();
+    await attendreSynchro();
+    await vi.waitFor(() => expect(getEtatControleur().choixTourneeRequis).toBe(true));
+    await vi.waitFor(() => expect(getEtatTournees().tournees).toEqual([]));
+    expect(await tourneesAChoisir()).toHaveLength(2);
+    await choisirTournee(t1);
+    await vi.waitFor(() => expect(getEtatTournees().tournees.map((t) => t.id)).toEqual([t1]));
+    expect(getEtatControleur()).toMatchObject({ choixTourneeRequis: false, tourneeFixe: t1 });
   });
 });

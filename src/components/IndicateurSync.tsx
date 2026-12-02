@@ -70,6 +70,18 @@ export default function IndicateurSync() {
                 {e.sync.enAttente} modification{e.sync.enAttente > 1 ? 's' : ''} en attente d’envoi.
               </p>
             )}
+            {e.sync.horsTournee > 0 && (
+              <p className="etat-base-ligne">
+                {e.sync.horsTournee} modification{e.sync.horsTournee > 1 ? 's' : ''} d’une autre tournée conservée
+                {e.sync.horsTournee > 1 ? 's' : ''} sur ce téléphone : envoi à la prochaine session ADMIN.
+              </p>
+            )}
+            {e.sync.transmises > 0 && (
+              <p className="etat-base-ligne">
+                {e.sync.transmises} modification{e.sync.transmises > 1 ? 's' : ''} d’une ancienne tournée transmise
+                {e.sync.transmises > 1 ? 's' : ''} à l’administrateur (ADMIN → Anomalies).
+              </p>
+            )}
             {statut === 'erreur' && e.sync.erreur && <p className="hint">Détail : {e.sync.erreur}</p>}
             <InscriptionParLien />
             <div className="sync-actions">

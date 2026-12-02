@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { AlerteServeur, AppareilServeur } from '../sync/contrats';
+import { useTourneesState } from '../db/tourneeStore';
 import {
+  affecterTournee,
   alertesActivite,
   creerLienInscription,
   listerAppareils,
@@ -19,6 +21,13 @@ function dateHeure(iso: string): string {
   const d = new Date(iso);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} à ${p(d.getHours())}h${p(d.getMinutes())}`;
+}
+
+function statut(a: AppareilServeur): string {
+  if (a.revoque) return 'Accès retiré';
+  if (a.admin) return 'Session ADMIN';
+  if (a.inactif) return 'Accès expiré (inactif)';
+  return a.tournee_nom ? 'Actif' : 'En attente de tournée';
 }
 
 function messageDe(e: unknown): string {
@@ -40,6 +49,8 @@ export default function TelephonesAdmin({ onBack }: Props) {
   const [appareils, setAppareils] = useState<AppareilServeur[] | null>(null);
   const [alertes, setAlertes] = useState<AlerteServeur[]>([]);
   const [aRetirer, setARetirer] = useState<AppareilServeur | 'tous' | null>(null);
+  const { tournees } = useTourneesState();
+  const [aAffecter, setAAffecter] = useState<{ appareil: AppareilServeur; tourneeId: string } | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -116,6 +127,22 @@ export default function TelephonesAdmin({ onBack }: Props) {
       await navigator.share({ title: 'Inscription Tri Courrier', url: lien.lien });
     } catch {
       // partage annulé
+    }
+  }
+
+  async function affecter() {
+    if (!aAffecter) return;
+    setBusy(true);
+    setErreur(null);
+    try {
+      await affecterTournee(aAffecter.appareil.user_id, aAffecter.tourneeId);
+      setAAffecter(null);
+      setMessage('Tournée changée. Le téléphone l’appliquera à sa prochaine synchronisation.');
+      charger();
+    } catch (e) {
+      setErreur(messageDe(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -225,15 +252,25 @@ export default function TelephonesAdmin({ onBack }: Props) {
                       {a.actuel ? ' (ce téléphone)' : ''}
                     </span>
                     <span className="card-sub">
-                      {a.revoque ? 'Accès retiré' : `Dernier accès : ${dateHeure(a.dernier_acces)}`}
-                      {a.admin ? ' · session ADMIN' : ''}
+                      Tournée : {a.tournee_nom ?? (a.tournee_supprimee ? 'supprimée, à choisir' : 'non choisie')}
                     </span>
+                    <span className="card-sub">Statut : {statut(a)}</span>
+                    <span className="card-sub">Dernière activité : {dateHeure(a.dernier_acces)}</span>
                   </div>
-                  {!a.revoque && !a.actuel && (
+                  {!a.revoque && (
                     <div className="row-actions">
-                      <button type="button" className="link-btn danger" onClick={() => setARetirer(a)}>
-                        Retirer l’accès
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => setAAffecter({ appareil: a, tourneeId: a.tournee_nom ? (a.tournee_id ?? '') : '' })}
+                      >
+                        CHANGER DE TOURNÉE
                       </button>
+                      {!a.actuel && (
+                        <button type="button" className="link-btn danger" onClick={() => setARetirer(a)}>
+                          Retirer l’accès
+                        </button>
+                      )}
                     </div>
                   )}
                 </li>
@@ -263,6 +300,53 @@ export default function TelephonesAdmin({ onBack }: Props) {
             setMessage(null);
           }}
         />
+      )}
+
+      {aAffecter && (
+        <div className="modal-backdrop" onClick={() => !busy && setAAffecter(null)}>
+          <div className="modal" role="dialog" aria-label="Changer de tournée" onClick={(e) => e.stopPropagation()}>
+            <p className="modal-text">Tournée de « {aAffecter.appareil.libelle ?? 'Téléphone sans nom'} »</p>
+            <select
+              className="input"
+              aria-label="Nouvelle tournée"
+              value={aAffecter.tourneeId}
+              onChange={(e) => setAAffecter({ ...aAffecter, tourneeId: e.target.value })}
+            >
+              <option value="" disabled>
+                Sélectionner…
+              </option>
+              {tournees
+                .filter((t) => !sync.donneesNonEnvoyees.includes(t.id))
+                .map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.nom}
+                  </option>
+                ))}
+            </select>
+            <p className="hint">
+              L’accès à l’ancienne tournée cesse immédiatement sur le serveur ; ses données quittent le téléphone à sa
+              prochaine connexion. Ses modifications non envoyées arrivent dans ADMIN → Anomalies.
+            </p>
+            {erreur && (
+              <p className="field-error" role="alert">
+                {erreur}
+              </p>
+            )}
+            <div className="form-actions">
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setAAffecter(null)}>
+                ANNULER
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || aAffecter.tourneeId === '' || aAffecter.tourneeId === aAffecter.appareil.tournee_id}
+                onClick={() => void affecter()}
+              >
+                CHANGER DE TOURNÉE
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {aRetirer && (

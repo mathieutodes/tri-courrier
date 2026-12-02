@@ -6,6 +6,7 @@ import AdressesPage from './pages/AdressesPage';
 import ControleAdressePage from './pages/ControleAdressePage';
 import ExportPage from './pages/ExportPage';
 import EtatApplication from './components/EtatApplication';
+import EcranChoixTournee from './components/EcranChoixTournee';
 import EcranVerrouille from './components/EcranVerrouille';
 import PorteAdmin from './components/PorteAdmin';
 import InvitationRecue from './components/InvitationRecue';
@@ -69,6 +70,8 @@ function Contenu({ route }: { route: Route }) {
       </PorteAdmin>
     );
   }
+  // Téléphone de facteur sans tournée : aucune donnée avant son choix.
+  if (sync.choixTourneeRequis) return <EcranChoixTournee />;
   // Téléphone révoqué (ou non inscrit) dont aucune tournée n'est visible :
   // simple explication, sans aucune saisie demandée au facteur.
   if (sync.mode !== 'local' && sync.acces !== 'inscrit' && tournees.statut === 'verrouille') {

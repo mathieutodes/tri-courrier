@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import { fermerInvitationRecue, inscrireAvecLienColle, useEtatControleur } from '../sync/controleur';
+import type { TourneeProposee } from '../sync/contrats';
+import { fermerInvitationRecue, inscrireAvecLienColle, preparerInscription, useEtatControleur } from '../sync/controleur';
+import ChoixTournee from './ChoixTournee';
 import { estApplicationInstallee, plateforme } from '../utils/plateforme';
 
 /**
@@ -14,13 +16,16 @@ export default function InvitationRecue() {
   const s = useEtatControleur();
   const [copie, setCopie] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [choix, setChoix] = useState<{ lien: string; tournees: TourneeProposee[] } | null>(null);
   if (!s.lienRecu) return null;
   const lien = s.lienRecu;
   const systeme = plateforme();
   const installee = estApplicationInstallee();
   const guideIphone = systeme === 'ios' && !installee;
   const inscrit = s.acces === 'inscrit' && !guideIphone;
-  const guide = !installee && !inscrit;
+  // Liste obtenue pour CE lien seulement.
+  const tournees = !inscrit && !guideIphone && choix?.lien === lien ? choix.tournees : null;
+  const guide = !installee && !inscrit && !tournees;
 
   async function copier() {
     try {
@@ -31,10 +36,25 @@ export default function InvitationRecue() {
     }
   }
 
-  async function inscrire() {
+  async function preparer() {
     setBusy(true);
     try {
-      await inscrireAvecLienColle(lien);
+      const t = await preparerInscription(lien);
+      setChoix(t && { lien, tournees: t });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function inscrire(tourneeId: string) {
+    setBusy(true);
+    try {
+      const r = await inscrireAvecLienColle(lien, tourneeId);
+      setChoix(null);
+      if (r.ok) {
+        fermerInvitationRecue(true);
+        window.location.hash = '/';
+      }
     } finally {
       setBusy(false);
     }
@@ -48,7 +68,7 @@ export default function InvitationRecue() {
         {inscrit && !s.messageInscription?.ok && (
           <p className="hint">Ce téléphone est déjà inscrit. L’invitation n’a pas été utilisée.</p>
         )}
-        {!inscrit && installee && (
+        {!inscrit && installee && !tournees && (
           <p className="hint">Touchez le bouton ci-dessous pour inscrire ce téléphone. L’invitation ne sert qu’une fois.</p>
         )}
         {guide && (
@@ -85,6 +105,7 @@ export default function InvitationRecue() {
             />
           </>
         )}
+        {tournees && <ChoixTournee tournees={tournees} busy={busy} onValider={(id) => void inscrire(id)} />}
         {s.messageInscription && !guideIphone && (
           <p className={s.messageInscription.ok ? 'hint' : 'field-error'} role="status">
             {s.messageInscription.texte}
@@ -96,12 +117,12 @@ export default function InvitationRecue() {
               {copie ? 'LIEN COPIÉ' : 'COPIER LE LIEN'}
             </button>
           )}
-          {!inscrit && !guideIphone && (
+          {!inscrit && !guideIphone && !tournees && (
             <button
               type="button"
               className={`btn ${installee ? 'btn-primary' : 'btn-secondary'} btn-block`}
               disabled={busy}
-              onClick={() => void inscrire()}
+              onClick={() => void preparer()}
             >
               {installee ? 'INSCRIRE CE TÉLÉPHONE' : 'INSCRIRE SANS INSTALLER'}
             </button>

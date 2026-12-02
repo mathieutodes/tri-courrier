@@ -4,6 +4,7 @@ import { getPersons, getRues } from '../db/database';
 import { messageErreur } from '../db/messages';
 import { addPersonDansTournee, addPersonSynced, updatePersonSynced } from '../db/personStore';
 import { useTourneeActive, useTourneesState } from '../db/tourneeStore';
+import { useEtatControleur } from '../sync/controleur';
 import type { Person, PersonInput } from '../types/person';
 import type { Rue } from '../types/rue';
 import { cleDoublon } from '../utils/doublons';
@@ -54,6 +55,7 @@ export default function FormulaireDestinataire({
 }: Props) {
   const tournee = useTourneeActive();
   const { tournees } = useTourneesState();
+  const { tourneeFixe } = useEtatControleur();
   // Ajout dans une AUTRE tournée que celle de l'ouverture : son identifiant,
   // ses rues et ses destinataires changent ensemble, jamais mélangés.
   const [autre, setAutre] = useState<{ id: string; rues: Rue[]; persons: Person[] } | null>(null);
@@ -154,7 +156,14 @@ export default function FormulaireDestinataire({
         onCancel={onCancel}
         autoFocusRemarque={autoFocusRemarque}
         destination={
-          person ? undefined : { id: destinationId, tournees, onChange: (id) => void choisirDestination(id) }
+          person
+            ? undefined
+            : {
+                id: destinationId,
+                tournees,
+                onChange: (id) => void choisirDestination(id),
+                verrouillee: !!tourneeFixe,
+              }
         }
       />
       {question && (

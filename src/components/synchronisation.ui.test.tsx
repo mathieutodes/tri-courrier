@@ -26,6 +26,9 @@ const mocks = vi.hoisted(() => ({
     { user_id: 'u2', libelle: 'Téléphone 2', autorise_le: '', dernier_acces: '2027-03-05T09:07:00.000Z', admin: false, revoque: false, actuel: false },
   ]),
   alertesActivite: vi.fn(async () => [] as { user_id: string; libelle: string | null; nombre: number }[]),
+  affecterTournee: vi.fn(async () => {}),
+  preparerInscription: vi.fn(async () => [{ id: 'T1', nom: 'Tournée 21' }]),
+  appliquerSaisieEcartee: vi.fn(async () => {}),
   revoquerAppareil: vi.fn(async () => {}),
   revoquerTousLesAutres: vi.fn(async () => {}),
 }));
@@ -46,8 +49,9 @@ import AnomaliesSync from './AnomaliesSync';
 import PorteAdmin from './PorteAdmin';
 import TelephonesAdmin from './TelephonesAdmin';
 import EcranVerrouille from './EcranVerrouille';
+import TourneeSelector from './TourneeSelector';
 
-const SYNC = { statut: 'synchronise' as const, enAttente: 0, derniereSynchro: '2027-03-05T09:07:00.000Z', erreur: null, conflitsNonLus: 0, confirmations: {} };
+const SYNC = { statut: 'synchronise' as const, enAttente: 0, derniereSynchro: '2027-03-05T09:07:00.000Z', erreur: null, conflitsNonLus: 0, confirmations: {}, horsTournee: 0, transmises: 0 };
 
 beforeEach(() => {
   mockEtat = {
@@ -60,6 +64,8 @@ beforeEach(() => {
     donneesNonEnvoyees: [],
     messageInscription: null,
     lienRecu: null,
+    tourneeFixe: null,
+    choixTourneeRequis: false,
     sync: { ...SYNC },
   };
   mockTournees = { tournees: [{ id: 'T1', nom: 'Tournée 21', creeLe: '' }], activeId: 'T1', statut: 'pret', erreur: null };
@@ -260,5 +266,30 @@ describe('Anomalies', () => {
     await waitFor(() => expect(mocks.annulerSuppressions).toHaveBeenCalledWith('T1'));
     fireEvent.click(screen.getByRole('button', { name: 'Garder' }));
     await waitFor(() => expect(mocks.traiterConflit).toHaveBeenCalledWith('c1'));
+  });
+});
+
+describe('Tournée du téléphone', () => {
+  it('facteur : affichage fixe, aucun sélecteur ; sinon sélecteur inchangé', () => {
+    const { unmount } = render(<TourneeSelector />);
+    expect(screen.getByRole('combobox')).not.toBeNull();
+    unmount();
+    mockEtat = { ...mockEtat, tourneeFixe: 'T1' };
+    render(<TourneeSelector />);
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.getByText('Tournée 21')).not.toBeNull();
+  });
+
+  it('ADMIN → Téléphones : tournée, statut, dernière activité, réaffectation', async () => {
+    mockTournees = { ...mockTournees, tournees: [{ id: 'T1', nom: 'Tournée 21', creeLe: '' }, { id: 'T2', nom: 'Tournée 22', creeLe: '' }] };
+    render(<TelephonesAdmin onBack={() => {}} />);
+    await screen.findByText('Téléphone 2');
+    expect(screen.getAllByText('Tournée : non choisie')).toHaveLength(2);
+    expect(screen.getByText('Statut : En attente de tournée')).not.toBeNull();
+    expect(screen.getAllByText(/Dernière activité : 05\/03\/2027/)).toHaveLength(2);
+    fireEvent.click(screen.getAllByText('CHANGER DE TOURNÉE')[1]);
+    fireEvent.change(screen.getByLabelText('Nouvelle tournée'), { target: { value: 'T2' } });
+    fireEvent.click(screen.getAllByText('CHANGER DE TOURNÉE').at(-1)!);
+    await waitFor(() => expect(mocks.affecterTournee).toHaveBeenCalledWith('u2', 'T2'));
   });
 });

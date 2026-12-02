@@ -362,7 +362,7 @@ describe('Accès retiré à un téléphone', () => {
     expect(A.moteur.etat).toMatchObject({ statut: 'acces-requis', enAttente: 1 });
     expect(A.depot.destinataire(D1)?.remarque).toBe('En attente de réinscription');
     const { jeton } = await B.reseau.creerInvitation('Téléphone A');
-    expect(await A.reseau.inscrireAppareil(jeton)).toEqual({ ok: true });
+    expect(await A.reseau.inscrireAppareil(jeton, T1)).toEqual({ ok: true });
     await A.sync();
     expect(await s.admin('select remarque from tri.destinataires where id = $1', [D1])).toEqual([
       { remarque: 'En attente de réinscription' },
@@ -376,7 +376,7 @@ describe('Téléphone de facteur (sans session administrateur)', () => {
   beforeEach(async () => {
     F = new Telephone(s, uuid('a'));
     const { jeton } = await A.reseau.creerInvitation('Facteur fictif');
-    expect(await F.reseau.inscrireAppareil(jeton)).toEqual({ ok: true });
+    expect(await F.reseau.inscrireAppareil(jeton, T1)).toEqual({ ok: true });
     await F.sync();
   });
 
@@ -405,6 +405,10 @@ describe('Téléphone de facteur (sans session administrateur)', () => {
   it('session admin expirée entre la saisie hors connexion et l’envoi : suppression refusée', async () => {
     await s.admin(`update tri.appareils set admin_jusqua = now() - interval '1 minute' where user_id = $1`, [A.session]);
     A.depot.supprimer(D1);
+    await A.sync();
+    expect(A.moteur.etat).toMatchObject({ statut: 'tournee-requise', enAttente: 1 });
+    await B.reseau.affecterTournee(A.session, T1);
+    await A.sync();
     await A.sync();
     expect(await serveurCompte('tri.destinataires where id = $1 and supprime_le is null', [D1])).toBe(1);
     expect(A.depot.destinataire(D1)).toBeDefined();
@@ -444,7 +448,7 @@ describe('Contrôle d’adresse : boîtes partagées et retrait d’occupant', (
   it('facteur hors connexion : boîte, rattachement et retrait synchronisés vers les autres téléphones', async () => {
     const F = new Telephone(s, uuid('a'));
     const { jeton } = await A.reseau.creerInvitation('Facteur fictif');
-    expect(await F.reseau.inscrireAppareil(jeton)).toEqual({ ok: true });
+    expect(await F.reseau.inscrireAppareil(jeton, T1)).toEqual({ ok: true });
     await F.sync();
     const B1 = uuid('e');
     const D2 = uuid('d');
@@ -474,3 +478,151 @@ describe('Contrôle d’adresse : boîtes partagées et retrait d’occupant', (
   });
 });
 
+describe('Tournée du téléphone : réaffectation, migration, nettoyage local', () => {
+  let F: Telephone;
+  let T2 = '';
+  const D2 = 'd0000000-0000-4000-8000-000000000002';
+  const tournees = (t: Telephone) => [...new Set(t.depot.donnees.tournees.map((x) => x.id))].sort();
+  const anomalies = () => s.admin(`select valeur_ecartee as v, tournee_id from tri.conflits where message = 'tournee-non-autorisee' order by id`);
+
+  beforeEach(async () => {
+    T2 = uuid('b');
+    A.depot.ajouterTournee(T2, 'Tournée 22');
+    A.depot.ajouter(D2, T2, { nom: 'DE T2' });
+    await A.sync();
+    F = new Telephone(s, uuid('a'));
+    const { jeton } = await A.reseau.creerInvitation('Facteur fictif');
+    expect(await F.reseau.inscrireAppareil(jeton, T1)).toEqual({ ok: true });
+    await F.sync();
+  });
+
+  it('facteur : reçoit uniquement sa tournée', () => {
+    expect(tournees(F)).toEqual([T1]);
+    expect(F.depot.donnees.destinataires.map((p) => p.id)).toEqual([D1]);
+    expect(F.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0 });
+  });
+
+  it('réaffectation avec saisies hors connexion : transmises à l’ADMIN, cache nettoyé, serveur intact, puis applicables', async () => {
+    F.reseau.horsLigne = true;
+    F.depot.modifier(D1, { remarque: 'Saisie hors connexion' });
+    const D3 = uuid('d');
+    F.depot.ajouter(D3, T1, { nom: 'NOUVEAU' });
+    await F.sync();
+    await A.reseau.affecterTournee(F.session, T2);
+    F.reseau.horsLigne = false;
+    await F.sync();
+    expect(tournees(F)).toEqual([T2]);
+    expect(F.depot.donnees.destinataires.map((p) => p.id)).toEqual([D2]);
+    expect(F.moteur.etat).toMatchObject({ enAttente: 0, horsTournee: 0, transmises: 2 });
+    // Ancienne tournée INTACTE sur le serveur.
+    expect(await serveurCompte('tri.destinataires where tournee_id = $1 and supprime_le is null', [T1])).toBe(1);
+    expect(await s.admin('select remarque from tri.destinataires where id = $1', [D1])).toEqual([{ remarque: 'Origine' }]);
+    expect(await anomalies()).toHaveLength(2);
+    // ADMIN : applique les deux saisies depuis les anomalies.
+    await A.sync();
+    for (const c of (await A.moteur.historiqueConflits()).filter((x) => x.message === 'tournee-non-autorisee')) {
+      await A.moteur.appliquerSaisieEcartee(c.id);
+    }
+    expect(await s.admin('select remarque from tri.destinataires where id = $1', [D1])).toEqual([{ remarque: 'Saisie hors connexion' }]);
+    expect(A.depot.destinataire(D3)?.nom).toBe('NOUVEAU');
+    // Retour à T1 : tout est relu.
+    await A.reseau.affecterTournee(F.session, T1);
+    await F.sync();
+    expect(F.depot.donnees.destinataires.map((p) => p.id).sort()).toEqual([D1, D3].sort());
+  });
+
+  it('lot envoyé, réponse perdue, PUIS réaffectation : appliqué une seule fois, aucune fausse anomalie', async () => {
+    F.depot.modifier(D1, { remarque: 'Déjà reçue' });
+    F.reseau.prochainePanneEnvoi = 'reponse-perdue';
+    await F.sync();
+    await A.reseau.affecterTournee(F.session, T2);
+    F.redemarrer();
+    await F.sync();
+    expect(await s.admin('select remarque from tri.destinataires where id = $1', [D1])).toEqual([{ remarque: 'Déjà reçue' }]);
+    expect(await anomalies()).toHaveLength(0);
+    expect(F.moteur.etat).toMatchObject({ horsTournee: 0, transmises: 0, enAttente: 0 });
+    expect(tournees(F)).toEqual([T2]);
+  });
+
+  it('arrêt brutal pendant le nettoyage : repris, jamais transformé en suppression', async () => {
+    F.depot.modifier(D1, { remarque: 'À sauver' });
+    await A.reseau.affecterTournee(F.session, T2);
+    F.depot.panneApresAppliquer = true;
+    await F.sync();
+    expect(F.moteur.etat.statut).toBe('erreur');
+    F.redemarrer();
+    await F.sync();
+    expect(tournees(F)).toEqual([T2]);
+    expect(await serveurCompte('tri.destinataires where supprime_le is null')).toBe(2);
+    const a = await anomalies();
+    expect(a.map((x) => (x.v as { type: string }).type)).toEqual(['modifier']);
+  });
+
+  it('téléphone d’AVANT l’affectation (toutes les tournées en cache) : bloqué sans rien perdre, choix, nettoyage', async () => {
+    // État d'une version antérieure : cache complet, aucun périmètre connu.
+    await s.admin('update tri.appareils set tournee_id = null where user_id = $1', [F.session]);
+    F.depot.donnees = structuredClone(A.depot.donnees);
+    const { perimetre: _p, curseursConflits: _c, tourneeAffectee: _t, ...ancien } = A.meta.lireDirect();
+    await F.meta.enregistrer({ ...ancien, etaitAdmin: false, tourneesNonPartagees: [] });
+    F.redemarrer();
+    F.depot.modifier(D1, { remarque: 'Attente T1' });
+    F.depot.modifier(D2, { remarque: 'Attente T2' });
+    await F.sync();
+    expect(F.moteur.etat).toMatchObject({ statut: 'tournee-requise', enAttente: 2 });
+    expect(tournees(F)).toEqual([T1, T2].sort()); // rien n'est retiré avant le choix
+    expect(F.reseau.appelsEnvoi).toBe(0);
+
+    expect(await F.reseau.choisirTournee(T1)).toEqual({ ok: true });
+    await F.sync();
+    expect(tournees(F)).toEqual([T1]);
+    expect(await s.admin('select id, remarque from tri.destinataires order by nom')).toEqual([
+      { id: D2, remarque: null },
+      { id: D1, remarque: 'Attente T1' },
+    ]);
+    expect(await anomalies()).toMatchObject([{ tournee_id: T2, v: { apres: { remarque: 'Attente T2' } } }]);
+    expect(F.moteur.etat).toMatchObject({ enAttente: 0, transmises: 1 });
+  });
+
+  it('session ADMIN expirée hors connexion : saisies gardées, envoyées à la session suivante', async () => {
+    await A.reseau.affecterTournee(A.session, T1);
+    const D4 = uuid('d');
+    A.depot.ajouter(D4, T2, { nom: 'IMPORT ADMIN' });
+    await s.admin(`update tri.appareils set admin_jusqua = now() - interval '1 minute' where user_id = $1`, [A.session]);
+    await A.sync();
+    expect(tournees(A)).toEqual([T1]);
+    expect(A.moteur.etat.horsTournee).toBe(1);
+    expect(await anomalies()).toHaveLength(0);
+    await A.reseau.ouvrirSessionAdmin(MOT_DE_PASSE_ADMIN_TEST);
+    await A.sync();
+    expect(A.moteur.etat.horsTournee).toBe(0);
+    expect(tournees(A)).toEqual([T1, T2].sort());
+    expect(A.depot.destinataire(D4)?.nom).toBe('IMPORT ADMIN');
+    expect(await serveurCompte('tri.destinataires where id = $1', [D4])).toBe(1);
+  });
+
+  it('tournée supprimée définitivement : effacée du téléphone, même sans nouvelle affectation', async () => {
+    F.depot.modifier(D1, { remarque: 'Jamais conservée' });
+    await A.reseau.supprimerTourneeDefinitivement(T1);
+    await F.sync();
+    expect(F.moteur.etat.statut).toBe('tournee-requise');
+    expect(F.depot.donnees.destinataires).toEqual([]);
+    expect(JSON.stringify(F.meta.lireDirect())).not.toContain('Jamais conservée');
+    await F.reseau.choisirTournee(T2);
+    await F.sync();
+    expect(F.depot.donnees.destinataires.map((p) => p.id)).toEqual([D2]);
+  });
+
+  it('tournée locale jamais envoyée : jamais retirée du téléphone', async () => {
+    const G = new Telephone(s, uuid('a'));
+    const locale = uuid('b');
+    G.depot.ajouterTournee(locale, 'Perso');
+    G.depot.ajouter(uuid('d'), locale, { nom: 'LOCAL' });
+    const { jeton } = await A.reseau.creerInvitation('G');
+    await G.reseau.inscrireAppareil(jeton, T1);
+    await G.sync();
+    await A.reseau.affecterTournee(G.session, T2);
+    await G.sync();
+    expect(tournees(G)).toEqual([locale, T2].sort());
+    expect(G.depot.donnees.destinataires.map((p) => p.nom).sort()).toEqual(['DE T2', 'LOCAL']);
+  });
+});

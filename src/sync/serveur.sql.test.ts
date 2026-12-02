@@ -1,5 +1,6 @@
 import { loadEnv } from 'vite';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import migration0006 from '../../supabase/migrations/0006_affectation_tournee.sql?raw';
 import { MOT_DE_PASSE_ADMIN_TEST, serveurDeTest, type ServeurPglite } from './simulation/serveurPglite';
 
 /**
@@ -59,6 +60,7 @@ async function invitation(libelle = 'Téléphone fictif'): Promise<string> {
 async function inscrire(...sessions: string[]) {
   for (const t of sessions) {
     expect(await s.rpc(t, 'inscrire_appareil', [await invitation()])).toEqual({ ok: true });
+    await s.admin('update tri.appareils set tournee_id = $1 where user_id = $2', [T1, t]);
   }
 }
 
@@ -94,7 +96,7 @@ describe('Accès : refus par défaut', () => {
     await preparerBase();
     await expect(s.rpc(INTRUS, 'changements_depuis', [0, 10])).rejects.toThrow('acces-refuse');
     await expect(lot(INTRUS, [creerTournee(destId(1), 'Pirate')])).rejects.toThrow('acces-refuse');
-    expect(await s.rpc(INTRUS, 'etat_acces')).toEqual({ session: true, autorise: false, admin: false, admin_jusqua: null });
+    expect(await s.rpc(INTRUS, 'etat_acces')).toEqual({ session: true, autorise: false, admin: false, admin_jusqua: null, tournee_id: null });
   });
 
   it('accès direct aux tables et fonctions internes impossible, même inscrit ou admin', async () => {
@@ -279,6 +281,9 @@ describe('Session administrateur', () => {
     expect(await s.rpc(TEL1, 'etat_acces')).toMatchObject({ autorise: true, admin: false });
     await s.admin(`update tri.appareils set admin_jusqua = now() - interval '1 second' where user_id = $1`, [TEL2]);
     await expect(s.rpc(TEL2, 'admin_appareils')).rejects.toThrow('admin-requis');
+    // Sans session ADMIN ni tournée : plus aucune donnée, jamais un verrouillage.
+    await expect(s.rpc(TEL2, 'changements_depuis', [0, 10])).rejects.toThrow('tournee-requise');
+    expect(await s.rpc(TEL2, 'choisir_tournee', [T1])).toEqual({ ok: true });
     await expect(s.rpc(TEL2, 'changements_depuis', [0, 10])).resolves.toBeDefined();
   });
 });
@@ -307,7 +312,10 @@ describe('Permissions imposées par le serveur, opération par opération', () =
       creerDest(destId(2), T1),
     ]);
     expect(res.map((r) => r.statut)).toEqual(['refuse', 'refuse', 'refuse', 'refuse', 'refuse', 'applique']);
-    expect(res.slice(0, 5).every((r) => r.message === 'admin-requis')).toBe(true);
+    // Création ou suppression d'une AUTRE tournée : hors de son périmètre.
+    expect(res.slice(0, 5).map((r) => r.message)).toEqual([
+      'admin-requis', 'tournee-non-autorisee', 'admin-requis', 'admin-requis', 'tournee-non-autorisee',
+    ]);
     // La ligne serveur renvoyée permet au téléphone de revenir à l'état réel.
     expect(res[0].ligne).toMatchObject({ id: destId(1), nom: 'FICTIF' });
     const [d] = await s.admin(`select supprime_le from tri.destinataires where id = $1`, [destId(1)]);
@@ -315,7 +323,7 @@ describe('Permissions imposées par le serveur, opération par opération', () =
     const [t] = await s.admin(`select nom from tri.tournees where id = $1`, [T1]);
     expect(t.nom).toBe('Tournée 21');
     const [n] = await s.admin(`select count(*)::int as n from tri.conflits where message = 'admin-requis'`);
-    expect(n.n).toBe(5);
+    expect(n.n).toBe(3);
   });
 
   it('opération préparée HORS CONNEXION pendant une session admin expirée depuis : refusée à l’envoi', async () => {
@@ -325,6 +333,8 @@ describe('Permissions imposées par le serveur, opération par opération', () =
     const op = supprimer('destinataires', destId(1));
     // … mais sa session a expiré avant le retour du réseau.
     await s.admin(`update tri.appareils set admin_jusqua = now() - interval '1 minute' where user_id = $1`, [TEL2]);
+    await expect(lot(TEL2, [op])).rejects.toThrow('tournee-requise');
+    await s.rpc(TEL2, 'choisir_tournee', [T1]);
     const [r] = await lot(TEL2, [op]);
     expect(r).toMatchObject({ statut: 'refuse', message: 'admin-requis' });
     // Le refus n'est pas définitif : renvoyée depuis une session valide, elle s'applique.
@@ -582,7 +592,8 @@ describe('Suppression DÉFINITIVE d’une tournée (ADMIN)', () => {
     expect(await compte(`tri.destinataires where tournee_id = '${T2}'`)).toBe(1); // autre tournée intacte
 
     // Les téléphones reçoivent des pierres tombales « efface » (identifiants seulement).
-    const page = (await s.rpc(FACTEUR, 'changements_depuis', [0, 100])) as { changements: { table: string; ligne: Record<string, unknown> }[] };
+    await s.rpc(TEL1, 'admin_affecter_tournee', [FACTEUR, T2]);
+    const page = (await s.rpc(TEL2, 'changements_depuis', [0, 100])) as { changements: { table: string; ligne: Record<string, unknown> }[] };
     const effaces = page.changements.filter((c) => c.ligne.efface === true);
     expect(effaces.map((c) => c.table).sort()).toEqual(['destinataires', 'rues', 'tournees']);
     expect(JSON.stringify(effaces)).not.toContain('Valeur à effacer');
@@ -649,3 +660,151 @@ describe('Boîtes aux lettres et retrait d’occupant (contrôle d’adresse)', 
   });
 });
 
+describe('Affectation des téléphones : une tournée par facteur, isolation côté serveur', () => {
+  type Page = { perimetre: string; changement_perimetre?: boolean; changements: { table: string; ligne: Record<string, unknown> }[] };
+  const B2 = 'eeeeeeee-0000-4000-8000-000000000002';
+
+  /** FACTEUR affecté à T1 ; T2 contient des données qu'il ne doit jamais voir. */
+  async function preparerDeux() {
+    await preparerBase();
+    await lot(TEL1, [
+      { op_id: opId(), type: 'creer', table: 'boites', id: B2, valeurs: { id: B2, tournee_id: T2, adresse: '2 Rue Secrete', panneau: 1, colonne: 2, etat: 'confirme' } },
+      creerDest(destId(1), T1, { nom: 'VISIBLE' }),
+      creerDest(destId(2), T2, { nom: 'SECRET', boite_id: B2 }),
+      creerDest(destId(3), T2, { nom: 'SECRET SUPPRIME' }),
+    ]);
+    await lot(TEL1, [modifier('destinataires', destId(2), { remarque: 'x' }, { remarque: 'SECRET remarque' })]); // conflit dans T2
+    await lot(TEL1, [supprimer('destinataires', destId(3))]);
+  }
+
+  it('inscription : liste limitée aux identifiants et noms, invitation intacte, choix et inscription atomiques', async () => {
+    await preparerDeux();
+    const jeton = await invitation('Léa');
+    const l = await s.rpc(INTRUS, 'tournees_pour_inscription', [jeton]);
+    expect(l).toEqual({ ok: true, tournees: [{ id: T1, nom: 'Tournée 21' }, { id: T2, nom: 'Tournée 22' }] });
+    expect(await s.rpc(INTRUS, 'tournees_pour_inscription', ['faux'])).toEqual({ ok: false, raison: 'lien-invalide' });
+    // Tournée inexistante : rien n'est inscrit, l'invitation reste utilisable.
+    expect(await s.rpc(INTRUS, 'inscrire_appareil_tournee', [jeton, destId(99)])).toEqual({ ok: false, raison: 'tournee-invalide' });
+    expect(await s.rpc(INTRUS, 'etat_acces')).toMatchObject({ autorise: false });
+    expect(await s.rpc(INTRUS, 'inscrire_appareil_tournee', [jeton, T2])).toEqual({ ok: true });
+    expect(await s.rpc(INTRUS, 'etat_acces')).toMatchObject({ autorise: true, tournee_id: T2 });
+    expect(await s.rpc(INTRUS, 'tournees_pour_inscription', [jeton])).toEqual({ ok: false, raison: 'lien-invalide' });
+    expect(await s.rpc(destId(8), 'inscrire_appareil_tournee', [jeton, T2])).toEqual({ ok: false, raison: 'lien-invalide' });
+  });
+
+  it('liste des tournées : tentatives de jetons faux limitées', async () => {
+    await connecterAdmin(TEL1);
+    const bon = await invitation();
+    for (let i = 0; i < 5; i++) await s.rpc(INTRUS, 'tournees_pour_inscription', [`faux-${i}`]);
+    expect(await s.rpc(INTRUS, 'tournees_pour_inscription', [bon])).toEqual({ ok: false, raison: 'trop-de-tentatives' });
+  });
+
+  it('LECTURE : aucune donnée d’une autre tournée, quelle que soit la fonction ou le périmètre annoncé', async () => {
+    await preparerDeux();
+    const reponses = [
+      await s.rpc(FACTEUR, 'changements_depuis', [0, 1000]),
+      await s.rpc(FACTEUR, 'changements_depuis_v2', [0, 1000]),
+      await s.rpc(FACTEUR, 'changements_depuis_v3', [0, 1000, T1]),
+      await s.rpc(FACTEUR, 'changements_depuis_v3', [0, 1000, T2]),
+      await s.rpc(FACTEUR, 'changements_depuis_v3', [0, 1000, 'tout']),
+      await s.rpc(FACTEUR, 'conflits_depuis', [0]),
+    ];
+    for (const r of reponses) {
+      expect(JSON.stringify(r)).not.toMatch(/SECRET|Secrete|Rue Bravo|Tournée 22/);
+      expect(JSON.stringify(r)).not.toContain(T2);
+    }
+    expect((reponses[2] as Page).changements.map((c) => c.ligne.nom)).toEqual(['Tournée 21', 'Rue Alpha', 'VISIBLE']);
+    expect(reponses[3]).toMatchObject({ changement_perimetre: true, perimetre: T1, changements: [] });
+    await expect(s.rpc(FACTEUR, 'corbeille', [T2])).rejects.toThrow('admin-requis');
+    await expect(s.rpc(FACTEUR, 'restaurer', ['destinataires', destId(3)])).rejects.toThrow('admin-requis');
+    await expect(s.rpc(FACTEUR, 'admin_affecter_tournee', [FACTEUR, T2])).rejects.toThrow('admin-requis');
+    expect(await s.rpc(FACTEUR, 'choisir_tournee', [T2])).toEqual({ ok: false, raison: 'deja-affecte' });
+    expect(await s.rpc(FACTEUR, 'tournees_a_choisir')).toEqual({ ok: false, raison: 'deja-affecte' });
+  });
+
+  it('ÉCRITURE par appel direct : refusée sans rien révéler, même avec un identifiant de tournée falsifié', async () => {
+    await preparerDeux();
+    const avant = await s.admin('select * from tri.destinataires where tournee_id = $1 order by id', [T2]);
+    const res = await lot(FACTEUR, [
+      modifier('destinataires', destId(2), { remarque: null }, { remarque: 'piraté' }),
+      { ...modifier('destinataires', destId(2), { remarque: null }, { remarque: 'piraté', tournee_id: T1 }), valeurs: { tournee_id: T1 } },
+      { ...supprimer('destinataires', destId(2)), retrait_boite: B2 },
+      creerDest(destId(50), T2),
+      { ...creerDest(destId(2), T1), valeurs: { ...creerDest(destId(2), T1).valeurs, nom: 'PIRATE' } },
+      { op_id: opId(), type: 'modifier', table: 'boites', id: B2, avant: { etat: 'confirme' }, apres: { etat: 'modifie' } },
+      modifier('destinataires', destId(77), { remarque: null }, { remarque: 'inconnu' }),
+    ]);
+    for (const r of res) expect(r).toMatchObject({ statut: 'refuse', message: 'tournee-non-autorisee', ligne: null });
+    // Rattacher sa propre fiche à une rue ou une boîte d'une autre tournée : refusé.
+    const rel = await lot(FACTEUR, [
+      modifier('destinataires', destId(1), { boite_id: null }, { boite_id: B2 }),
+      modifier('destinataires', destId(1), { adresse: '1 Rue Test', numero_rue: 1, rue_id: null }, { adresse: 'x', numero_rue: 1, rue_id: R2 }),
+    ]);
+    expect(rel.map((r) => r.statut)).toEqual(['refuse', 'refuse']);
+    expect(await s.admin('select * from tri.destinataires where tournee_id = $1 order by id', [T2])).toEqual(avant);
+  });
+
+  it('opération d’un autre téléphone rejouée : ni valeur ni ligne d’une autre tournée', async () => {
+    await preparerDeux();
+    const op = modifier('destinataires', destId(2), { remarque: 'ancienne' }, { remarque: 'SECRET 2' });
+    await lot(TEL1, [op]);
+    const [a] = await lot(FACTEUR, [op]);
+    expect(a).toMatchObject({ statut: 'refuse', rejoue: true, ligne: null });
+    const [b] = await lot(FACTEUR, [{ ...op, id: destId(1) }]);
+    expect(JSON.stringify([a, b])).not.toMatch(/SECRET/);
+  });
+
+  it('ADMIN : accès global inchangé, réaffectation immédiate, plusieurs téléphones par tournée', async () => {
+    await preparerDeux();
+    await s.rpc(TEL1, 'admin_affecter_tournee', [TEL1, T1]);
+    const tout = (await s.rpc(TEL1, 'changements_depuis_v3', [0, 1000, 'tout'])) as Page;
+    expect(tout.perimetre).toBe('tout');
+    expect(new Set(tout.changements.map((c) => c.ligne.tournee_id ?? c.ligne.id))).toEqual(new Set([T1, T2]));
+    await s.rpc(TEL1, 'admin_affecter_tournee', [FACTEUR, T2]);
+    expect(JSON.stringify(await s.rpc(FACTEUR, 'changements_depuis_v2', [0, 1000]))).not.toMatch(/VISIBLE|Rue Alpha/);
+    expect((await lot(FACTEUR, [modifier('destinataires', destId(1), { remarque: null }, { remarque: 'x' })]))[0].message).toBe('tournee-non-autorisee');
+    const liste = (await s.rpc(TEL1, 'admin_appareils')) as Record<string, unknown>[];
+    expect(liste.find((a) => a.user_id === FACTEUR)).toMatchObject({ tournee_id: T2, tournee_nom: 'Tournée 22', tournee_supprimee: false });
+    await expect(s.rpc(TEL1, 'admin_affecter_tournee', [FACTEUR, destId(99)])).rejects.toThrow('tournee-introuvable');
+    expect((await s.admin('select count(*)::int as n from tri.destinataires where supprime_le is null'))[0].n).toBe(2);
+  });
+
+  it('facteur déjà inscrit sans tournée : aucune donnée, lot refusé sans rien enregistrer, puis choix unique', async () => {
+    await preparerDeux();
+    await s.admin('update tri.appareils set tournee_id = null where user_id = $1', [FACTEUR]);
+    await expect(s.rpc(FACTEUR, 'changements_depuis_v2', [0, 10])).rejects.toThrow('tournee-requise');
+    expect(await s.rpc(FACTEUR, 'changements_depuis_v3', [0, 10, ''])).toMatchObject({ perimetre: 'aucun', changements: [], tournee: null });
+    expect(await s.rpc(FACTEUR, 'conflits_depuis', [0])).toEqual([]);
+    const op = modifier('destinataires', destId(1), { remarque: null }, { remarque: 'En attente' });
+    await expect(lot(FACTEUR, [op])).rejects.toThrow('tournee-requise');
+    expect(await s.rpc(FACTEUR, 'tournees_a_choisir')).toMatchObject({ ok: true });
+    expect(await s.rpc(FACTEUR, 'choisir_tournee', [T1])).toEqual({ ok: true });
+    expect(await s.rpc(FACTEUR, 'choisir_tournee', [T2])).toEqual({ ok: false, raison: 'deja-affecte' });
+    expect((await lot(FACTEUR, [op]))[0].statut).toBe('applique');
+    await expect(s.rpc(INTRUS, 'tournees_a_choisir')).rejects.toThrow('acces-refuse');
+    await expect(s.rpc(INTRUS, 'choisir_tournee', [T1])).rejects.toThrow('acces-refuse');
+  });
+
+  it('tournée supprimée : le téléphone perd l’accès et peut en choisir une autre', async () => {
+    await preparerDeux();
+    await s.rpc(TEL1, 'admin_supprimer_tournee_definitivement', [T1]);
+    expect(await s.rpc(FACTEUR, 'changements_depuis_v3', [0, 10, T1])).toMatchObject({ perimetre: 'aucun', effacee: true });
+    const liste = (await s.rpc(TEL1, 'admin_appareils')) as Record<string, unknown>[];
+    expect(liste.find((a) => a.user_id === FACTEUR)).toMatchObject({ tournee_nom: null, tournee_supprimee: true });
+    expect(await s.rpc(FACTEUR, 'choisir_tournee', [T2])).toEqual({ ok: true });
+  });
+
+  it('migration 0006 sur un serveur déjà installé : rejouable, aucun appareil ni donnée modifiés', async () => {
+    await preparerDeux();
+    const photo = () => s.admin(`select (select jsonb_agg(a order by user_id) from tri.appareils a) as a, (select jsonb_agg(d order by id) from tri.destinataires d) as d`);
+    const avant = await photo();
+    await s.pg.exec(migration0006);
+    await s.pg.exec(migration0006);
+    expect(await photo()).toEqual(avant);
+    await expect(s.rpc(null, 'choisir_tournee', [T1], 'anon')).rejects.toThrow(/permission denied/);
+    expect(await s.rpc(FACTEUR, 'changements_depuis_v3', [0, 10, T1])).toMatchObject({ perimetre: T1 });
+    for (const sql of ['select tri.perimetre()', 'select tri.liste_tournees()', `select tri.changements(0, 10, true, null)`]) {
+      await expect(s.requeteClient(FACTEUR, sql)).rejects.toThrow(/permission denied/);
+    }
+  });
+});

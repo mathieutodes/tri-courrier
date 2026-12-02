@@ -14,6 +14,7 @@ export const LIBELLES: Record<Statut, string> = {
   conflit: 'Conflit à vérifier',
   'acces-requis': 'Téléphone non inscrit',
   'confirmation-requise': 'Confirmation requise',
+  'tournee-requise': 'Tournée à choisir',
 };
 
 export const EXPLICATIONS: Record<Statut, string> = {
@@ -28,6 +29,7 @@ export const EXPLICATIONS: Record<Statut, string> = {
   'acces-requis':
     'Ce téléphone n’est pas (ou plus) inscrit : demandez un lien d’inscription à l’administrateur. Vos données et modifications en attente sont conservées.',
   'confirmation-requise': 'Des suppressions importantes attendent la confirmation de l’administrateur.',
+  'tournee-requise': 'Choisissez la tournée de ce téléphone. Vos modifications en attente sont conservées.',
 };
 
 export function statutAffiche(e: EtatControleur): Statut {

@@ -49,7 +49,7 @@ describe('Session anonyme', () => {
       .mockResolvedValueOnce(reponse(200, { access_token: 'j1', refresh_token: 'r1', expires_in: 3600 }))
       .mockResolvedValueOnce(reponse(200, { ok: true }));
     const c = new ClientSupabase({ url: URL_TEST, cleAnon: CLE_PUBLIQUE }, stockageMemoire(), fetchMock as unknown as typeof fetch, () => MAINTENANT);
-    await c.inscrireAppareil('jeton-fictif');
+    await c.inscrireAppareil('jeton-fictif', 't1');
     const avantSession = (fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
     expect(avantSession.apikey).toBe(CLE_PUBLIQUE);
     expect(avantSession.Authorization).toBeUndefined();
@@ -64,7 +64,7 @@ describe('Session anonyme', () => {
       .mockResolvedValueOnce(reponse(200, { access_token: 'j2', refresh_token: 'r2', expires_in: 3600 }))
       .mockResolvedValueOnce(reponse(200, { changements: [], curseur: 0, termine: true }));
     const c = new ClientSupabase({ url: URL_TEST, cleAnon: CLE }, st, fetchMock as unknown as typeof fetch, () => MAINTENANT);
-    await c.changementsDepuis(0, 10);
+    await c.changementsDepuis(0, 10, 'tout');
     expect(fetchMock.mock.calls[0][0]).toBe(`${URL_TEST}/auth/v1/token?grant_type=refresh_token`);
     expect((fetchMock.mock.calls[1][1] as RequestInit).headers).toMatchObject({ Authorization: 'Bearer j2' });
   });
@@ -85,7 +85,7 @@ describe('Session anonyme', () => {
     const st = stockageMemoire({ ...sessionValide(), expires_at: 0 });
     const fetchMock = vi.fn(async () => reponse(400, { error: 'invalid_grant' }));
     const c = new ClientSupabase({ url: URL_TEST, cleAnon: CLE }, st, fetchMock as unknown as typeof fetch, () => MAINTENANT);
-    await expect(c.changementsDepuis(0, 10)).rejects.toMatchObject({ code: 'session-requise' });
+    await expect(c.changementsDepuis(0, 10, 'tout')).rejects.toMatchObject({ code: 'session-requise' });
     expect(st.valeur).toBeNull();
   });
 });
@@ -114,7 +114,7 @@ describe('Appels serveur', () => {
   ])('réponse %s -> erreur « %s »', async (status, corps, code) => {
     const fetchMock = vi.fn(async () => reponse(status, corps));
     const c = new ClientSupabase({ url: URL_TEST, cleAnon: CLE }, stockageMemoire(sessionValide()), fetchMock as unknown as typeof fetch, () => MAINTENANT);
-    const err = (await c.changementsDepuis(0, 10).catch((e: unknown) => e)) as ErreurServeur;
+    const err = (await c.changementsDepuis(0, 10, 'tout').catch((e: unknown) => e)) as ErreurServeur;
     expect(err).toBeInstanceOf(ErreurServeur);
     expect(err.code).toBe(code);
     expect(err.message).not.toMatch(/DUPONT/); // jamais de donnée reprise dans les messages
@@ -126,7 +126,7 @@ describe('Appels serveur', () => {
       throw new TypeError('Failed to fetch');
     });
     const c = new ClientSupabase({ url: URL_TEST, cleAnon: CLE }, stockageMemoire(sessionValide()), fetchMock as unknown as typeof fetch, () => MAINTENANT);
-    await expect(c.changementsDepuis(0, 10)).rejects.toMatchObject({ code: 'reseau' });
+    await expect(c.changementsDepuis(0, 10, 'tout')).rejects.toMatchObject({ code: 'reseau' });
   });
 
   it('inscrireAppareil : ouvre la session si besoin, jeton envoyé dans le CORPS (jamais dans l’adresse)', async () => {
@@ -135,11 +135,11 @@ describe('Appels serveur', () => {
       .mockResolvedValueOnce(reponse(200, { access_token: 'j1', refresh_token: 'r1', expires_in: 3600 }))
       .mockResolvedValueOnce(reponse(200, { ok: true }));
     const c = new ClientSupabase({ url: URL_TEST, cleAnon: CLE }, stockageMemoire(), fetchMock as unknown as typeof fetch, () => MAINTENANT);
-    await expect(c.inscrireAppareil('jeton-fictif')).resolves.toEqual({ ok: true });
+    await expect(c.inscrireAppareil('jeton-fictif', 't1')).resolves.toEqual({ ok: true });
     const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
-    expect(url).toBe(`${URL_TEST}/rest/v1/rpc/inscrire_appareil`);
+    expect(url).toBe(`${URL_TEST}/rest/v1/rpc/inscrire_appareil_tournee`);
     expect(url).not.toContain('jeton-fictif');
-    expect(JSON.parse(String(init.body))).toEqual({ p_jeton: 'jeton-fictif' });
+    expect(JSON.parse(String(init.body))).toEqual({ p_jeton: 'jeton-fictif', p_tournee: 't1' });
   });
 
   it('ouvrirSessionAdmin : mot de passe dans le corps ; admin-requis reconnu', async () => {

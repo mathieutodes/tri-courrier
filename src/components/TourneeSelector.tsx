@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { changerTournee, useTourneesState } from '../db/tourneeStore';
 import { messageErreur } from '../db/messages';
+import { useEtatControleur } from '../sync/controleur';
 import { ChevronDownIcon } from './icons';
 
 interface Props {
@@ -15,12 +16,23 @@ interface Props {
  * Pastille affichant le nom de la tournée active ; un `<select>` NATIF
  * transparent la recouvre : toucher ouvre la roue de sélection iOS.
  * Le choix est mémorisé sur l'appareil (voir tourneeStore).
+ * Téléphone de facteur : simple affichage de SA tournée.
  */
 export default function TourneeSelector({ onAvantChangement, onErreur }: Props) {
   const { tournees, activeId } = useTourneesState();
+  const { tourneeFixe } = useEtatControleur();
   const [enCours, setEnCours] = useState(false);
   const active = tournees.find((t) => t.id === activeId);
   if (!active) return null;
+  if (tourneeFixe) {
+    return (
+      <span className="tournee-selector is-fixe" aria-label={`Votre tournée : ${active.nom}`} role="note">
+        <span className="tournee-selector-label">
+          <span className="tournee-selector-name">{active.nom}</span>
+        </span>
+      </span>
+    );
+  }
 
   async function choisir(id: string) {
     if (id === activeId) return;

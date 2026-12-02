@@ -38,7 +38,7 @@ interface Props {
    * Ajout uniquement : tournée de destination, choisie en haut du formulaire.
    * `rues` et `persons` doivent TOUJOURS être celles de `id` (changés ensemble).
    */
-  destination?: { id: string; tournees: Tournee[]; onChange: (tourneeId: string) => void };
+  destination?: { id: string; tournees: Tournee[]; onChange: (tourneeId: string) => void; verrouillee?: boolean };
 }
 
 function toRawForm(person: Person | undefined, rues: Rue[]): RawPersonForm {
@@ -289,6 +289,7 @@ export default function PersonForm({
             <select
               className="input"
               value={destination.id}
+              disabled={destination.verrouillee}
               onChange={(e) => destination.onChange(e.target.value)}
             >
               {destination.tournees.map((t) => (
