@@ -709,7 +709,8 @@ describe('Contrôle d’adresse : fusion de boîtes', () => {
 
 describe('Emplacements : panneau facultatif, numérique ou alphabétique', () => {
   it('saisis hors connexion, reçus à l’identique ailleurs ; aucun renvoi ni conflit', async () => {
-    const [E1, E2, E3] = [uuid('d'), uuid('d'), uuid('d')];
+    const [E1, E2, E3, E4] = [uuid('d'), uuid('d'), uuid('d'), uuid('d')];
+    A.depot.ajouter(E4, T1, { colonne: null, panneau: null, logement: null });
     A.reseau.horsLigne = true;
     A.depot.ajouter(E1, T1, { colonne: 5, panneau: null, logement: '314' });
     A.depot.ajouter(E2, T1, { colonne: 6, panneau: 'G', logement: 'A12' });
@@ -722,6 +723,7 @@ describe('Emplacements : panneau facultatif, numérique ou alphabétique', () =>
       expect(t.depot.destinataire(E1)).toMatchObject({ colonne: 5, panneau: null, logement: '314' });
       expect(t.depot.destinataire(E2)).toMatchObject({ colonne: 6, panneau: 'G', logement: 'A12' });
       expect(t.depot.destinataire(E3)).toMatchObject({ colonne: null, panneau: 2, logement: '9' });
+      expect(t.depot.destinataire(E4)).toMatchObject({ colonne: null, panneau: null, logement: null });
       expect(t.moteur.etat).toMatchObject({ statut: 'synchronise', enAttente: 0, conflitsNonLus: 0 });
     }
     B.depot.modifier(E3, { panneau: 'D' });

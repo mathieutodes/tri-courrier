@@ -31,26 +31,29 @@ afterEach(() => {
 describe('PersonForm', () => {
   it('colonne, panneau et logement saisissables ensemble ; fiche existante préremplie', () => {
     render(<PersonForm initial={existingPerson({ colonne: 5, panneau: 'G' })} rues={rues} onSubmit={() => {}} onCancel={() => {}} />);
-    expect((screen.getByLabelText(/colonne \*/i) as HTMLInputElement).value).toBe('5');
+    expect((screen.getByLabelText(/^colonne/i) as HTMLInputElement).value).toBe('5');
     expect((screen.getByLabelText(/^panneau/i) as HTMLInputElement).value).toBe('G');
     expect((screen.getByLabelText(/numéro de logement/i) as HTMLInputElement).value).toBe('314');
   });
 
-  it('ancienne fiche sans colonne : modifiable sans toucher à l’emplacement ; nouvel emplacement → colonne exigée', () => {
+  it('emplacement libre : fiche sans colonne modifiable, trois champs vidables, colonne hors limites signalée', () => {
     const onSubmit = vi.fn();
-    render(<PersonForm initial={existingPerson({})} rues={rues} onSubmit={onSubmit} onCancel={() => {}} />);
-    fireEvent.change(screen.getByLabelText(/remarque/i), { target: { value: 'Au fond' } });
-    fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
-    expect(onSubmit.mock.calls[0][0]).toMatchObject({ remarque: 'Au fond', colonne: null, panneau: 4, logement: '314', rueId: 'r1' });
-
-    fireEvent.change(screen.getByLabelText(/numéro de logement/i), { target: { value: '315' } });
-    fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
+    render(<PersonForm initial={existingPerson({ panneau: 'GAUCHE' })} rues={rues} onSubmit={onSubmit} onCancel={() => {}} />);
+    const enregistrer = () => fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
+    const saisir = (l: RegExp, value: string) => fireEvent.change(screen.getByLabelText(l), { target: { value } });
+    saisir(/remarque/i, 'Au fond');
+    enregistrer();
+    // Emplacement non touché : jamais réinterprété.
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ remarque: 'Au fond', colonne: null, panneau: 'GAUCHE', logement: '314' });
+    saisir(/^colonne/i, '17');
+    enregistrer();
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(screen.getByText(/colonne est obligatoire/i)).not.toBeNull();
-    fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '3' } });
-    fireEvent.change(screen.getByLabelText(/^panneau/i), { target: { value: '' } });
-    fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
-    expect(onSubmit.mock.calls[1][0]).toMatchObject({ colonne: 3, panneau: null, logement: '315' });
+    expect(screen.getByText(/colonne doit être/i)).not.toBeNull();
+    saisir(/^colonne/i, '');
+    saisir(/^panneau/i, '');
+    saisir(/numéro de logement/i, '');
+    enregistrer();
+    expect(onSubmit.mock.calls[1][0]).toMatchObject({ colonne: null, panneau: null, logement: null });
   });
 
   it('ajout avec colonne et logement, sans panneau : accepté', () => {
@@ -59,7 +62,7 @@ describe('PersonForm', () => {
     fireEvent.change(screen.getByLabelText(/^nom/i), { target: { value: 'DUPONT' } });
     fireEvent.change(screen.getByLabelText(/numéro \*/i), { target: { value: '3' } });
     fireEvent.change(screen.getByLabelText(/^rue/i), { target: { value: 'r1' } });
-    fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '7' } });
+    fireEvent.change(screen.getByLabelText(/^colonne/i), { target: { value: '7' } });
     fireEvent.change(screen.getByLabelText(/numéro de logement/i), { target: { value: '314' } });
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
     expect(onSubmit.mock.calls[0][0]).toMatchObject({ colonne: 7, panneau: null, logement: '314' });
@@ -89,7 +92,7 @@ describe('PersonForm', () => {
     fireEvent.change(screen.getByLabelText(/^nom/i), { target: { value: 'DUPONT' } });
     fireEvent.change(screen.getByLabelText(/numéro \*/i), { target: { value: '3' } });
     fireEvent.change(screen.getByLabelText(/^rue/i), { target: { value: 'r1' } });
-    fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText(/^colonne/i), { target: { value: '5' } });
     fireEvent.click(screen.getByLabelText(/^réexpédition$/i));
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
 
@@ -142,7 +145,7 @@ describe('PersonForm', () => {
     fireEvent.change(screen.getByLabelText(/^nom/i), { target: { value: 'DUPONT' } });
     fireEvent.change(screen.getByLabelText(/numéro \*/i), { target: { value: '3' } });
     fireEvent.change(screen.getByLabelText(/^rue/i), { target: { value: 'r1' } });
-    fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText(/^colonne/i), { target: { value: '5' } });
     fireEvent.change(screen.getByLabelText(/remarque/i), {
       target: { value: '  Boîte au nom de MARTIN  ' },
     });
@@ -645,7 +648,7 @@ describe('PersonForm', () => {
       fireEvent.change(screen.getByLabelText(/^nom/i), { target: { value: 'DUPONT' } });
       fireEvent.change(screen.getByLabelText(/numéro \*/i), { target: { value: '3' } });
       fireEvent.change(screen.getByLabelText(/^rue/i), { target: { value: 'r1' } });
-      fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '5' } });
+      fireEvent.change(screen.getByLabelText(/^colonne/i), { target: { value: '5' } });
       fireEvent.change(screen.getByLabelText(/remarque/i), {
         target: { value: 'Sonner deux fois' },
       });
@@ -667,7 +670,7 @@ describe('PersonForm', () => {
       );
 
       // Une vraie info Person (colonne) ET Remarque, dans le même geste.
-      fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '9' } });
+      fireEvent.change(screen.getByLabelText(/^colonne/i), { target: { value: '9' } });
       fireEvent.change(screen.getByLabelText(/remarque/i), {
         target: { value: 'Interphone cassé' },
       });
@@ -679,20 +682,19 @@ describe('PersonForm', () => {
       expect(value.remarque).toBe('Interphone cassé');
     });
 
-    it('la validation existante fonctionne toujours (ex. colonne obligatoire)', () => {
+    it('la validation existante fonctionne toujours (ex. nom obligatoire)', () => {
       const onSubmit = vi.fn();
       render(<PersonForm rues={rues} onSubmit={onSubmit} onCancel={() => {}} />);
 
-      fireEvent.change(screen.getByLabelText(/^nom/i), { target: { value: 'DUPONT' } });
       fireEvent.change(screen.getByLabelText(/numéro \*/i), { target: { value: '3' } });
       fireEvent.change(screen.getByLabelText(/^rue/i), { target: { value: 'r1' } });
       fireEvent.change(screen.getByLabelText(/numéro de logement/i), { target: { value: '314' } });
-      // colonne volontairement laissée vide + une remarque saisie en même temps
+      // nom volontairement laissé vide + une remarque saisie en même temps
       fireEvent.change(screen.getByLabelText(/remarque/i), { target: { value: 'Test' } });
       fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
 
       expect(onSubmit).not.toHaveBeenCalled();
-      expect(screen.getByText(/colonne est obligatoire/i)).not.toBeNull();
+      expect(screen.getByText(/nom est obligatoire/i)).not.toBeNull();
     });
   });
 });

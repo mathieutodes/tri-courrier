@@ -703,10 +703,11 @@ describe('Panneau numérique ou alphabétique, logement indépendant', () => {
       creerDest(destId(1), T1, { panneau: null, logement: '314' }),
       creerDest(destId(2), T1, { panneau: 'G', logement: 'A12' }),
       creerDest(destId(3), T1, { panneau: 2 }),
+      creerDest(destId(6), T1, { colonne: null, panneau: null, logement: null }),
       creerDest(destId(4), T1, { panneau: '0' }),
       creerDest(destId(5), T1, { panneau: 'g-2' }),
     ]);
-    expect(r.map((x) => x.statut)).toEqual(['applique', 'applique', 'applique', 'refuse', 'refuse']);
+    expect(r.map((x) => x.statut)).toEqual(['applique', 'applique', 'applique', 'applique', 'refuse', 'refuse']);
     expect(r.slice(0, 3).map((x) => [x.ligne?.panneau, x.ligne?.logement])).toEqual([[null, '314'], ['G', 'A12'], [2, null]]);
   });
 

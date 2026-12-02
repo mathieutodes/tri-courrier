@@ -1,7 +1,7 @@
 import type { PersonInput } from '../types/person';
 import type { Rue } from '../types/rue';
 import { buildAdresse } from './adresse';
-import { validerEmplacement } from './emplacement';
+import { repartirEmplacement, validerEmplacement } from './emplacement';
 import { cleanStored } from './normalizeText';
 import { parseCivilDate, validateReexpeditionPeriode } from './reexpedition';
 
@@ -15,6 +15,8 @@ export interface RawPersonFields {
   adresse: string;
   colonne: string;
   panneau: string;
+  /** Emplacement sans champ désigné (voir `repartirEmplacement`). */
+  emplacement?: string;
   logement: string;
   reexpedition: string;
   /** V2 — colonnes facultatives : absentes des anciens CSV. JJ/MM/AAAA ou AAAA-MM-JJ. */
@@ -113,13 +115,17 @@ export function validatePerson(fields: RawPersonFields): ValidationResult {
   const adresse = cleanStored(fields.adresse);
   if (adresse === '') errors.adresse = "L'adresse est obligatoire.";
 
-  const emplacement = validerEmplacement(fields);
+  const { champs, reste } = repartirEmplacement(fields.emplacement ?? '', fields);
+  const emplacement = validerEmplacement(champs);
   Object.assign(errors, emplacement.erreurs);
 
   const prenomClean = cleanStored(fields.prenom);
   const prenom = prenomClean === '' ? null : prenomClean;
   const reexpedition = parseReexpedition(fields.reexpedition);
-  const remarque = parseRemarque(fields.remarque);
+  // Emplacement ambigu : conservé en clair plutôt que deviné ou perdu.
+  const remarque = parseRemarque(
+    reste === '' ? fields.remarque : `${fields.remarque ?? ''}\nEmplacement à préciser : ${reste}`,
+  );
 
   // Période de réexpédition (V2) : mêmes règles que le formulaire. Colonnes
   // absentes (ancien CSV) -> deux dates vides -> aucune période.

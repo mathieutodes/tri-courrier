@@ -194,7 +194,7 @@ describe('Base de données — cloisonnement de tous les écrans', () => {
     fireEvent.change(screen.getByLabelText(/^nom/i), { target: { value: 'NOUVEAU' } });
     fireEvent.change(screen.getByLabelText(/numéro \*/i), { target: { value: '7' } });
     fireEvent.change(screen.getByLabelText(/^rue \*/i), { target: { value: 'ra' } });
-    fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText(/^colonne/i), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
     expect(await screen.findByText('NOUVEAU')).not.toBeNull();
     const brut = (await lireBrut('persons')).find((p) => p.nom === 'NOUVEAU');
@@ -236,7 +236,7 @@ describe('Base de données — cloisonnement de tous les écrans', () => {
     expect(screen.queryByText('8 Rue Bravo')).toBeNull();
 
     fireEvent.change(screen.getByLabelText(/numéro \*/i), { target: { value: '7' } });
-    fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText(/^colonne/i), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
 
     expect((screen.getByLabelText(/^nom/i) as HTMLInputElement).value).toBe('TARDIF');

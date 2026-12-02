@@ -70,13 +70,14 @@ describe('Lecture des fichiers d’import', () => {
     });
   });
 
-  it('panneau alphabétique : aller-retour CSV et JSON ; colonne absente signalée, jamais inventée', async () => {
-    const liste = [personne({ panneau: 'G' }), personne({ nom: 'SANS', colonne: null, panneau: 4 })];
+  it('panneau alphabétique : aller-retour CSV et JSON ; colonne absente acceptée, jamais inventée', async () => {
+    const liste = [personne({ panneau: 'G' }), personne({ nom: 'SANS', colonne: null, panneau: 4 }), personne({ nom: 'RIEN', colonne: null, panneau: null, logement: null })];
     for (const f of [fichier(personsToCSV(liste)), fichier(tourneeToJSON(TOURNEE, [], liste), 't.json')]) {
       const a = construireApercu(await lireFichierImport(f), []);
-      expect(a.toImport).toHaveLength(1);
+      expect(a.toImport).toHaveLength(3);
       expect(a.toImport[0]).toMatchObject({ colonne: 6, panneau: 'G', logement: 'A12' });
-      expect(a.rows[1].errors.join()).toMatch(/^La colonne est obligatoire/);
+      expect(a.toImport[1]).toMatchObject({ colonne: null, panneau: 4, logement: 'A12' });
+      expect(a.toImport[2]).toMatchObject({ colonne: null, panneau: null, logement: null });
     }
   });
 

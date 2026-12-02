@@ -228,14 +228,14 @@ export default function PersonForm({
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     // Fiche existante dont l'emplacement n'est pas touché : repris mot pour
-    // mot (une ancienne fiche sans colonne reste modifiable). Seuls les autres
+    // mot (jamais réinterprété). Seuls les autres
     // champs sont validés ; l'adresse aussi est reprise pour l'occupant d'une
     // boîte aux lettres.
     const lieuConserve =
       initial && !lieuTouche
         ? { colonne: initial.colonne, panneau: initial.panneau, logement: initial.logement }
         : null;
-    const aValider = lieuConserve ? { ...fields, colonne: '1', panneau: '', logement: '' } : fields;
+    const aValider = lieuConserve ? { ...fields, colonne: '', panneau: '', logement: '' } : fields;
     if (initial?.boiteId && lieuConserve && !adresseTouchee) {
       const { adresse, numeroRue, rueId } = initial;
       const r = validatePersonForm({ ...aValider, rueId: '' }, rues, { adresse, numeroRue, rueId });
@@ -387,13 +387,11 @@ export default function PersonForm({
       <div className="form-card card">
         <span className="form-card-title">Boîte aux lettres</span>
         <label className="field">
-          <span className="field-label">Colonne * (1 à 16)</span>
+          <span className="field-label">Colonne (1 à 16)</span>
           <input
             className="input"
-            type="number"
+            type="text"
             inputMode="numeric"
-            min={1}
-            max={16}
             value={fields.colonne}
             onChange={(e) => set('colonne', e.target.value)}
           />

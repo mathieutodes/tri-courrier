@@ -43,9 +43,8 @@ describe('Import Excel (.xlsx)', () => {
   it('aperçu : mêmes règles que le CSV (ligne invalide signalée, numéro de ligne Excel)', async () => {
     const apercu = construireApercu(await lireFichierImport(fichierXlsx()), []);
     expect(apercu.total).toBe(3);
-    expect(apercu.validCount).toBe(1);
-    expect(apercu.invalidCount).toBe(2);
-    expect(apercu.rows[1].errors.join()).toMatch(/^La colonne est obligatoire/); // panneau + logement, sans colonne
+    expect(apercu.validCount).toBe(2);
+    expect(apercu.invalidCount).toBe(1);
     expect(apercu.toImport[0]).toMatchObject({
       nom: 'TESTEUR',
       colonne: 4,
@@ -64,6 +63,16 @@ describe('Import Excel (.xlsx)', () => {
     ws.addRows([['Nom', 'Adresse', 'Colonne', 'Panneau', 'Logement'], ['UN', '1 Rue A', 5, null, 314], ['DEUX', '1 Rue A', 6, 'g', 'A12']]);
     const a = construireApercu(await lireFichierImport(fichierXlsx(new Uint8Array(await wb.xlsx.writeBuffer()))), []);
     expect(a.toImport.map((p) => [p.colonne, p.panneau, p.logement])).toEqual([[5, null, '314'], [6, 'G', 'A12']]);
+  });
+
+  it('zéros initiaux des logements conservés (texte ou format « 0000 ») ; emplacement libre', async () => {
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('A');
+    ws.addRows([['Nom', 'Adresse', 'Logement', 'Emplacement'], ['UN', '1 Rue A', '007'], [], ['DEUX', '1 Rue A', 14], ['TROIS', '1 Rue A', null, 'G214'], ['QUATRE', '1 Rue A', 14]]);
+    ws.getCell('C4').numFmt = '0000';
+    const a = construireApercu(await lireFichierImport(fichierXlsx(new Uint8Array(await wb.xlsx.writeBuffer()))), []);
+    expect(a.toImport.map((p) => p.logement)).toEqual(['007', '0014', 'G214', '14']);
   });
 
   it('fichier non Excel portant l’extension .xlsx : refus clair, rien n’est lu', async () => {

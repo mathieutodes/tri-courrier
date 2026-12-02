@@ -102,6 +102,11 @@ describe('SearchResultView', () => {
     ]);
   });
 
+  it('aucun emplacement : indiqué clairement, fiche utilisable', () => {
+    render(<SearchResultView person={person({ colonne: null, panneau: null, logement: null })} onNewSearch={() => {}} />);
+    expect(screen.getByText('EMPLACEMENT NON RENSEIGNÉ')).not.toBeNull();
+  });
+
   it('affiche le nom complet et la navigation "‹ Recherche" en haut', () => {
     render(<SearchResultView person={person({ colonne: 5 })} onNewSearch={() => {}} />);
     expect(screen.getByText('DUPONT Jean')).not.toBeNull();

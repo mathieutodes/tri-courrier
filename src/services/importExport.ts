@@ -46,6 +46,7 @@ const FIELDS = [
   'colonne',
   'panneau',
   'logement',
+  'emplacement',
   'reexpedition',
   'reexpedition_debut',
   'reexpedition_fin',
@@ -66,6 +67,8 @@ export interface ImportRow {
     colonne: string;
     panneau: string;
     logement: string;
+    /** Colonne facultative : emplacement sans champ désigné. */
+    emplacement?: string;
     reexpedition: string;
     reexpeditionDebut: string;
     reexpeditionFin: string;
@@ -152,6 +155,7 @@ function lignesCSV(text: string): LigneBrute[] {
         colonne: get('colonne'),
         panneau: get('panneau'),
         logement: get('logement'),
+        emplacement: get('emplacement') || undefined,
         // Colonne absente d'un ancien CSV : chaîne vide -> `false` / `null`.
         reexpedition: get('reexpedition'),
         reexpeditionDebut: getAlias('reexpedition_debut', 'reexpeditiondebut'),
@@ -195,6 +199,7 @@ function ligneJSON(entree: unknown): LigneBrute {
       colonne: texte('colonne', 'Colonne'),
       panneau: texte('panneau', 'Panneau'),
       logement: texte('logement', 'Logement'),
+      emplacement: texte('emplacement', 'Emplacement') || undefined,
       reexpedition,
       reexpeditionDebut: texte('reexpeditionDebut', 'Début de réexpédition'),
       reexpeditionFin: texte('reexpeditionFin', 'Fin de réexpédition'),
@@ -219,6 +224,30 @@ function texteCellule(v: unknown): string {
 }
 
 /**
+ * Logement saisi comme nombre mais AFFICHÉ avec des zéros (format « 0000 ») :
+ * la valeur affichée (« 0014 ») est rétablie.
+ */
+async function retablirZerosInitiaux(donnees: ArrayBuffer, tableau: unknown[][], colonne: number): Promise<void> {
+  if (colonne < 0 || !tableau.slice(1).some((l) => typeof l[colonne] === 'number')) return;
+  const { default: ExcelJS } = await import('exceljs');
+  const classeur = new ExcelJS.Workbook();
+  try {
+    await classeur.xlsx.load(donnees);
+  } catch {
+    return; // Mise en forme illisible : les valeurs lues restent importables.
+  }
+  const feuille = classeur.worksheets[0];
+  tableau.forEach((ligne, i) => {
+    const v = ligne[colonne];
+    const cellule = feuille?.getCell(i + 1, colonne + 1);
+    const valeur = cellule?.result ?? cellule?.value;
+    if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && valeur === v && /^0{2,}$/.test(cellule?.numFmt ?? '')) {
+      ligne[colonne] = String(v).padStart(cellule!.numFmt.length, '0');
+    }
+  });
+}
+
+/**
  * Lignes d'un classeur .xlsx (première feuille, première ligne = en-têtes,
  * mêmes noms de colonnes que le CSV). Bibliothèque chargée à la demande.
  */
@@ -232,6 +261,7 @@ async function lignesXLSX(donnees: ArrayBuffer): Promise<LigneBrute[]> {
   }
   if (tableau.length === 0) return [];
   const entetes = tableau[0].map((h) => mapHeader(texteCellule(h)));
+  await retablirZerosInitiaux(donnees, tableau, entetes.indexOf('logement'));
   return tableau
     .map((ligne, i) => ({ ligne, numero: i + 1 }))
     .slice(1)
@@ -250,6 +280,7 @@ async function lignesXLSX(donnees: ArrayBuffer): Promise<LigneBrute[]> {
           colonne: get('colonne'),
           panneau: get('panneau'),
           logement: get('logement'),
+          emplacement: get('emplacement') || undefined,
           reexpedition: get('reexpedition'),
           reexpeditionDebut: get('reexpedition_debut', 'reexpeditiondebut'),
           reexpeditionFin: get('reexpedition_fin', 'reexpeditionfin'),
@@ -369,6 +400,7 @@ export function construireApercu(fichier: FichierImport, existants: Person[]): I
       colonne: display.colonne,
       panneau: display.panneau,
       logement: display.logement,
+      emplacement: display.emplacement,
       reexpedition: display.reexpedition,
       reexpeditionDebut: display.reexpeditionDebut,
       reexpeditionFin: display.reexpeditionFin,

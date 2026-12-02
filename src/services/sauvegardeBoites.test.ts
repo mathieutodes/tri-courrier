@@ -85,7 +85,9 @@ describe('Sauvegarde complète : boîtes aux lettres', () => {
     const lieux = [
       { colonne: 5, panneau: null, logement: '314' },
       { colonne: 6, panneau: 'G', logement: 'A12' },
-      { colonne: null, panneau: 2, logement: '9' },
+      { colonne: null, panneau: 2, logement: '09' },
+      { colonne: null, panneau: null, logement: null },
+      { colonne: null, panneau: 'GAUCHE', logement: null },
     ];
     for (const [i, l] of lieux.entries()) await seedPersonV3(A, personneBrute(`q${i}`, `LIEU${i}`, l as never));
     await enregistrerBoite(nouvelleBoite(A, { adresse: '8 Rue des Lilas', colonne: 5, panneau: 'D', logement: '1' }));

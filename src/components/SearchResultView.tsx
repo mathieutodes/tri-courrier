@@ -165,6 +165,11 @@ export default function SearchResultView({ person, onNewSearch }: Props) {
           <MailboxIcon size={26} />
         </span>
         <div className={`result-card-figures${figures.length === 3 ? ' result-card-figures-3' : ''}`}>
+          {figures.length === 0 && (
+            <div className="rfig">
+              <span className="rfig-label">EMPLACEMENT NON RENSEIGNÉ</span>
+            </div>
+          )}
           {figures.map((f, i) => (
             <Fragment key={f.libelle}>
               {i > 0 && <div className="rfig-divider" aria-hidden="true" />}

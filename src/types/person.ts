@@ -27,9 +27,8 @@ export interface Person {
   /** Référence vers une rue enregistrée. `null` pour les anciennes entrées / imports libres. */
   rueId: string | null;
   /**
-   * Colonne (1 à 16), obligatoire pour toute nouvelle saisie (règle unique :
-   * `validerEmplacement`, src/utils/emplacement.ts). `null` sur d'anciennes
-   * fiches localisées par PANNEAU + LOGEMENT : conservées telles quelles.
+   * Colonne (1 à 16), facultative et indépendante du panneau et du logement
+   * (règle unique : `validerEmplacement`, src/utils/emplacement.ts).
    */
   colonne: number | null;
   panneau: Panneau | null;

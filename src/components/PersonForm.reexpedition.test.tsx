@@ -35,7 +35,7 @@ function fillNewPerson() {
   fireEvent.change(screen.getByLabelText(/^nom/i), { target: { value: 'DUPONT' } });
   fireEvent.change(screen.getByLabelText(/numéro \*/i), { target: { value: '3' } });
   fireEvent.change(screen.getByLabelText(/^rue/i), { target: { value: 'r1' } });
-  fireEvent.change(screen.getByLabelText(/colonne \*/i), { target: { value: '5' } });
+  fireEvent.change(screen.getByLabelText(/^colonne/i), { target: { value: '5' } });
 }
 
 function submit() {

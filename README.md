@@ -29,14 +29,16 @@ avec les adresses : touchez la bonne personne pour voir sa colonne.
 
 Depuis l'écran principal, toucher **Base de données** (en bas).
 
-- **AJOUTER UNE PERSONNE** : Nom et Adresse et Colonne obligatoires ; Prénom,
-  Panneau (nombre ou lettres : G, D, M…) et Logement facultatifs.
+- **AJOUTER UNE PERSONNE** : Nom et Adresse obligatoires ; Prénom, Panneau
+  (nombre ou lettres : G, D, M…), Colonne (1 à 16) et Logement facultatifs et
+  indépendants.
 - **MODIFIER** / **SUPPRIMER** chaque personne (la suppression demande une
   confirmation).
 - **IMPORTER UNE BASE** : fichier CSV au format
   `nom,prenom,adresse,colonne,panneau`. Un aperçu indique les lignes valides,
   invalides et les doublons avant de confirmer.
-  Colonnes facultatives : `logement`, `reexpedition` (`oui`), `reexpedition_debut`,
+  Colonnes facultatives : `logement`, `emplacement` (texte sans champ désigné :
+  `G` -> panneau G, `G214` -> logement G214, nombre seul -> remarque), `reexpedition` (`oui`), `reexpedition_debut`,
   `reexpedition_fin` (JJ/MM/AAAA ou AAAA-MM-JJ) et `remarque`. Les anciens
   fichiers sans ces colonnes s'importent comme avant.
 - **EXPORT CSV** / **EXPORT JSON** : télécharge une sauvegarde sur l'appareil

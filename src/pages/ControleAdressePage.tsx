@@ -23,7 +23,7 @@ import {
 } from '../services/controle';
 import { dateFr } from '../services/exportListes';
 import type { Person } from '../types/person';
-import { validerEmplacement } from '../utils/emplacement';
+import { emplacementVide, validerEmplacement } from '../utils/emplacement';
 import { BackIcon, ExportIcon, PlusIcon } from '../components/icons';
 
 function emplacementTexte(v: EmplacementSaisi): string {
@@ -32,7 +32,7 @@ function emplacementTexte(v: EmplacementSaisi): string {
     v.colonne !== null ? `Colonne ${v.colonne}` : null,
     v.logement ? `Logement ${v.logement}` : null,
   ].filter(Boolean);
-  return parts.length > 0 ? parts.join(' · ') : 'Emplacement non précisé';
+  return parts.length > 0 ? parts.join(' · ') : 'Emplacement non renseigné';
 }
 
 const nomComplet = (p: Person) => (p.prenom ? `${p.nom} ${p.prenom}` : p.nom);
@@ -97,7 +97,11 @@ export default function ControleAdressePage({ cle }: { cle: string }) {
   const sections = useMemo(() => {
     const m = new Map<string, BoiteVue[]>();
     for (const v of vues) {
-      const k = v.panneau !== null ? `Panneau ${v.panneau}` : 'Sans panneau';
+      const k = emplacementVide(v)
+        ? 'Emplacement non renseigné'
+        : v.panneau !== null
+          ? `Panneau ${v.panneau}`
+          : 'Sans panneau';
       m.set(k, [...(m.get(k) ?? []), v]);
     }
     return [...m.entries()];
@@ -426,8 +430,6 @@ const enTexte = (e: EmplacementSaisi) => ({
   colonne: e.colonne?.toString() ?? '',
   logement: e.logement ?? '',
 });
-
-const emplacementVide = (e: EmplacementSaisi) => e.panneau === null && e.colonne === null && !e.logement;
 
 /** FUSIONNER : aperçu de tous les occupants, choix de l'emplacement s'il diffère, confirmation. */
 function ApercuFusion({

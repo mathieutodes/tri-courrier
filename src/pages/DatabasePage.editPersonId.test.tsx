@@ -171,7 +171,7 @@ describe('BUG 1 — régression : APPORTER UNE PRÉCISION ne doit jamais altére
     const rueSelect = screen.getByLabelText(/^rue/i) as HTMLSelectElement;
     expect(rueSelect.value).toBe('r1');
     expect((screen.getByLabelText(/numéro \*/i) as HTMLInputElement).value).toBe('35');
-    expect((screen.getByLabelText(/colonne \*/i) as HTMLInputElement).value).toBe('4');
+    expect((screen.getByLabelText(/^colonne/i) as HTMLInputElement).value).toBe('4');
     expect((screen.getByLabelText(/panneau/i) as HTMLInputElement).value).toBe('2');
 
     // On ne touche QUE la remarque.

@@ -139,7 +139,7 @@ describe('FUSIONNER AVEC', () => {
     expect(localStorage.length).toBe(0);
   });
 
-  it('ÉDITER : panneau « G » et logement conservés ; ancien emplacement sans colonne gardé tel quel, nouvel emplacement → colonne exigée', async () => {
+  it('ÉDITER : panneau « G » et logement conservés ; colonne facultative ; section « Emplacement non renseigné »', async () => {
     await semer('a1', 'ALPHA', { colonne: null, panneau: 2, logement: 'B7' });
     render(<ControleAdressePage cle={CLE} />);
     const ouvrir = async () => {
@@ -154,10 +154,13 @@ describe('FUSIONNER AVEC', () => {
     await ouvrir();
     fireEvent.change(screen.getByLabelText('Panneau'), { target: { value: 'g' } });
     fireEvent.click(bouton('ENREGISTRER'));
-    expect(screen.getByRole('alert').textContent).toMatch(/colonne est obligatoire/);
-    fireEvent.change(screen.getByLabelText('Colonne'), { target: { value: '3' } });
+    await waitFor(async () => expect((await fiches()).a1).toMatchObject({ colonne: null, panneau: 'G', logement: 'B7' }));
+    await waitFor(async () => expect((await lireBoites(T))[0]).toMatchObject({ colonne: null, panneau: 'G', logement: 'B7', etat: 'modifie' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await ouvrir();
+    for (const champ of ['Panneau', 'Logement']) fireEvent.change(screen.getByLabelText(champ), { target: { value: '' } });
     fireEvent.click(bouton('ENREGISTRER'));
-    await waitFor(async () => expect((await fiches()).a1).toMatchObject({ colonne: 3, panneau: 'G', logement: 'B7' }));
-    await waitFor(async () => expect((await lireBoites(T))[0]).toMatchObject({ colonne: 3, panneau: 'G', logement: 'B7', etat: 'modifie' }));
+    await waitFor(async () => expect((await fiches()).a1).toMatchObject({ colonne: null, panneau: null, logement: null }));
+    expect(await screen.findByRole('heading', { name: 'Emplacement non renseigné' })).not.toBeNull();
   });
 });

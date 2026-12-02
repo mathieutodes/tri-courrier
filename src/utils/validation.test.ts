@@ -147,11 +147,34 @@ describe('validatePerson (CSV — adresse libre)', () => {
     });
   });
 
-  it('4. colonne absente : refusée, avec ou sans panneau et logement', () => {
-    for (const extra of [{}, { panneau: '2', logement: '314' }, { panneau: '', logement: '314' }]) {
-      const r = validatePerson({ ...base, colonne: '', ...extra });
-      expect(Object.keys(r.errors)).toEqual(['colonne']);
+  it('4. les huit combinaisons sont valides, rien d’inventé', () => {
+    for (const colonne of ['', '7']) for (const panneau of ['', 'G']) for (const logement of ['', '0014']) {
+      const r = validatePerson({ ...base, colonne, panneau, logement });
+      expect(r.errors).toEqual({});
+      expect(r.value).toMatchObject({ colonne: colonne ? 7 : null, panneau: panneau || null, logement: logement || null });
     }
+  });
+
+  it.each([
+    ['G', { panneau: 'G' }],
+    ['droite', { panneau: 'D' }],
+    ['Milieu', { panneau: 'M' }],
+    ['G214', { logement: 'G214' }],
+    ['D305', { logement: 'D305' }],
+    ['M102', { logement: 'M102' }],
+    ['Gauche, G214', { panneau: 'G', logement: 'G214' }],
+    ['Panneau 2 / Colonne 5 / Logement 014', { panneau: 2, colonne: 5, logement: '014' }],
+    ['214', { remarque: 'Emplacement à préciser : 214' }],
+    ['G 214', { remarque: 'Emplacement à préciser : G 214' }],
+    ['Colonne 20', { remarque: 'Emplacement à préciser : Colonne 20' }],
+  ])('emplacement sans champ désigné « %s »', (emplacement, attendu) => {
+    const r = validatePerson({ ...base, colonne: '', panneau: '', logement: '', emplacement });
+    expect(r.value).toMatchObject({ panneau: null, colonne: null, logement: null, remarque: null, ...attendu });
+  });
+
+  it('champ explicite prioritaire ; valeur en désaccord conservée en remarque', () => {
+    const r = validatePerson({ ...base, panneau: 'D', logement: '', remarque: 'Note', emplacement: 'G, G214' });
+    expect(r.value).toMatchObject({ panneau: 'D', logement: 'G214', remarque: 'Note\nEmplacement à préciser : G' });
   });
 
   it('exige le nom', () => {
@@ -238,9 +261,12 @@ describe('validatePersonForm (numéro + rue + emplacement)', () => {
     expect(validatePersonForm({ ...base, panneau: 'm', logement: '8' }, rues).value).toMatchObject({ colonne: 5, panneau: 'M', logement: '8' });
   });
 
-  it('4. colonne obligatoire, même avec panneau et logement', () => {
-    const r = validatePersonForm({ ...base, colonne: '', panneau: '2', logement: '314' }, rues);
-    expect(Object.keys(r.errors)).toEqual(['colonne']);
+  it('4. emplacement entièrement vide : valide ; Gauche -> G ; valeur fausse signalée', () => {
+    const r = validatePersonForm({ ...base, colonne: '', panneau: '', logement: '' }, rues);
+    expect(r.value).toMatchObject({ colonne: null, panneau: null, logement: null });
+    expect(validatePersonForm({ ...base, panneau: 'Gauche' }, rues).value?.panneau).toBe('G');
+    // Déjà enregistré : jamais réinterprété.
+    expect(normaliserPanneau('GAUCHE')).toBe('GAUCHE');
   });
 
   it('la case Réexpédition cochée passe reexpedition = true', () => {

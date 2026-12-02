@@ -241,9 +241,6 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
         return void err('associé à une rue d’une autre tournée.');
       }
     }
-    if (p.colonne === null && p.logement === null) {
-      avertissements.push(`Destinataire ${nomAff} : localisation incomplète (ni colonne, ni logement).`);
-    }
     const cle = `${String(p.tourneeId)}|${cleDoublon(p.nom as string, p.prenom as string | null, p.adresse as string)}`;
     cles.set(cle, (cles.get(cle) ?? 0) + 1);
     if (cles.get(cle) === 2) avertissements.push(`Destinataire ${nomAff} : présent plusieurs fois à la même adresse.`);
