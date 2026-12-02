@@ -1,5 +1,6 @@
 import { loadEnv } from 'vite';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import migration0010 from '../../supabase/migrations/0010_anomalies.sql?raw';
 import migration0009 from '../../supabase/migrations/0009_panneau_alphabetique.sql?raw';
 import migration0008 from '../../supabase/migrations/0008_fusion_boites.sql?raw';
 import migration0006 from '../../supabase/migrations/0006_affectation_tournee.sql?raw';
@@ -727,6 +728,37 @@ describe('Panneau numérique ou alphabétique, logement indépendant', () => {
     const r = await lot(FACTEUR, [modifier('destinataires', destId(1), { colonne: null, panneau: 76, logement: '9' }, { colonne: 4, panneau: 'D', logement: '9' })]);
     expect(r[0]).toMatchObject({ statut: 'applique', ligne: { colonne: 4, panneau: 'D', logement: '9' } });
     await expect(s.requeteClient(FACTEUR, `select tri.ligne('destinataires', '${destId(1)}')`)).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe('Anomalies : suppression en masse (migration 0010)', () => {
+  it('ADMIN seulement ; seules les anomalies désignées disparaissent, aucune donnée touchée ; rejouable', async () => {
+    await preparerBase();
+    await s.pg.exec(migration0010);
+    await s.pg.exec(migration0010);
+    await lot(FACTEUR, [creerDest(destId(1), T1)]);
+    await lot(FACTEUR, [supprimer('destinataires', destId(1)), supprimer('destinataires', destId(1)), supprimer('destinataires', destId(1))]);
+    const ids = (await s.admin('select id::int as id from tri.conflits order by id')).map((x) => x.id as number);
+    expect(ids).toHaveLength(3);
+    const photo = () => s.admin('select d::text from tri.destinataires d order by id');
+    const avant = await photo();
+    for (const liste of [[], ids]) {
+      await expect(s.rpc(FACTEUR, 'admin_supprimer_conflits', [liste])).rejects.toThrow('admin-requis');
+    }
+    expect(await s.rpc(TEL1, 'admin_supprimer_conflits', [ids.slice(0, 2)])).toBe(2);
+    expect(await s.rpc(TEL1, 'conflits_presents', [ids])).toEqual([ids[2]]);
+    expect(await photo()).toEqual(avant);
+  });
+
+  it('aucun UPDATE ni DELETE sans condition dans les fonctions (safeupdate de Supabase)', async () => {
+    const fonctions = await s.admin(
+      "select p.proname as nom, p.prosrc as src from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname in ('tri', 'public') and p.prolang <> (select oid from pg_language where lanname = 'c')",
+    );
+    const fautives = fonctions.flatMap((f) =>
+      [...String(f.src).replace(/--.*$/gm, '').matchAll(/\b(?:update|delete from)\s+(?:tri|public)\.[^;]*;/gi)]
+        .filter((m) => !/\bwhere\b/i.test(m[0])).map((m) => `${f.nom} : ${m[0]}`),
+    );
+    expect(fautives).toEqual([]);
   });
 });
 

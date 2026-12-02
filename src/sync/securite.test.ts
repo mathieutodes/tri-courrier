@@ -75,6 +75,8 @@ describe('Contournement de l’inscription, de la session administrateur et des 
       ['admin_alertes', []],
       ['changements_depuis', [0, 10]],
       ['conflits_depuis', [0]],
+      ['conflits_presents', [[1]]],
+      ['admin_supprimer_conflits', [[1]]],
     ];
     for (const [f, args] of appels) {
       await expect(s.rpc(null, f, args, 'anon')).rejects.toThrow(/permission denied/);

@@ -40,6 +40,7 @@ export class TransportPglite implements ServeurSync, ServeurAcces {
       return (await this.serveur.rpc(this.session, fn, args)) as T;
     } catch (e) {
       if (e instanceof ErreurSql) {
+        if (e.code?.startsWith('22')) throw new ErreurServeur('donnee-illisible', e.message);
         if (e.message === 'suppression-massive') {
           throw new ErreurServeur('suppression-massive', e.message, e.detail ? JSON.parse(e.detail) : null);
         }
@@ -134,5 +135,13 @@ export class TransportPglite implements ServeurSync, ServeurAcces {
 
   conflitsDepuis(id: number): Promise<ConflitServeur[]> {
     return this.rpc<ConflitServeur[]>('conflits_depuis', [id]);
+  }
+
+  conflitsPresents(ids: number[]): Promise<number[]> {
+    return this.rpc<number[]>('conflits_presents', [ids]);
+  }
+
+  supprimerConflits(ids: number[]): Promise<number> {
+    return this.rpc<number>('admin_supprimer_conflits', [ids]);
   }
 }

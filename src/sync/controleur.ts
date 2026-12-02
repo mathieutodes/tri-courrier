@@ -43,6 +43,7 @@ import {
   type TourneeProposee,
 } from './contrats';
 import type { TableSync } from './modele';
+import type { AnomalieClassee } from './anomalies';
 import { MoteurSync, type EtatSync } from './moteur';
 import { demarrerPlanificateur } from './planificateur';
 import { ClientSupabase } from './supabase';
@@ -842,6 +843,27 @@ export async function supprimerTourneeDefinitivement(tourneeId: string, nom: str
 
 export async function historiqueConflits(): Promise<ConflitLocal[]> {
   return moteur ? moteur.historiqueConflits() : [];
+}
+
+/** Anomalies classées : résolues, obsolètes ou encore non synchronisées. */
+export async function anomaliesClassees(): Promise<AnomalieClassee[]> {
+  return moteur ? moteur.anomalies() : [];
+}
+
+/** ADMIN : suppression en masse d'anomalies (droit vérifié par le serveur). */
+export async function supprimerAnomalies(ids: string[]): Promise<number> {
+  if (!moteur) return 0;
+  try {
+    return await moteur.supprimerAnomalies(ids);
+  } catch (e) {
+    if (e instanceof ErreurServeur && e.code === 'reseau') {
+      throw new Error('Connexion Internet nécessaire pour supprimer des anomalies. Rien n’a été supprimé.');
+    }
+    if (e instanceof ErreurServeur && e.code === 'admin-requis') {
+      throw new Error('Session administrateur expirée : reconnectez-vous. Rien n’a été supprimé.');
+    }
+    throw new Error('Le serveur n’a pas pu supprimer ces anomalies. Rien n’a été supprimé.');
+  }
 }
 
 export async function traiterConflit(id: string): Promise<void> {

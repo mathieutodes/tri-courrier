@@ -733,3 +733,83 @@ describe('Emplacements : panneau facultatif, numérique ou alphabétique', () =>
     expect(A.moteur.etat.conflitsNonLus).toBe(0);
   });
 });
+
+describe('Anomalies en masse et opérations définitivement invalides', () => {
+  const id = (n: number) => `d1000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+  it('plus de 500 anomalies : toutes reçues, classées, puis supprimées partout sans toucher aux données', async () => {
+    await s.admin(
+      `insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
+       select 'destinataires', gen_random_uuid(), '04000000-0000-4000-8000-000000000001', 'refus',
+         jsonb_build_object('op_id', gen_random_uuid(), 'type', 'creer', 'valeurs', jsonb_build_object(
+           'tournee_id', '04000000-0000-4000-8000-000000000001', 'adresse', '3 rue des ESSAIS', 'colonne', 3, 'remarque', 'Origine',
+           'nom', case when g = 1 then 'ABSENT' else 'Dupont' end)),
+         'tournee-introuvable-ou-supprimee', gen_random_uuid()
+       from generate_series(1, 620) g`,
+    );
+    await A.sync();
+    await B.sync();
+    const a = await A.moteur.anomalies();
+    expect(a).toHaveLength(620);
+    expect(a.filter((c) => c.situation === 'non-synchronisee').map((c) => (c.valeurEcartee as { valeurs: { nom: string } }).valeurs.nom)).toEqual(['ABSENT']);
+    const resolues = a.filter((c) => c.situation === 'resolue').map((c) => c.id);
+    const avant = structuredClone(B.depot.donnees);
+    expect(await A.moteur.supprimerAnomalies(resolues)).toBe(619);
+    expect(A.moteur.etat.conflitsNonLus).toBe(1);
+    await B.sync();
+    expect(B.moteur.etat.conflitsNonLus).toBe(1);
+    expect(B.depot.donnees).toEqual(avant);
+    expect(await serveurCompte('tri.destinataires where supprime_le is null')).toBe(1);
+  });
+
+  it('anomalies lues par une version antérieure (sans identifiant) : rattachées, ou retirées si le serveur ne les a plus', async () => {
+    await s.admin(`insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, message) values ('destinataires', '${id(1)}', '${T1}', 'refus', 'x'), ('destinataires', '${id(2)}', '${T1}', 'refus', 'x')`);
+    await A.sync();
+    const e = await A.meta.charger();
+    for (const c of e.conflits) delete c.serveurId;
+    e.conflits[1].traite = true;
+    await A.meta.enregistrer(e);
+    await s.admin(`delete from tri.conflits where enregistrement_id = '${id(1)}'`);
+    await A.sync();
+    expect((await A.moteur.historiqueConflits()).map((c) => [c.enregistrementId, c.traite, typeof c.serveurId])).toEqual([[id(2), true, 'number']]);
+    expect(A.moteur.etat.conflitsNonLus).toBe(0);
+  });
+
+  it('téléphone sans session ADMIN : suppression refusée, rien ne change', async () => {
+    await s.admin(`insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, message) values ('destinataires', '${id(1)}', '${T1}', 'refus', 'x')`);
+    await A.sync();
+    await A.reseau.fermerSessionAdmin();
+    const ids = (await A.moteur.historiqueConflits()).map((c) => c.id);
+    await expect(A.moteur.supprimerAnomalies(ids)).rejects.toThrow();
+    expect(await A.moteur.historiqueConflits()).toHaveLength(1);
+    expect(await serveurCompte('tri.conflits')).toBe(1);
+  });
+
+  it('donnée illisible pour la base : isolée et refusée seule, le reste du lot passe, jamais renvoyée en boucle', async () => {
+    for (let i = 1; i <= 9; i++) A.depot.ajouter(id(i), T1, { nom: i === 4 ? 'MAL\u0000FORME' : `FICTIF ${i}` });
+    await A.sync();
+    expect(await serveurCompte("tri.destinataires where nom like 'FICTIF %'")).toBe(8);
+    expect(A.depot.destinataire(id(4))).toBeDefined();
+    expect(await A.moteur.anomalies()).toEqual([expect.objectContaining({ enregistrementId: id(4), situation: 'non-synchronisee' })]);
+    const appels = A.reseau.appelsEnvoi;
+    await A.sync();
+    expect(A.reseau.appelsEnvoi).toBe(appels);
+    A.depot.modifier(id(4), { nom: 'CORRIGE' });
+    await A.sync();
+    expect(await serveurCompte("tri.destinataires where nom = 'CORRIGE'")).toBe(1);
+  });
+
+  it('tournée refusée : ses fiches attendent (une seule anomalie), puis partent une fois la tournée acceptée', async () => {
+    const T2 = uuid('b');
+    A.depot.ajouterTournee(T2, 'TOURNÉE 21'); // nom déjà pris
+    for (let i = 1; i <= 5; i++) A.depot.ajouter(id(i), T2);
+    (A.moteur as unknown as { o: { tailleLot: number } }).o.tailleLot = 1; // les fiches partiraient dans les lots suivants
+    await A.sync();
+    expect(await serveurCompte('tri.conflits')).toBe(1);
+    expect(A.moteur.etat.enAttente).toBe(5);
+    A.depot.donnees.tournees.find((t) => t.id === T2)!.nom = 'Tournée 99';
+    await A.sync();
+    expect(await serveurCompte(`tri.destinataires where tournee_id = '${T2}'`)).toBe(5);
+    expect(A.moteur.etat.enAttente).toBe(0);
+  });
+});

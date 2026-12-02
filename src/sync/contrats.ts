@@ -137,6 +137,10 @@ export interface ServeurSync {
   appliquerOperations(lot: { operations: Operation[]; jetons_suppression: string[] }): Promise<ResultatOperation[]>;
   autoriserSuppressionMassive(tourneeId: string, nombre: number): Promise<{ jeton: string }>;
   conflitsDepuis(id: number): Promise<ConflitServeur[]>;
+  /** Parmi ces anomalies, celles qui existent encore sur le serveur. */
+  conflitsPresents(ids: number[]): Promise<number[]>;
+  /** ADMIN (vérifié par le serveur, même pour une liste vide). */
+  supprimerConflits(ids: number[]): Promise<number>;
 }
 
 export type CodeErreurServeur =
@@ -148,6 +152,8 @@ export type CodeErreurServeur =
   | 'appareil-introuvable'
   | 'tournee-introuvable'
   | 'suppression-massive'
+  /** Contenu que la base ne peut pas lire : un renvoi à l'identique échouera toujours. */
+  | 'donnee-illisible'
   | 'autre';
 
 /** Erreur renvoyée par un transport (réseau coupé, accès refusé…). */
@@ -218,6 +224,8 @@ export interface ConflitLocal {
   traite: boolean;
   le: string;
   origine: 'serveur' | 'local';
+  /** Identifiant sur le serveur (absent : anomalie de ce téléphone, ou lue par une version antérieure). */
+  serveurId?: number;
   table: string;
   enregistrementId: string;
   tourneeId: string | null;

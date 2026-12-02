@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => ({
   synchroniserMaintenant: vi.fn(async () => {}),
   apercuEnvoi: vi.fn(),
   envoyerDonneesTelephone: vi.fn(async () => {}),
-  historiqueConflits: vi.fn(async () => []),
+  anomaliesClassees: vi.fn(async () => []),
+  supprimerAnomalies: vi.fn(async (ids: string[]) => ids.length),
   confirmerSuppressions: vi.fn(async () => {}),
   annulerSuppressions: vi.fn(async () => 3),
   traiterConflit: vi.fn(async () => {}),
@@ -232,8 +233,9 @@ describe('Outil de migration : envoyer les données de ce téléphone (ADMIN)', 
 describe('Anomalies', () => {
   it('suppressions à confirmer ou à annuler ; conflit avec valeur retenue et écartée', async () => {
     mockEtat = { ...mockEtat, sync: { ...SYNC, confirmations: { T1: 25 } } };
-    mocks.historiqueConflits.mockResolvedValue([
+    mocks.anomaliesClassees.mockResolvedValue([
       {
+        situation: 'non-synchronisee',
         id: 'c1',
         traite: false,
         le: '2027-03-05T09:07:00.000Z',
@@ -257,6 +259,38 @@ describe('Anomalies', () => {
     await waitFor(() => expect(mocks.annulerSuppressions).toHaveBeenCalledWith('T1'));
     fireEvent.click(screen.getByRole('button', { name: 'Garder' }));
     await waitFor(() => expect(mocks.traiterConflit).toHaveBeenCalledWith('c1'));
+  });
+
+  it('sélection, suppression en masse confirmée, avertissement de perte', async () => {
+    const a = (id: string, situation: string, traite = false) => ({
+      id, situation, traite, le: '2027-03-05T09:07:00.000Z', origine: 'serveur', table: 'destinataires', enregistrementId: id,
+      tourneeId: 'T1', type: 'refus', groupe: null, valeurRetenue: null,
+      valeurEcartee: { op_id: 'o', type: 'creer', valeurs: { nom: `FICTIF ${id}` } }, message: 'tournee-introuvable-ou-supprimee',
+    });
+    mocks.anomaliesClassees.mockResolvedValue([a('a', 'resolue'), a('b', 'obsolete'), a('c', 'non-synchronisee'), a('d', 'resolue', true)] as never);
+    render(<AnomaliesSync onBack={() => {}} />);
+    expect(await screen.findByText('3 anomalies à traiter')).not.toBeNull();
+    expect(screen.getByText('Nom : FICTIF a')).not.toBeNull();
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3);
+    expect((screen.getByRole('button', { name: 'SUPPRIMER LA SÉLECTION' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getAllByRole('checkbox')[2]); // a (ordre : plus récente en premier)
+    fireEvent.click(screen.getByRole('button', { name: 'SUPPRIMER LA SÉLECTION (1)' }));
+    expect(screen.getByText('Supprimer 1 anomalie ?')).not.toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'ANNULER' }));
+    expect(mocks.supprimerAnomalies).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'TOUT SÉLECTIONNER' }));
+    fireEvent.click(screen.getByRole('button', { name: 'SUPPRIMER LA SÉLECTION (3)' }));
+    expect(screen.getByRole('alert').textContent).toContain('ATTENTION : 1 contient');
+    fireEvent.click(screen.getByRole('button', { name: 'GARDER LES NON SYNCHRONISÉES' }));
+    await waitFor(() => expect(mocks.supprimerAnomalies).toHaveBeenCalledWith(['b', 'a']));
+
+    await waitFor(() => expect((screen.getByRole('button', { name: 'VIDER LES ANOMALIES' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'VIDER LES ANOMALIES' }));
+    fireEvent.click(screen.getByRole('button', { name: 'SUPPRIMER LES 4' }));
+    await waitFor(() => expect(mocks.supprimerAnomalies).toHaveBeenLastCalledWith(['c', 'b', 'a', 'd']));
   });
 });
 

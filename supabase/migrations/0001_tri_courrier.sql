@@ -768,7 +768,8 @@ create function public.admin_revoquer_tous() returns void
 language plpgsql security definer set search_path = '' as $$
 begin
   perform tri.exiger_admin();
-  update tri.config set generation = generation + 1;
+  -- WHERE obligatoire : l'API Supabase refuse un UPDATE sans condition (safeupdate).
+  update tri.config set generation = generation + 1 where id;
   update tri.appareils set generation = (select generation from tri.config) where user_id = auth.uid();
 end $$;
 
@@ -802,8 +803,8 @@ begin
   if p_nouveau is null or btrim(p_nouveau) = '' or length(p_nouveau) > 200 then
     raise exception 'Le mot de passe administrateur ne peut pas être vide (200 caractères au plus).';
   end if;
-  update tri.config set admin_hash = extensions.crypt(p_nouveau, extensions.gen_salt('bf', 12));
-  update tri.appareils set admin_jusqua = null;
+  update tri.config set admin_hash = extensions.crypt(p_nouveau, extensions.gen_salt('bf', 12)) where id;
+  update tri.appareils set admin_jusqua = null where admin_jusqua is not null;
   delete from tri.tentatives where type = 'admin';
 end $$;
 
@@ -1516,6 +1517,35 @@ begin
   ), '[]'::jsonb);
 end $$;
 
+-- Anomalies encore présentes sur le serveur (dans le périmètre de l'appelant) :
+-- une anomalie supprimée par l'administrateur disparaît de tous les téléphones.
+create function public.conflits_presents(p_ids bigint[]) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_perimetre text;
+begin
+  perform tri.exiger_acces();
+  v_perimetre := tri.perimetre();
+  return coalesce((
+    select jsonb_agg(c.id) from tri.conflits c
+    where c.id = any(p_ids) and (v_perimetre = 'tout' or c.tournee_id::text = v_perimetre)
+  ), '[]'::jsonb);
+end $$;
+
+-- ADMIN : suppression en masse d'anomalies DÉSIGNÉES (jamais « tout » à
+-- l'aveugle : une anomalie arrivée entre-temps est conservée). Aucune fiche,
+-- rue, boîte ni tournée n'est modifiée. Liste vide : simple contrôle du droit.
+create function public.admin_supprimer_conflits(p_ids bigint[]) returns integer
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_n integer;
+begin
+  perform tri.exiger_admin();
+  delete from tri.conflits where id = any(p_ids);
+  get diagnostics v_n = row_count;
+  return v_n;
+end $$;
+
 create function public.corbeille(p_tournee uuid) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 begin
@@ -1647,6 +1677,8 @@ begin
     'public.autoriser_suppression_massive(uuid, integer)',
     'public.appliquer_operations(jsonb)',
     'public.conflits_depuis(bigint)',
+    'public.conflits_presents(bigint[])',
+    'public.admin_supprimer_conflits(bigint[])',
     'public.corbeille(uuid)',
     'public.restaurer(text, uuid)'
   ] loop

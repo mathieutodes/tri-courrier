@@ -193,7 +193,7 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
       return this.rpc<T>(fonction, args, true);
     }
     if (!rep.ok) {
-      let corps: { message?: string; details?: string | null } = {};
+      let corps: { message?: string; details?: string | null; code?: string | null } = {};
       try {
         corps = (await rep.json()) as typeof corps;
       } catch {
@@ -210,6 +210,10 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
         throw new ErreurServeur(message as 'acces-refuse', message, detail);
       }
       if (rep.status === 401) throw new ErreurServeur('session-requise', 'Session expirée.');
+      // SQLSTATE 22… : contenu illisible pour la base (ex. caractère nul).
+      if (/^22[0-9A-Z]{3}$/.test(corps.code ?? '')) {
+        throw new ErreurServeur('donnee-illisible', 'Contenu illisible pour le serveur.');
+      }
       throw new ErreurServeur(
         rep.status >= 500 ? 'reseau' : 'autre',
         rep.status >= 500 ? 'Serveur momentanément indisponible.' : `Requête refusée (${rep.status}).`,
@@ -304,5 +308,13 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
 
   conflitsDepuis(id: number): Promise<ConflitServeur[]> {
     return this.rpc<ConflitServeur[]>('conflits_depuis', { p_id: id });
+  }
+
+  conflitsPresents(ids: number[]): Promise<number[]> {
+    return this.rpc<number[]>('conflits_presents', { p_ids: ids });
+  }
+
+  supprimerConflits(ids: number[]): Promise<number> {
+    return this.rpc<number>('admin_supprimer_conflits', { p_ids: ids });
   }
 }

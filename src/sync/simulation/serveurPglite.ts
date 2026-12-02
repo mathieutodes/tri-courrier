@@ -47,8 +47,10 @@ export const MOT_DE_PASSE_ADMIN_TEST = 'admin-fictif-2027-tri-courrier';
 
 export class ErreurSql extends Error {
   readonly detail: string | undefined;
-  constructor(message: string, detail?: string) {
+  readonly code: string | undefined;
+  constructor(message: string, detail?: string, code?: string) {
     super(message);
+    this.code = code;
     this.name = 'ErreurSql';
     this.detail = detail;
   }
@@ -77,6 +79,8 @@ const FONCTIONS = new Set([
   'autoriser_suppression_massive',
   'appliquer_operations',
   'conflits_depuis',
+  'conflits_presents',
+  'admin_supprimer_conflits',
   'corbeille',
   'restaurer',
 ]);
@@ -104,8 +108,8 @@ async function demarrer(): Promise<PGlite> {
 }
 
 function versErreur(e: unknown): ErreurSql {
-  const err = e as { message?: string; detail?: string };
-  return new ErreurSql(err.message ?? String(e), err.detail);
+  const err = e as { message?: string; detail?: string; code?: string };
+  return new ErreurSql(err.message ?? String(e), err.detail, err.code);
 }
 
 /** Serveur partagé par un fichier de test (réinitialisé entre les tests). */

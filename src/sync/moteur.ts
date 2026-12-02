@@ -30,6 +30,7 @@ import {
   type Ligne,
   type TableSync,
 } from './modele';
+import { classerAnomalies, type AnomalieClassee } from './anomalies';
 
 /**
  * MOTEUR DE SYNCHRONISATION (hors connexion d'abord).
@@ -101,7 +102,8 @@ export interface OptionsMoteur {
 const SEUILS_PAR_DEFAUT: SeuilsSuppression = { suppressions: 20, pourcentage: 10, minimumPourcentage: 5 };
 const ORDRE_CREATION: TableSync[] = ['tournees', 'rues', 'boites', 'destinataires'];
 const ORDRE_SUPPRESSION: TableSync[] = ['destinataires', 'boites', 'rues', 'tournees'];
-const MAX_CONFLITS_CONSERVES = 500;
+/** Historique local : les anomalies déjà traitées sont oubliées en premier. */
+const MAX_CONFLITS_CONSERVES = 5000;
 
 function tourneeDe(table: TableSync, ligne: Record<string, unknown>): string {
   return table === 'tournees' ? String(ligne.id) : String(ligne.tournee_id);
@@ -347,6 +349,31 @@ export class MoteurSync {
     });
   }
 
+  /**
+   * ADMIN : supprime des anomalies (droit vérifié par le SERVEUR, même pour
+   * des anomalies propres à ce téléphone). Seul l'historique est touché :
+   * aucune fiche, aucun lot ni aucune saisie en attente d'envoi.
+   */
+  async supprimerAnomalies(ids: string[]): Promise<number> {
+    return this.enFile(async () => {
+      const e = await this.o.meta.charger();
+      const cibles = new Set(ids);
+      const visees = e.conflits.filter((c) => cibles.has(c.id));
+      await this.o.serveur.supprimerConflits(visees.flatMap((c) => (c.serveurId === undefined ? [] : [c.serveurId])));
+      e.conflits = e.conflits.filter((c) => !cibles.has(c.id));
+      e.conflitsNonLus = e.conflits.filter((c) => !c.traite).length;
+      await this.o.meta.enregistrer(e);
+      this.maj({ conflitsNonLus: e.conflitsNonLus, statut: this.statutApres(e, this.etatCourant.enAttente) });
+      return visees.length;
+    });
+  }
+
+  /** Anomalies et leur situation, comparée à la dernière version connue du serveur. */
+  async anomalies(): Promise<AnomalieClassee[]> {
+    const e = await this.lireEtat();
+    return classerAnomalies(e.conflits, e.base);
+  }
+
   async historiqueConflits(): Promise<ConflitLocal[]> {
     return (await this.lireEtat()).conflits;
   }
@@ -568,10 +595,7 @@ export class MoteurSync {
       if (lot.length === 0) return e;
       let resultats: ResultatOperation[];
       try {
-        resultats = await this.o.serveur.appliquerOperations({
-          operations: lot.map((h) => h.operation),
-          jetons_suppression: [],
-        });
+        resultats = await this.transmettre(lot.map((h) => h.operation), []);
       } catch (err) {
         if (!(err instanceof ErreurServeur) || err.code !== 'suppression-massive') throw err;
         // Suppressions massives anciennes : jamais rejouées sans confirmation.
@@ -791,6 +815,8 @@ export class MoteurSync {
     lignes: Map<string, Ligne>;
     tourneeOp: Map<string, string>;
     confirmationsModifiees: boolean;
+    /** Créations retenues : leur tournée est refusée par le serveur. */
+    orphelines: Operation[];
   }> {
     const locales = lignesLocales(await this.o.depot.lire());
     // Tournées en cours de retrait local : leurs fiches ne sont ni des créations ni des suppressions.
@@ -890,29 +916,62 @@ export class MoteurSync {
         }
       }
     }
+    // Tournée que le serveur ne connaît pas et dont la création est refusée :
+    // ses rues, boîtes et fiches seraient TOUTES refusées. Elles attendent ici
+    // (comptées « en attente ») que la tournée soit acceptée.
+    const creees = new Set(creations.tournees.map((op) => op.id));
+    const orpheline = (op: Operation) => {
+      const t = tourneeOp.get(op.op_id) as string;
+      return op.table !== 'tournees' && !e.base[cle('tournees', t)] && !creees.has(t) && !!e.refuses[cle('tournees', t)];
+    };
+    const enfants = ORDRE_CREATION.flatMap((t) => creations[t]);
     const garder = (op: Operation) =>
       toutes || (op.type === 'supprimer' && !!op.fusion_vers) || !retenues.has(tourneeOp.get(op.op_id) as string);
 
     return {
       operations: [
-        ...ORDRE_CREATION.flatMap((t) => creations[t]),
+        ...(toutes ? enfants : enfants.filter((op) => !orpheline(op))),
         ...modifications,
         ...ORDRE_SUPPRESSION.flatMap((t) => suppressions[t].filter(garder)),
       ],
       lignes,
       tourneeOp,
       confirmationsModifiees,
+      orphelines: toutes ? [] : enfants.filter(orpheline),
     };
+  }
+
+  /**
+   * Envoi d'un lot. Si une opération contient une donnée que la base ne peut
+   * pas lire, le lot ENTIER est rejeté : il est alors divisé pour isoler cette
+   * opération, seule refusée (sans quoi le lot repartirait indéfiniment et
+   * bloquerait toutes les saisies suivantes). Les identifiants d'opération
+   * sont inchangés : rien n'est appliqué deux fois.
+   */
+  private async transmettre(operations: Operation[], jetons: string[]): Promise<ResultatOperation[]> {
+    try {
+      return await this.o.serveur.appliquerOperations({ operations, jetons_suppression: jetons });
+    } catch (err) {
+      if (!(err instanceof ErreurServeur) || err.code !== 'donnee-illisible' || operations.length === 0) throw err;
+      if (operations.length === 1) {
+        return [{
+          op_id: operations[0].op_id,
+          statut: 'refuse',
+          ligne: null,
+          message: 'Caractère illisible pour le serveur : corrigez cette fiche.',
+        }];
+      }
+      const milieu = Math.ceil(operations.length / 2);
+      const debut = await this.transmettre(operations.slice(0, milieu), jetons);
+      return [...debut, ...(await this.transmettre(operations.slice(milieu), jetons))];
+    }
   }
 
   private async envoyerLot(e: EtatPersistant): Promise<EtatPersistant> {
     const lot = e.lot!;
     let resultats;
     try {
-      resultats = await this.o.serveur.appliquerOperations({
-        operations: lot.operations,
-        jetons_suppression: lot.jetons,
-      });
+      resultats = await this.transmettre(lot.operations, lot.jetons);
     } catch (err) {
       if (err instanceof ErreurServeur && err.code === 'suppression-massive') {
         // Cumul atteint côté serveur : les suppressions de cette tournée
@@ -1084,26 +1143,51 @@ export class MoteurSync {
   // ---------- Conflits ----------
 
   private async recupererConflits(e: EtatPersistant): Promise<EtatPersistant> {
-    const liste = await this.o.serveur.conflitsDepuis(e.dernierConflitServeur);
-    if (liste.length === 0) return e;
-    for (const c of liste) {
-      // Déjà connu (relecture après un changement de périmètre).
-      if (e.conflits.some((x) => x.origine === 'serveur' && x.le === c.le && x.enregistrementId === c.enregistrement_id && x.groupe === c.groupe && x.type === c.type)) continue;
-      this.noterConflit(e, {
-        origine: 'serveur',
-        table: c.table_nom,
-        enregistrementId: c.enregistrement_id,
-        tourneeId: c.tournee_id,
-        type: c.type,
-        groupe: c.groupe,
-        valeurRetenue: c.valeur_retenue,
-        valeurEcartee: c.valeur_ecartee,
-        message: c.message,
-        le: c.le,
-      });
+    // Anomalies lues par une version antérieure, sans identifiant serveur :
+    // relecture complète, qui leur attribue le leur.
+    const sansId = (c: ConflitLocal) => c.origine === 'serveur' && c.serveurId === undefined;
+    const relecture = e.conflits.some(sansId);
+    if (relecture) e.dernierConflitServeur = 0;
+    for (;;) {
+      const liste = await this.o.serveur.conflitsDepuis(e.dernierConflitServeur);
+      if (liste.length === 0) break;
+      for (const c of liste) {
+        // Déjà connu (relecture après un changement de périmètre).
+        if (e.conflits.some((x) => x.serveurId === c.id)) continue;
+        const ancien = e.conflits.find(
+          (x) => sansId(x) && x.le === c.le && x.enregistrementId === c.enregistrement_id && x.groupe === c.groupe && x.type === c.type,
+        );
+        if (ancien) {
+          ancien.serveurId = c.id;
+          continue;
+        }
+        this.noterConflit(e, {
+          origine: 'serveur',
+          serveurId: c.id,
+          table: c.table_nom,
+          enregistrementId: c.enregistrement_id,
+          tourneeId: c.tournee_id,
+          type: c.type,
+          groupe: c.groupe,
+          valeurRetenue: c.valeur_retenue,
+          valeurEcartee: c.valeur_ecartee,
+          message: c.message,
+          le: c.le,
+        });
+      }
+      e.dernierConflitServeur = Math.max(...liste.map((c) => c.id));
+      await this.o.meta.enregistrer(e);
     }
-    e.dernierConflitServeur = Math.max(...liste.map((c) => c.id));
-    await this.o.meta.enregistrer(e);
+    // Anomalies supprimées du serveur par l'administrateur : retirées ici aussi.
+    const ids = e.conflits.flatMap((c) => (c.serveurId === undefined ? [] : [c.serveurId]));
+    if (ids.length === 0 && !relecture) return e;
+    const presents = new Set(ids.length > 0 ? await this.o.serveur.conflitsPresents(ids) : []);
+    const gardes = e.conflits.filter((c) => c.origine !== 'serveur' || (c.serveurId !== undefined && presents.has(c.serveurId)));
+    if (gardes.length !== e.conflits.length || relecture) {
+      e.conflits = gardes;
+      e.conflitsNonLus = gardes.filter((x) => !x.traite).length;
+      await this.o.meta.enregistrer(e);
+    }
     return e;
   }
 
@@ -1111,7 +1195,11 @@ export class MoteurSync {
     e.conflits = [
       ...e.conflits,
       { ...c, id: this.o.genererId(), traite: false, le: c.le ?? this.o.horloge().toISOString() },
-    ].slice(-MAX_CONFLITS_CONSERVES);
+    ];
+    if (e.conflits.length > MAX_CONFLITS_CONSERVES) {
+      const i = e.conflits.findIndex((x) => x.traite);
+      e.conflits.splice(Math.max(i, 0), 1);
+    }
     e.conflitsNonLus = e.conflits.filter((x) => !x.traite).length;
   }
 
@@ -1152,9 +1240,9 @@ export class MoteurSync {
   async compterEnAttente(e?: EtatPersistant): Promise<number> {
     const etat = e ?? (await this.lireEtat());
     if (etat.curseur === null) return 0;
-    const { operations } = await this.calculerOperations({ ...etat, confirmations: {}, jetons: {} });
+    const { operations, orphelines } = await this.calculerOperations({ ...etat, confirmations: {}, jetons: {} });
     const enLot = new Set((etat.lot?.operations ?? []).map((op) => cle(op.table, op.id)));
-    const cles = new Set([...operations.map((op) => cle(op.table, op.id)), ...enLot]);
+    const cles = new Set([...[...operations, ...orphelines].map((op) => cle(op.table, op.id)), ...enLot]);
     return cles.size;
   }
 }
