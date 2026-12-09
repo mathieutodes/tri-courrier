@@ -751,6 +751,7 @@ export default function DatabasePage({
                   {p.logement !== null && p.logement !== '' && (
                     <span className="logement-badge">Logement {p.logement}</span>
                   )}
+                  {p.rfx === true && <span className="logement-badge">RFX</span>}
                   {isReexpeditionActive(p, today) && (
                     <span className="reexpedition-badge">RÉEXPÉDITION</span>
                   )}

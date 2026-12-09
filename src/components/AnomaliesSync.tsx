@@ -32,6 +32,7 @@ const CHAMPS: Record<string, string> = {
   colonne: 'Colonne',
   panneau: 'Panneau',
   logement: 'Logement',
+  rfx: 'RFX',
   reexpedition: 'Réexpédition',
   reexpedition_debut: 'Début',
   reexpedition_fin: 'Fin',

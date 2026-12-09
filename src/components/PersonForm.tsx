@@ -63,6 +63,8 @@ function toRawForm(person: Person | undefined, rues: Rue[]): RawPersonForm {
     colonne: person?.colonne != null ? String(person.colonne) : '',
     panneau: person && person.panneau !== null ? String(person.panneau) : '',
     logement: person?.logement ?? '',
+    // Statut RFX indépendant : décoché pour une nouvelle fiche.
+    rfx: person?.rfx === true,
     // Nouvelle fiche : décochée par défaut. Modification : reflète la valeur
     // actuelle (les anciennes fiches sans ce champ valent `false`, voir
     // `fromStored` dans src/db/database.ts).
@@ -168,7 +170,7 @@ export default function PersonForm({
   // validation normale (rue obligatoire) doit s'appliquer pleinement.
   const addressTouched = useRef(false);
 
-  function set<K extends Exclude<keyof RawPersonForm, 'reexpedition'>>(
+  function set<K extends Exclude<keyof RawPersonForm, 'reexpedition' | 'rfx'>>(
     key: K,
     value: string,
   ) {
@@ -429,6 +431,17 @@ export default function PersonForm({
 
       <div className="form-card card">
         <span className="form-card-title">Informations</span>
+        <label className="checkbox-row checkbox-row-neutral">
+          <input
+            type="checkbox"
+            checked={fields.rfx === true}
+            onChange={(e) => {
+              const rfx = e.target.checked;
+              setFields((f) => ({ ...f, rfx }));
+            }}
+          />
+          <span>RFX</span>
+        </label>
         <label className="checkbox-row checkbox-row-neutral">
           <input
             type="checkbox"

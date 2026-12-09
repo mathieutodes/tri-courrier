@@ -37,7 +37,7 @@ export interface SauvegardeMigration extends InstantaneDonnees {
  */
 export interface CopieSecurite {
   id: string;
-  type: 'avant-suppression' | 'avant-synchronisation';
+  type: 'avant-suppression' | 'avant-synchronisation' | 'avant-migration';
   creeLe: string;
   /** Contenu exact du fichier de sauvegarde complète (JSON). */
   json: string;

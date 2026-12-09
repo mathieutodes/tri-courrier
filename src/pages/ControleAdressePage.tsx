@@ -35,7 +35,8 @@ function emplacementTexte(v: EmplacementSaisi): string {
   return parts.length > 0 ? parts.join(' · ') : 'Emplacement non renseigné';
 }
 
-const nomComplet = (p: Person) => (p.prenom ? `${p.nom} ${p.prenom}` : p.nom);
+/** Nom affiché, suivi de « (RFX) » si le statut est activé. */
+const nomComplet = (p: Person) => `${p.prenom ? `${p.nom} ${p.prenom}` : p.nom}${p.rfx === true ? ' (RFX)' : ''}`;
 
 type Feuille =
   | { mode: 'actions'; cle: string }

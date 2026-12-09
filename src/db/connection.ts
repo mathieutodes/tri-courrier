@@ -259,7 +259,7 @@ export async function controlerIntegrite(
     persons: persons as unknown as Record<string, unknown>[],
     rues: rues as unknown as Record<string, unknown>[],
   });
-  const j = journal && typeof journal === 'object' ? journal : null;
+  const j = journal && typeof journal === 'object' && 'version' in journal ? journal : null;
   if (!j) {
     rapport.erreurs.push({
       code: 'journal-migration-absent',

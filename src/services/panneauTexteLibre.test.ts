@@ -65,18 +65,19 @@ describe('Panneau en texte libre : imports', () => {
     ]);
     const global = construireApercuGlobal(fichiers, []);
     expect(global.invalidCount).toBe(0);
-    const lus = global.parFichier.flatMap((a) => a.toImport.map((x) => [x.nom, x.panneau, x.colonne, x.logement]));
+    const lus = global.parFichier.flatMap((a) => a.toImport.map((x) => [x.nom, x.panneau, x.colonne, x.logement, x.rfx === true]));
+    // « RFX » en logement : statut RFX, plus un logement.
     expect(lus).toEqual([
-      ['ALPHA', 'G1', 3, null],
-      ['BETA', 'D2', null, 'G214'],
-      ['GAMMA', 'G214', 16, null],
-      ['DELTA', 'Gauche', null, 'RFX'],
-      ['EPSILON', 'Côté cour, bât. B', null, null],
-      ['ZETA', 'm', null, null],
-      ['ETA', null, null, null],
-      ['THETA', 'Droite', null, 'rfx'],
-      ['IOTA', 'A12', 1, '007'],
-      ['KAPPA', 2, 3, null],
+      ['ALPHA', 'G1', 3, null, false],
+      ['BETA', 'D2', null, 'G214', false],
+      ['GAMMA', 'G214', 16, null, false],
+      ['DELTA', 'Gauche', null, null, true],
+      ['EPSILON', 'Côté cour, bât. B', null, null, false],
+      ['ZETA', 'm', null, null, false],
+      ['ETA', null, null, null, false],
+      ['THETA', 'Droite', null, null, true],
+      ['IOTA', 'A12', 1, '007', false],
+      ['KAPPA', 2, 3, null, false],
     ]);
   });
 
@@ -94,7 +95,7 @@ describe('Panneau en texte libre : tri, exports, sauvegardes', () => {
     p('UN', { panneau: 'G1', colonne: 1 }),
     p('NUM', { panneau: 3, colonne: 2 }),
     p('MOT', { panneau: 'Gauche', colonne: null }),
-    p('RFX', { panneau: 'G1', colonne: 4, logement: 'RFX' }),
+    p('RFX', { panneau: 'G1', colonne: 4, logement: '12', rfx: true }),
     p('CLASSIQUE', { panneau: null, colonne: 5, logement: 'A12' }),
   ];
 
@@ -110,16 +111,17 @@ describe('Panneau en texte libre : tri, exports, sauvegardes', () => {
     const ExcelJS = (await import('exceljs')).default;
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(await (await genererExcel(d)).arrayBuffer());
-    const lignes = wb.getWorksheet('Liste complète')!.getRows(2, liste.length)!.map((r) => [1, 6, 7, 8].map((i) => r.getCell(i).value || null));
-    expect(lignes).toContainEqual(['RFX', 'G1', 4, 'RFX']);
-    expect(lignes).toContainEqual(['MOT', 'Gauche', null, null]);
-    expect(lignes).toContainEqual(['NUM', 3, 2, null]);
+    const lignes = wb.getWorksheet('Liste complète')!.getRows(2, liste.length)!.map((r) => [1, 6, 7, 8, 9].map((i) => r.getCell(i).value || null));
+    // Statut RFX identifiable, emplacement conservé.
+    expect(lignes).toContainEqual(['RFX', 'G1', 4, '12', 'RFX']);
+    expect(lignes).toContainEqual(['MOT', 'Gauche', null, null, null]);
+    expect(lignes).toContainEqual(['NUM', 3, 2, null, null]);
   });
 
   it('CSV et JSON : réimport identique', async () => {
     for (const [contenu, nom] of [[personsToCSV(liste), 'x.csv'], [personsToJSON(liste), 'x.json']] as const) {
       const a = construireApercu(await lireFichierImport(fichier(contenu, nom)), []);
-      expect(a.toImport.map((x) => [x.panneau, x.colonne, x.logement])).toEqual(liste.map((x) => [x.panneau, x.colonne, x.logement]));
+      expect(a.toImport.map((x) => [x.panneau, x.colonne, x.logement, x.rfx === true])).toEqual(liste.map((x) => [x.panneau, x.colonne, x.logement, x.rfx === true]));
     }
   });
 
@@ -133,6 +135,6 @@ describe('Panneau en texte libre : tri, exports, sauvegardes', () => {
     expect(analyse.erreurs).toEqual([]);
     expect(analyse.ok).toBe(true);
     const restaures = analyse.donnees!.destinataires;
-    expect(restaures.map((x) => [x.nom, x.panneau, x.colonne, x.logement])).toEqual(liste.map((x) => [x.nom, x.panneau, x.colonne, x.logement]));
+    expect(restaures.map((x) => [x.nom, x.panneau, x.colonne, x.logement, x.rfx === true])).toEqual(liste.map((x) => [x.nom, x.panneau, x.colonne, x.logement, x.rfx === true]));
   });
 });

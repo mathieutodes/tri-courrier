@@ -145,9 +145,9 @@ describe('personsToCSV — export', () => {
     },
   ];
 
-  it('8. en-tête V2 : dates de réexpédition ajoutées après reexpedition', () => {
+  it('8. en-tête V2 : statut rfx après logement, dates de réexpédition après reexpedition', () => {
     expect(CSV_HEADER).toBe(
-      'nom,prenom,adresse,panneau,colonne,logement,reexpedition,reexpedition_debut,reexpedition_fin,remarque',
+      'nom,prenom,adresse,panneau,colonne,logement,rfx,reexpedition,reexpedition_debut,reexpedition_fin,remarque',
     );
 
     const lines = personsToCSV(persons).trim().split('\r\n');
@@ -157,8 +157,8 @@ describe('personsToCSV — export', () => {
   it('reexpedition = true -> "oui" ; reexpedition = false -> cellule vide ; remarque exportée', () => {
     const lines = personsToCSV(persons).trim().split('\r\n');
     // Fiches sans période : cellules de dates vides.
-    expect(lines[1]).toBe('DUPONT,Jean,12 Rue Victor Hugo,1,5,,oui,,,');
-    expect(lines[2]).toBe('LEROY,,3 Rue des Tilleuls,4,,314,,,,Boîte au nom de MARTIN');
+    expect(lines[1]).toBe('DUPONT,Jean,12 Rue Victor Hugo,1,5,,,oui,,,');
+    expect(lines[2]).toBe('LEROY,,3 Rue des Tilleuls,4,,314,,,,,Boîte au nom de MARTIN');
   });
 });
 

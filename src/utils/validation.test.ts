@@ -223,6 +223,13 @@ describe('validatePersonForm (numéro + rue + emplacement)', () => {
     remarque: '',
   };
 
+  it('case RFX : statut indépendant, emplacement conservé ; « RFX » tapé en logement = la case', () => {
+    expect(validatePersonForm({ ...base, rfx: true, logement: '12' }, rues).value).toMatchObject({ rfx: true, panneau: 1, colonne: 5, logement: '12' });
+    expect(validatePersonForm({ ...base, rfx: false }, rues).value).not.toHaveProperty('rfx');
+    expect(validatePersonForm({ ...base, logement: ' rfx ' }, rues).value).toMatchObject({ rfx: true, logement: null });
+    expect(validatePersonForm({ ...base, logement: 'RFX2' }, rues).value).toMatchObject({ logement: 'RFX2' });
+  });
+
   it('construit l’adresse et renseigne numeroRue / rueId, logement null', () => {
     const r = validatePersonForm(base, rues);
     expect(r.valid).toBe(true);

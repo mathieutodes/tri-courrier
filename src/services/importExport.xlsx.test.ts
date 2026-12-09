@@ -32,6 +32,7 @@ describe('Import Excel (.xlsx)', () => {
       colonne: '4',
       panneau: '',
       logement: '',
+      rfx: '',
       reexpedition: 'oui',
       reexpeditionDebut: '2027-01-01',
       reexpeditionFin: '2027-06-30',
@@ -62,7 +63,8 @@ describe('Import Excel (.xlsx)', () => {
     const ws = wb.addWorksheet('A');
     ws.addRows([['Nom', 'Adresse', 'Colonne', 'Panneau', 'Logement'], ['UN', '1 Rue A', 5, null, 314], ['DEUX', '1 Rue A', 6, 'g', 'A12'], ['TROIS', '1 Rue A', null, 'G214', 'RFX'], ['QUATRE', '1 Rue A', 16, 'Côté cour', 'G214']]);
     const a = construireApercu(await lireFichierImport(fichierXlsx(new Uint8Array(await wb.xlsx.writeBuffer()))), []);
-    expect(a.toImport.map((p) => [p.colonne, p.panneau, p.logement])).toEqual([[5, null, '314'], [6, 'g', 'A12'], [null, 'G214', 'RFX'], [16, 'Côté cour', 'G214']]);
+    // « RFX » en logement : statut RFX, jamais un numéro de logement.
+    expect(a.toImport.map((p) => [p.colonne, p.panneau, p.logement, p.rfx === true])).toEqual([[5, null, '314', false], [6, 'g', 'A12', false], [null, 'G214', null, true], [16, 'Côté cour', 'G214', false]]);
   });
 
   it('zéros initiaux des logements conservés (texte ou format « 0000 ») ; emplacement libre', async () => {

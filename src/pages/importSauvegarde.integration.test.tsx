@@ -109,14 +109,15 @@ describe('Import : tournée de destination obligatoire', () => {
 
     expect(await screen.findByText('Aperçu de l\'import')).not.toBeNull();
     expect(destination().value).toBe(A);
-    expect(await screen.findByText('Doublons dans « Tournée principale » : 0')).not.toBeNull();
+    expect(await screen.findByText('Doublons fusionnés dans « Tournée principale » : 0')).not.toBeNull();
     expect(await boutonImport(2)).not.toBeNull();
 
     fireEvent.change(destination(), { target: { value: B } });
-    expect(await screen.findByText('Doublons dans « Tournée 22 » : 1')).not.toBeNull();
+    expect(await screen.findByText('Doublons fusionnés dans « Tournée 22 » : 1')).not.toBeNull();
     fireEvent.click(await boutonImport(1));
-    expect(await screen.findByText('Destinataires ajoutés : 1')).not.toBeNull();
-    expect(screen.getByText('Doublons ignorés : 1')).not.toBeNull();
+    expect(await screen.findByText('Import terminé')).not.toBeNull();
+    expect(screen.getByText('Nouveaux destinataires : 1')).not.toBeNull();
+    expect(screen.getByText('Doublons fusionnés : 1')).not.toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'TERMINER' }));
     await screen.findByText('DUPONT');
     // Tournée active inchangée (A) et jamais modifiée.
@@ -129,7 +130,7 @@ describe('Import : tournée de destination obligatoire', () => {
   it('nouvelle tournée : nom vérifié, créée seulement à la confirmation (annuler ne crée rien)', async () => {
     await ouvrirBase();
     choisirFichier(CSV, 'import.csv');
-    await screen.findByText('Doublons dans « Tournée principale » : 0');
+    await screen.findByText('Doublons fusionnés dans « Tournée principale » : 0');
 
     fireEvent.change(destination(), { target: { value: '__nouvelle__' } });
     const nom = screen.getByLabelText(/Nom de la nouvelle tournée/);
@@ -144,7 +145,7 @@ describe('Import : tournée de destination obligatoire', () => {
     expect(await listTournees()).toHaveLength(2);
 
     choisirFichier(CSV, 'import.csv');
-    await screen.findByText('Doublons dans « Tournée principale » : 0');
+    await screen.findByText('Doublons fusionnés dans « Tournée principale » : 0');
     fireEvent.change(destination(), { target: { value: '__nouvelle__' } });
     fireEvent.change(screen.getByLabelText(/Nom de la nouvelle tournée/), { target: { value: 'Tournée 23' } });
     fireEvent.click(await boutonImport(2));
@@ -187,8 +188,8 @@ describe('Import de plusieurs fichiers', () => {
       'Fichiers sélectionnés : 3',
       'Adresses différentes : 5',
       'Destinataires détectés : 7',
-      'Destinataires valides : 4',
-      'Doublons dans « Tournée principale » ou entre fichiers : 2',
+      'Nouveaux destinataires : 4',
+      'Doublons fusionnés dans « Tournée principale » ou entre fichiers : 2',
       'Destinataires invalides : 1',
     ]) expect(screen.getByText(t)).not.toBeNull();
 
@@ -198,7 +199,8 @@ describe('Import de plusieurs fichiers', () => {
       confirmer.click();
       confirmer.click();
     });
-    for (const t of ['Fichiers traités : 2', 'Fichiers non importés (illisibles) : 1', 'Destinataires ajoutés : 4', 'Doublons ignorés : 2', 'Destinataires non importés (invalides) : 1', 'Nouvelles rues créées : 2'])
+    expect(await screen.findByText('Import terminé')).not.toBeNull();
+    for (const t of ['Fichiers traités : 2', 'Fichiers non importés (illisibles) : 1', 'Nouveaux destinataires : 4', 'Doublons fusionnés : 2', 'Destinataires non importés (invalides) : 1', 'Nouvelles rues créées : 2'])
       expect(await screen.findByText(t)).not.toBeNull();
     const brut = await lireBrut('persons');
     expect(brut.filter((p) => p.tourneeId === A).map((p) => p.nom).sort()).toEqual(['DUPONT', 'DURAND', 'SANS', 'UN', 'VOISIN']);
@@ -229,7 +231,8 @@ describe('Import de plusieurs fichiers', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'IMPORTER LES DESTINATAIRES (3000)' }, { timeout: 15000 }));
     fireEvent.click(screen.getByRole('button', { name: 'IMPORTER' }));
     expect(await screen.findByRole('progressbar', { name: 'Import en cours :' })).not.toBeNull();
-    expect(await screen.findByText('Destinataires ajoutés : 3000', {}, { timeout: 40000 })).not.toBeNull();
+    expect(await screen.findByText('Import terminé', {}, { timeout: 40000 })).not.toBeNull();
+    expect(screen.getByText('Nouveaux destinataires : 3000')).not.toBeNull();
     expect(await lireBrut('persons')).toHaveLength(3002);
   }, 70000);
 });

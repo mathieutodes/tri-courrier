@@ -1225,6 +1225,22 @@ body {
   color: var(--couleur-emplacement);
 }
 
+/* Case « RFX » de l'écran résultat : hors de la carte jaune, compacte. */
+.result-rfx-toggle {
+  min-height: 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--s-1);
+  padding: var(--s-2);
+}
+
+.result-rfx-toggle .checkbox-row {
+  margin: 0;
+  align-items: center;
+  font-size: 17px;
+  font-weight: 700;
+}
+
 /* Séparation verticale TRÈS discrète entre PANNEAU et COLONNE/LOGEMENT :
    neutre, jamais teintée de la couleur de colonne (elle doit rester
    secondaire, un simple repère structurel). Hauteur alignée sur le contenu

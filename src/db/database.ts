@@ -4,17 +4,19 @@ import type { Rue } from '../types/rue';
 import { LONGUEUR_MAX_NOM_TOURNEE, type Tournee } from '../types/tournee';
 import { cleanStored, normalizeText } from '../utils/normalizeText';
 import { splitAdresse } from '../utils/adresse';
-import { normalizeStoredCivilDate } from '../utils/reexpedition';
+import { getReexpeditionStatus, normalizeStoredCivilDate, todayCivilDate } from '../utils/reexpedition';
 import { exigerEcrituresAutorisees, getDB } from './connection';
 import { DataLayerError } from './errors';
 import { comparerEnregistrements, verifierRelations } from './integrity';
 import { __migrationTestHooks } from './testHooks';
-import { cleDoublon } from '../utils/doublons';
-import { normaliserPanneau, type EmplacementSaisi } from '../utils/emplacement';
+import { fusionnerImport, type OptionsFusion, type ResultatFusion } from '../services/fusionImport';
+import { estMentionFsd, estMentionRfx, extraireStatuts, normaliserPanneau, type EmplacementSaisi } from '../utils/emplacement';
 import { rechercherDestinataires } from '../utils/recherche';
 import { empreinteDonnees, empreinteTournee, type DonneesCompletes } from './empreintes';
 import {
+  META_MIGRATION_STATUTS,
   META_TOURNEE_ACTIVE,
+  type JournalMigrationStatuts,
   estUuid,
   newId,
   type CompteurEnregistrements,
@@ -144,7 +146,15 @@ async function verifierRue<Mode extends IDBTransactionMode>(
 // ---------- Conversions ----------
 
 function toStored(person: Person, tourneeId: string): StoredPerson {
-  return { ...person, panneau: normaliserPanneau(person.panneau), tourneeId, nomNormalise: normalizeText(person.nom) };
+  // Statut RFX enregistré UNIQUEMENT lorsqu'il est activé (absent = désactivé).
+  const { rfx, ...reste } = person;
+  return {
+    ...reste,
+    ...(rfx === true ? { rfx: true } : {}),
+    panneau: normaliserPanneau(person.panneau),
+    tourneeId,
+    nomNormalise: normalizeText(person.nom),
+  };
 }
 
 /** Normalise une entrée stockée (y compris ancienne v1/v2 migrée) vers `Person`. */
@@ -160,6 +170,8 @@ function fromStored(stored: StoredPerson): Person {
     colonne: stored.colonne ?? null,
     panneau: normaliserPanneau(stored.panneau),
     logement: stored.logement ?? null,
+    // Présent uniquement s'il est activé (fiches et empreintes existantes inchangées).
+    ...(stored.rfx === true ? { rfx: true } : {}),
     reexpedition: stored.reexpedition ?? false,
     // Absentes des fiches antérieures -> `null` (réexpédition sans période).
     reexpeditionDebut: normalizeStoredCivilDate(stored.reexpeditionDebut),
@@ -442,6 +454,32 @@ export async function updatePerson(tourneeId: string, person: Person): Promise<v
   });
 }
 
+/**
+ * Active / désactive UNIQUEMENT le statut RFX d'une fiche (page résultat,
+ * facteur compris). Panneau, colonne, logement et tout le reste sont relus
+ * dans la transaction et conservés tels quels. Renvoie la fiche à jour.
+ */
+export async function definirRfx(tourneeId: string, id: string, rfx: boolean): Promise<Person> {
+  exigerIdTournee(tourneeId);
+  exigerEcrituresAutorisees();
+  return transaction(['tournees', 'persons'], 'readwrite', async (tx) => {
+    await exigerTournee(tx, tourneeId);
+    const existant = await tx.objectStore('persons').get(id);
+    if (!existant) {
+      throw new DataLayerError('destinataire-introuvable', 'Ce destinataire n’existe plus.');
+    }
+    if (existant.tourneeId !== tourneeId) {
+      throw new DataLayerError('hors-tournee', 'Ce destinataire appartient à une autre tournée.');
+    }
+    // Tous les autres champs repris À L'IDENTIQUE (aucune réinterprétation).
+    const maj: StoredPerson = { ...existant };
+    delete maj.rfx;
+    if (rfx) maj.rfx = true;
+    await tx.objectStore('persons').put(maj);
+    return fromStored(maj);
+  });
+}
+
 /** Occupants à placer dans une même boîte aux lettres (fusion, détachement). */
 export interface DeplacementOccupants {
   /** Boîtes dont TOUS les occupants sont concernés. */
@@ -677,10 +715,14 @@ export interface ResultatImport {
   /** Destinataires réellement ajoutés. */
   count: number;
   ruesCreated: number;
-  /** Doublons découverts AU MOMENT de la confirmation (données changées depuis l'aperçu). */
+  /** Fusion recalculée AU MOMENT de la confirmation (données changées depuis l'aperçu). */
+  fusion: ResultatFusion;
+  /** Fiches existantes complétées. */
+  enrichies: number;
+  /** Conservé pour compatibilité : toujours 0 (les doublons sont fusionnés). */
   doublonsIgnores: number;
   tourneeCreee: boolean;
-  /** Identifiants des destinataires ajoutés (suivi de leur synchronisation). */
+  /** Identifiants des destinataires ajoutés ou complétés (suivi de leur synchronisation). */
   ids: string[];
 }
 
@@ -698,6 +740,7 @@ export async function importerDansTournee(
   inputs: PersonInput[],
   ruesSupplementaires: string[] = [],
   onProgres?: (faits: number, total: number) => void,
+  options: OptionsFusion = {},
 ): Promise<ResultatImport> {
   exigerEcrituresAutorisees();
   if (destination.kind === 'existante') exigerIdTournee(destination.tourneeId);
@@ -718,31 +761,97 @@ export async function importerDansTournee(
       tourneeId = stored.id;
     }
 
-    const existants = await tx.objectStore('persons').index('tourneeId').getAll(tourneeId);
-    const vus = new Set(existants.map((p) => cleDoublon(p.nom, p.prenom, p.adresse)));
-    const aAjouter: PersonInput[] = [];
-    let doublonsIgnores = 0;
-    for (const input of inputs) {
-      const cle = cleDoublon(input.nom, input.prenom, input.adresse);
-      if (vus.has(cle)) {
-        doublonsIgnores++;
-        continue;
-      }
-      vus.add(cle);
-      aAjouter.push(input);
-    }
+    // Fusion recalculée sur les fiches RÉELLEMENT présentes (voir fusionnerImport).
+    const store = tx.objectStore('persons');
+    const existants = await store.index('tourneeId').getAll(tourneeId);
+    const fusion = fusionnerImport(inputs, existants.map(fromStored), options);
 
     const { count, ruesCreated, ids } = await ajouterEnResolvantLesRues(
       tx,
       tourneeId,
-      aAjouter,
+      fusion.nouveaux,
       ruesSupplementaires,
       onProgres,
     );
+    // Fiches existantes : seuls les champs du complément changent ; identifiant,
+    // boîte aux lettres et autres champs repris tels qu'ils sont en base.
+    const parId = new Map(existants.map((p) => [p.id, p]));
+    for (const { id, patch } of fusion.enrichissements) {
+      const actuel = parId.get(id) as StoredPerson;
+      await store.put({ ...actuel, ...toStored({ ...fromStored(actuel), ...patch }, tourneeId) });
+      ids.push(id);
+    }
     if (__migrationTestHooks.failDuringImport) {
       throw new Error('Panne simulée pendant l’import');
     }
-    return { tourneeId, count, ruesCreated, doublonsIgnores, tourneeCreee: destination.kind === 'nouvelle', ids };
+    return {
+      tourneeId,
+      count,
+      ruesCreated,
+      fusion,
+      enrichies: fusion.enrichissements.length,
+      doublonsIgnores: 0,
+      tourneeCreee: destination.kind === 'nouvelle',
+      ids,
+    };
+  });
+}
+
+// ---------- Migration des statuts RFX / FSD ----------
+
+function aMigrer(p: StoredPerson): boolean {
+  return estMentionRfx(p.logement) || estMentionFsd(p.panneau);
+}
+
+/**
+ * Migration ADDITIVE et rejouable des anciennes données : logement « RFX »
+ * -> statut RFX (logement vidé) ; panneau « FSD » -> réexpédition activée
+ * (panneau vidé, dates conservées). Aucune fiche supprimée, aucun autre champ
+ * modifié. Rien à migrer : aucune écriture (pas de sauvegarde inutile).
+ * Sinon `sauvegarder` (copie de sécurité complète, relue et vérifiée) est
+ * appelée AVANT toute écriture ; son échec annule la migration. Les
+ * réexpéditions activées mais déjà expirées sont signalées dans le journal.
+ */
+export async function migrerStatutsLocaux(sauvegarder: () => Promise<string>): Promise<JournalMigrationStatuts | null> {
+  const nb = await transaction(['persons'], 'readonly', async (tx) =>
+    (await tx.objectStore('persons').getAll()).filter(aMigrer).length,
+  );
+  if (nb === 0) return null;
+  exigerEcrituresAutorisees();
+  const copieId = await sauvegarder();
+  return transaction(['persons', 'meta'], 'readwrite', async (tx) => {
+    const store = tx.objectStore('persons');
+    const today = todayCivilDate();
+    const journal: JournalMigrationStatuts = { date: new Date().toISOString(), copieId, rfx: 0, fsd: 0, expirees: [] };
+    for (const p of await store.getAll()) {
+      if (!aMigrer(p)) continue;
+      const st = extraireStatuts({
+        panneau: p.panneau ?? null,
+        logement: p.logement ?? null,
+        rfx: p.rfx === true,
+        reexpedition: p.reexpedition ?? false,
+      });
+      const maj: StoredPerson = { ...p, panneau: st.panneau, logement: st.logement, reexpedition: st.reexpedition };
+      if (st.rfx) maj.rfx = true;
+      if (st.rfxDetecte) journal.rfx++;
+      if (st.fsdDetecte) {
+        journal.fsd++;
+        if (getReexpeditionStatus(fromStored(maj), today) === 'expiree') {
+          journal.expirees.push({ id: p.id, nom: `${p.nom}${p.prenom ? ` ${p.prenom}` : ''}` });
+        }
+      }
+      await store.put(maj);
+    }
+    await tx.objectStore('meta').put(journal, META_MIGRATION_STATUTS);
+    return journal;
+  });
+}
+
+/** Dernier journal de migration des statuts (ou `null`). */
+export async function lireJournalMigrationStatuts(): Promise<JournalMigrationStatuts | null> {
+  return transaction(['meta'], 'readonly', async (tx) => {
+    const j = await tx.objectStore('meta').get(META_MIGRATION_STATUTS);
+    return j && typeof j === 'object' && 'copieId' in j ? j : null;
   });
 }
 

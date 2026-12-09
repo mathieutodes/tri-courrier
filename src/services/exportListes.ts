@@ -19,6 +19,8 @@ export interface LigneExport {
   panneau: Panneau | null;
   colonne: number | null;
   logement: string | null;
+  /** « RFX » si le statut est activé (l'emplacement reste exporté). */
+  rfx: 'RFX' | null;
   verifieLe: string | null;
 }
 
@@ -61,6 +63,7 @@ export function preparerExport(
           panneau: v.panneau,
           colonne: v.colonne,
           logement: v.logement,
+          rfx: p.rfx === true ? ('RFX' as const) : null,
           verifieLe: v.etat !== 'a-verifier' ? v.verifieLe : null,
         })),
       )
@@ -166,7 +169,7 @@ export function lettreDe(nom: string): string {
 }
 
 interface Champ {
-  cle: 'panneau' | 'colonne' | 'logement';
+  cle: 'panneau' | 'colonne' | 'logement' | 'rfx';
   intitule: string;
   largeur: number;
 }
@@ -201,6 +204,7 @@ function preparerAdresse(doc: Doc, a: AdresseExport, largeurColonne: number): { 
       ['panneau', 'P.'],
       ['colonne', 'C.'],
       ['logement', 'L.'],
+      ['rfx', 'RFX'],
     ] as const
   )
     // Colonne masquée seulement si AUCUN destinataire de l'adresse n'a de valeur.
@@ -440,7 +444,7 @@ export async function genererPdf(d: DonneesExport): Promise<Blob> {
     // Pied de page discret
     doc.setFontSize(7);
     doc.setTextColor(80, 80, 80);
-    doc.text('P. Panneau · C. Colonne · L. Logement — Usage professionnel interne', MARGE, PAGE_H - MARGE + 1);
+    doc.text('P. Panneau · C. Colonne · L. Logement · RFX — Usage professionnel interne', MARGE, PAGE_H - MARGE + 1);
     doc.text(`Page ${p} / ${pages}`, PAGE_L - MARGE, PAGE_H - MARGE + 1, { align: 'right' });
     doc.setTextColor(0, 0, 0);
   }
@@ -460,6 +464,7 @@ const COLONNES = [
   { header: 'Panneau', key: 'panneau', width: 10 },
   { header: 'Colonne', key: 'colonne', width: 10 },
   { header: 'Logement', key: 'logement', width: 11 },
+  { header: 'RFX', key: 'rfx', width: 7 },
   { header: 'Date de dernière vérification', key: 'verifieLe', width: 16 },
 ];
 
@@ -496,6 +501,7 @@ export async function genererExcel(d: DonneesExport): Promise<Blob> {
         colonne: l.colonne,
         // Texte : les zéros initiaux sont conservés.
         logement: l.logement ?? '',
+        rfx: l.rfx ?? '',
         verifieLe: l.verifieLe ? new Date(l.verifieLe) : null,
       });
     }

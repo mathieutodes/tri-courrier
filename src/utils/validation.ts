@@ -1,7 +1,7 @@
 import type { PersonInput } from '../types/person';
 import type { Rue } from '../types/rue';
 import { buildAdresse } from './adresse';
-import { repartirEmplacement, validerEmplacement } from './emplacement';
+import { estMentionRfx, extraireStatuts, repartirEmplacement, validerEmplacement } from './emplacement';
 import { cleanStored } from './normalizeText';
 import { parseCivilDate, validateReexpeditionPeriode } from './reexpedition';
 
@@ -18,6 +18,8 @@ export interface RawPersonFields {
   /** Emplacement sans champ désigné (voir `repartirEmplacement`). */
   emplacement?: string;
   logement: string;
+  /** Colonne facultative `rfx` (oui / true / 1), absente des anciens fichiers. */
+  rfx?: string;
   reexpedition: string;
   /** V2 — colonnes facultatives : absentes des anciens CSV. JJ/MM/AAAA ou AAAA-MM-JJ. */
   reexpeditionDebut?: string;
@@ -43,6 +45,8 @@ export interface RawPersonForm {
   colonne: string;
   panneau: string;
   logement: string;
+  /** Case à cocher « RFX » (statut indépendant de l'emplacement). */
+  rfx?: boolean;
   /** Case à cocher « Réexpédition » : valeur booléenne directe (pas de parsing texte). */
   reexpedition: boolean;
   /**
@@ -136,6 +140,9 @@ export function validatePerson(fields: RawPersonFields): ValidationResult {
   const valid = Object.keys(errors).length === 0;
   if (!valid) return { valid, errors };
 
+  // Mentions « RFX » (logement) et « FSD » (panneau) : statuts, jamais des
+  // emplacements (voir `extraireStatuts`). FSD n'impose aucune date.
+  const st = extraireStatuts({ ...emplacement.valeur, rfx: parseReexpedition(fields.rfx), reexpedition });
   return {
     valid,
     errors,
@@ -145,8 +152,11 @@ export function validatePerson(fields: RawPersonFields): ValidationResult {
       adresse,
       numeroRue: null,
       rueId: null,
-      ...emplacement.valeur,
-      reexpedition,
+      colonne: st.colonne,
+      panneau: st.panneau,
+      logement: st.logement,
+      ...(st.rfx ? { rfx: true } : {}),
+      reexpedition: st.reexpedition,
       reexpeditionDebut: periode.debut,
       reexpeditionFin: periode.fin,
       remarque,
@@ -254,6 +264,9 @@ export function validatePersonForm(
       numeroRue,
       rueId,
       ...emplacement.valeur,
+      // « RFX » tapé dans le logement : c'est le statut, pas un logement.
+      ...(estMentionRfx(emplacement.valeur.logement) ? { logement: null } : {}),
+      ...(fields.rfx || estMentionRfx(emplacement.valeur.logement) ? { rfx: true } : {}),
       reexpedition: fields.reexpedition,
       reexpeditionDebut,
       reexpeditionFin,

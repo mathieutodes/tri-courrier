@@ -6,12 +6,14 @@ import type { Person } from '../types/person';
 
 // La suppression n'est plus proposée au facteur : on vérifie qu'elle n'est
 // JAMAIS appelée depuis cet écran.
-const { mockDeletePersonSynced } = vi.hoisted(() => ({
+const { mockDeletePersonSynced, mockDefinirRfx } = vi.hoisted(() => ({
   mockDeletePersonSynced: vi.fn(async () => {}),
+  mockDefinirRfx: vi.fn(async (_t: string, _id: string, _rfx: boolean) => ({}) as Person),
 }));
 
 vi.mock('../db/personStore', () => ({
   deletePersonSynced: mockDeletePersonSynced,
+  definirRfxSynced: mockDefinirRfx,
 }));
 
 function person(overrides: Partial<Person>): Person {
@@ -434,21 +436,46 @@ describe('SearchResultView — panneau en texte libre et RFX', () => {
     }
   });
 
-  it.each(['RFX', 'rfx', 'Rfx', '  RFX  '])('logement « %s » : seule la mention RFX dans la carte jaune', (logement) => {
-    const { container } = render(
-      <SearchResultView person={person({ logement, panneau: 'G1', colonne: 7, reexpedition: true, remarque: 'Boîte cassée' })} onNewSearch={() => {}} />,
-    );
+  it('statut RFX activé : seule la mention RFX dans la carte jaune, emplacement masqué mais conservé', () => {
+    const fiche = person({ rfx: true, logement: '12', panneau: 'G1', colonne: 7, reexpedition: true, remarque: 'Boîte cassée' });
+    const { container } = render(<SearchResultView person={fiche} onNewSearch={() => {}} />);
     const carte = container.querySelector('.result-card') as HTMLElement;
     expect(carte.textContent).toBe('RFX');
     expect(carte.querySelector('.rfx-mention')?.textContent).toBe('RFX');
-    for (const masque of ['PANNEAU', 'COLONNE', 'LOGEMENT', 'EMPLACEMENT NON RENSEIGNÉ', 'G1', '7']) {
+    for (const masque of ['PANNEAU', 'COLONNE', 'LOGEMENT', 'EMPLACEMENT NON RENSEIGNÉ', 'G1', '7', '12']) {
       expect(screen.queryByText(masque)).toBeNull();
     }
-    // Le reste de la fiche est inchangé.
+    // Le reste de la fiche est inchangé ; RFX et réexpédition simultanés.
     expect(screen.getByText('12 Rue Victor Hugo')).not.toBeNull();
     expect(screen.getByText('RÉEXPÉDITION')).not.toBeNull();
     expect(screen.getByText('Boîte cassée')).not.toBeNull();
     expect(screen.getByText('APPORTER UNE PRÉCISION')).not.toBeNull();
+    // La fiche elle-même n'est jamais modifiée par l'affichage.
+    expect(fiche).toMatchObject({ logement: '12', panneau: 'G1', colonne: 7 });
+  });
+
+  it('case RFX hors de la carte jaune : décocher réaffiche immédiatement panneau, colonne et logement', async () => {
+    mockDefinirRfx.mockClear();
+    const { container } = render(
+      <SearchResultView person={person({ rfx: true, logement: '12', panneau: 'G2', colonne: 7 })} onNewSearch={() => {}} />,
+    );
+    const caseRfx = screen.getByRole('checkbox', { name: 'RFX' }) as HTMLInputElement;
+    expect(caseRfx.checked).toBe(true);
+    expect(container.querySelector('.result-card')?.contains(caseRfx)).toBe(false);
+    fireEvent.click(caseRfx);
+    expect(caseRfx.checked).toBe(false);
+    expect(container.querySelector('.rfx-mention')).toBeNull();
+    for (const v of ['G2', '7', '12']) expect(screen.getByText(v)).not.toBeNull();
+    expect(mockDefinirRfx).toHaveBeenCalledWith('T1', 'p1', false);
+    fireEvent.click(caseRfx);
+    expect(container.querySelector('.result-card')?.textContent).toBe('RFX');
+    expect(mockDefinirRfx).toHaveBeenLastCalledWith('T1', 'p1', true);
+  });
+
+  it('logement « RFX » sans statut (ancienne donnée non migrée) : aucune réinterprétation à l’affichage', () => {
+    const { container } = render(<SearchResultView person={person({ logement: 'RFX' })} onNewSearch={() => {}} />);
+    expect(container.querySelector('.rfx-mention')).toBeNull();
+    expect((screen.getByRole('checkbox', { name: 'RFX' }) as HTMLInputElement).checked).toBe(false);
   });
 
   it('valeur seulement proche de RFX : affichage normal du logement', () => {

@@ -84,7 +84,8 @@ describe('Import vers une tournée existante', () => {
       input('MARTIN'),
       input('MARTIN'), // répété dans le lot
     ]);
-    expect(r).toMatchObject({ count: 2, doublonsIgnores: 2 });
+    // Doublons FUSIONNÉS (fiche existante conservée, ligne répétée réunie).
+    expect(r).toMatchObject({ count: 2, fusion: { doublonsFusionnes: 2 } });
     expect((await getPersons(A)).map((p) => p.nom).sort()).toEqual(['DUPONT', 'DURAND', 'MARTIN']);
   });
 

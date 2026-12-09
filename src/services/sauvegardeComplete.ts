@@ -29,7 +29,8 @@ import { horodatage } from './importExport';
  *     triés par identifiant)
  * }
  * Ajouts rétrocompatibles (contrôle par adresse), absents des anciens fichiers :
- *   destinataires[].boiteId (facultatif), boites: [{ id, tourneeId, adresse,
+ *   destinataires[].boiteId (facultatif), destinataires[].rfx (facultatif,
+ *   présent uniquement lorsqu'il est activé), boites: [{ id, tourneeId, adresse,
  *   numeroRue, rueId, panneau, colonne, logement, etat, verifieLe, signature,
  *   controleCompletLe, nbAjoutes, nbModifies, nbRetires }],
  *   empreinteBoites: FNV-1a des boîtes triées par identifiant.
@@ -222,6 +223,7 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
     );
     exiger(estPanneauValide(p.panneau), 'panneau invalide.');
     exiger(texteOuNull(p.logement), 'logement invalide.');
+    exiger(p.rfx === undefined || typeof p.rfx === 'boolean', 'statut RFX invalide.');
     exiger(typeof p.reexpedition === 'boolean', 'réexpédition invalide.');
     exiger(p.reexpeditionDebut === null || isValidCivilDate(p.reexpeditionDebut), 'date de début de réexpédition invalide.');
     exiger(p.reexpeditionFin === null || isValidCivilDate(p.reexpeditionFin), 'date de fin de réexpédition invalide.');
@@ -256,6 +258,8 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
       colonne: p.colonne as number | null,
       panneau: normaliserPanneau(p.panneau),
       logement: p.logement as string | null,
+      // Présent uniquement s'il est activé (anciennes sauvegardes : absent).
+      ...(p.rfx === true ? { rfx: true } : {}),
       reexpedition: p.reexpedition as boolean,
       reexpeditionDebut: debut,
       reexpeditionFin: fin,

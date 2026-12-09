@@ -197,6 +197,8 @@ create table tri.destinataires (
   -- Texte libre (1, G, G1, Gauche…). Colonne et logement : aucune dépendance.
   panneau text check (panneau is null or (char_length(panneau) between 1 and 50 and panneau !~ '[[:cntrl:]]')),
   logement text check (logement is null or length(logement) <= 50),
+  -- Statut RFX, indépendant de l'emplacement (voir tri.extraire_statuts).
+  rfx boolean not null default false,
   reexpedition boolean not null default false,
   reexpedition_debut date,
   reexpedition_fin date,
@@ -419,6 +421,25 @@ begin
 end $$;
 create trigger destinataires_boite before insert or update on tri.destinataires
   for each row execute function tri.verifier_boite();
+
+-- Mentions RFX (logement) / FSD (panneau) : statuts, jamais des emplacements
+-- (règle unique, voir src/utils/emplacement.ts `extraireStatuts`).
+create function tri.extraire_statuts() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if upper(btrim(new.logement)) = 'RFX' then
+    new.rfx := true;
+    new.logement := null;
+  end if;
+  if upper(btrim(new.panneau)) = 'FSD' then
+    new.reexpedition := true;
+    new.panneau := null;
+  end if;
+  return new;
+end $$;
+
+create trigger destinataires_statuts before insert or update on tri.destinataires
+  for each row execute function tri.extraire_statuts();
 
 -- -----------------------------------------------------------------------------
 -- Accès
@@ -822,6 +843,7 @@ language sql immutable set search_path = '' as $$
       "prenom": ["prenom"],
       "adresse": ["adresse", "numero_rue", "rue_id"],
       "localisation": ["colonne", "panneau", "logement"],
+      "rfx": ["rfx"],
       "reexpedition": ["reexpedition", "reexpedition_debut", "reexpedition_fin"],
       "remarque": ["remarque"],
       "boite": ["boite_id"]
@@ -1140,12 +1162,12 @@ begin
       from jsonb_populate_record(null::tri.boites, v_valeurs) b;
     else
       insert into tri.destinataires (
-        id, tournee_id, nom, prenom, adresse, numero_rue, rue_id, colonne, panneau, logement,
+        id, tournee_id, nom, prenom, adresse, numero_rue, rue_id, colonne, panneau, logement, rfx,
         reexpedition, reexpedition_debut, reexpedition_fin, remarque, boite_id, seq
       )
       select v_id, r.tournee_id, r.nom, r.prenom, r.adresse, r.numero_rue, r.rue_id, r.colonne, r.panneau,
-             r.logement, coalesce(r.reexpedition, false), r.reexpedition_debut, r.reexpedition_fin, r.remarque,
-             r.boite_id, 0
+             r.logement, coalesce(r.rfx, false), coalesce(r.reexpedition, false), r.reexpedition_debut,
+             r.reexpedition_fin, r.remarque, r.boite_id, 0
       from jsonb_populate_record(null::tri.destinataires, v_valeurs) r;
     end if;
     return jsonb_build_object('statut', 'applique');
@@ -1255,7 +1277,8 @@ begin
     else
       update tri.destinataires d set
         nom = r.nom, prenom = r.prenom, adresse = r.adresse, numero_rue = r.numero_rue, rue_id = r.rue_id,
-        colonne = r.colonne, panneau = r.panneau, logement = r.logement, reexpedition = r.reexpedition,
+        colonne = r.colonne, panneau = r.panneau, logement = r.logement, rfx = coalesce(r.rfx, false),
+        reexpedition = r.reexpedition,
         reexpedition_debut = r.reexpedition_debut, reexpedition_fin = r.reexpedition_fin, remarque = r.remarque,
         boite_id = r.boite_id
       from jsonb_populate_record(null::tri.destinataires, v_actuel || v_patch) r

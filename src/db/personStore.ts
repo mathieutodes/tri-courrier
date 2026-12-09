@@ -4,6 +4,7 @@ import {
   addPerson,
   bulkAddPersons,
   bulkAddPersonsResolvingRues,
+  definirRfx,
   deleteAllPersons,
   deletePerson,
   deplacerOccupants,
@@ -16,6 +17,7 @@ import {
   type ResultatImport,
 } from './database';
 import { DataLayerError } from './errors';
+import type { OptionsFusion } from '../services/fusionImport';
 import { refreshRues } from './rueStore';
 import {
   chargerTournees,
@@ -188,6 +190,17 @@ export async function updatePersonSynced(tourneeId: string, person: Person): Pro
   await refreshPersons();
 }
 
+/**
+ * Statut RFX depuis l'écran résultat (facteur compris, sans mot de passe
+ * ADMIN) : enregistré sur ce téléphone immédiatement, même hors connexion,
+ * puis synchronisé ; le serveur n'accepte que la tournée autorisée.
+ */
+export async function definirRfxSynced(tourneeId: string, id: string, rfx: boolean): Promise<Person> {
+  const person = await definirRfx(tourneeId, id, rfx);
+  if (tourneeId === getTourneeActiveSnapshot()) await refreshPersons();
+  return person;
+}
+
 /** Fusion / détachement de boîtes : tous les occupants en une transaction. */
 export async function deplacerOccupantsSynced(tourneeId: string, d: DeplacementOccupants): Promise<void> {
   exigerTourneeActive(tourneeId);
@@ -233,8 +246,9 @@ export async function importerDansTourneeSynced(
   inputs: PersonInput[],
   ruesSupplementaires: string[] = [],
   onProgres?: (faits: number, total: number) => void,
+  options: OptionsFusion = {},
 ): Promise<ResultatImport> {
-  const resultat = await importerDansTournee(destination, inputs, ruesSupplementaires, onProgres);
+  const resultat = await importerDansTournee(destination, inputs, ruesSupplementaires, onProgres, options);
   if (resultat.tourneeCreee) await chargerTournees();
   if (resultat.tourneeId === getTourneeActiveSnapshot()) {
     await Promise.all([refreshPersons(), refreshRues()]);

@@ -99,12 +99,48 @@ export function validerEmplacement(saisie: { colonne: string; panneau: string; l
 }
 
 /**
- * Logement « RFX » (casse et espaces de bord indifférents) : indication qui
- * remplace tout l'emplacement dans l'AFFICHAGE des résultats de recherche
- * uniquement. Ne modifie jamais les données.
+ * Mention « RFX » saisie dans le LOGEMENT (valeur COMPLÈTE, casse et espaces
+ * indifférents ; « RFX2 », « RFX A » ne comptent pas). RFX est un STATUT
+ * indépendant (`Person.rfx`), jamais un numéro de logement : voir
+ * `extraireStatuts`.
  */
-export function estLogementRfx(logement: string | null | undefined): boolean {
-  return (logement ?? '').trim().toUpperCase() === 'RFX';
+export function estMentionRfx(valeur: unknown): boolean {
+  return typeof valeur === 'string' && valeur.trim().toUpperCase() === 'RFX';
+}
+
+/**
+ * Mention « FSD » saisie dans le PANNEAU (valeur complète, casse et espaces
+ * indifférents) : le destinataire fait l'objet d'une RÉEXPÉDITION. Jamais un
+ * véritable panneau : voir `extraireStatuts`.
+ */
+export function estMentionFsd(valeur: unknown): boolean {
+  return typeof valeur === 'string' && valeur.trim().toUpperCase() === 'FSD';
+}
+
+export interface ChampsStatuts {
+  panneau: Panneau | null;
+  logement: string | null;
+  rfx?: boolean;
+  reexpedition: boolean;
+}
+
+/**
+ * RÈGLE UNIQUE (imports, ancienne donnée, migration, serveur : voir
+ * 0012_statut_rfx.sql) : logement « RFX » -> statut RFX activé, logement
+ * vidé ; panneau « FSD » -> réexpédition activée (sans date), panneau vidé.
+ * Les autres informations sont conservées ; un statut déjà actif n'est
+ * jamais désactivé. `rfxDetecte` / `fsdDetecte` : une mention a été retirée.
+ */
+export function extraireStatuts<T extends ChampsStatuts>(p: T): T & { rfxDetecte: boolean; fsdDetecte: boolean } {
+  const rfxDetecte = estMentionRfx(p.logement);
+  const fsdDetecte = estMentionFsd(p.panneau);
+  return {
+    ...p,
+    ...(rfxDetecte ? { logement: null, rfx: true } : {}),
+    ...(fsdDetecte ? { panneau: null, reexpedition: true } : {}),
+    rfxDetecte,
+    fsdDetecte,
+  };
 }
 
 /** Aucune des trois informations n'est renseignée. */

@@ -40,6 +40,14 @@ export interface Person {
    */
   logement: string | null;
   /**
+   * Statut RFX, INDÉPENDANT de l'emplacement : activé, la carte d'emplacement
+   * n'affiche que « RFX » ; panneau, colonne et logement restent conservés et
+   * réapparaissent dès qu'il est désactivé. Présent UNIQUEMENT lorsqu'il est
+   * activé (`true`) : absent = désactivé (anciennes fiches et empreintes
+   * inchangées, voir `fromStored`).
+   */
+  rfx?: boolean;
+  /**
    * Destinataire ayant un ordre de réexpédition actif. `false` pour toutes
    * les fiches créées avant l'ajout de ce champ (voir `fromStored` dans
    * `src/db/database.ts` : lu défensivement avec `?? false`, jamais absent
@@ -84,6 +92,8 @@ export interface PersonInput {
   colonne: number | null;
   panneau: Panneau | null;
   logement: string | null;
+  /** Statut RFX (voir `Person.rfx`) : absent ou `false` = désactivé. */
+  rfx?: boolean;
   reexpedition: boolean;
   reexpeditionDebut?: string | null;
   reexpeditionFin?: string | null;

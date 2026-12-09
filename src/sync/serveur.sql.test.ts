@@ -1,5 +1,6 @@
 import { loadEnv } from 'vite';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import migration0012 from '../../supabase/migrations/0012_statut_rfx.sql?raw';
 import migration0011 from '../../supabase/migrations/0011_panneau_texte_libre.sql?raw';
 import migration0010 from '../../supabase/migrations/0010_anomalies.sql?raw';
 import migration0009 from '../../supabase/migrations/0009_panneau_alphabetique.sql?raw';
@@ -714,7 +715,7 @@ describe('Panneau en texte libre, logement indépendant', () => {
     ]);
     expect(r.map((x) => x.statut)).toEqual(['applique', 'applique', 'applique', 'applique', 'applique', 'applique', 'applique', 'refuse', 'refuse']);
     expect(r.slice(0, 7).map((x) => [x.ligne?.panneau, x.ligne?.logement])).toEqual([
-      [null, '314'], ['G', 'A12'], [2, null], [null, null], ['G214', 'RFX'], ['Côté cour n°2', 'G214'], ['02', null],
+      [null, '314'], ['G', 'A12'], [2, null], [null, null], ['G214', null], ['Côté cour n°2', 'G214'], ['02', null],
     ]);
   });
 
@@ -732,7 +733,8 @@ describe('Panneau en texte libre, logement indépendant', () => {
     await s.pg.exec(migration0011);
     expect(await photo()).toEqual(avant);
     const r = await lot(FACTEUR, [modifier('destinataires', destId(1), { colonne: null, panneau: 'G', logement: '9' }, { colonne: null, panneau: 'Gauche', logement: 'RFX' })]);
-    expect(r[0]).toMatchObject({ statut: 'applique', ligne: { panneau: 'Gauche', logement: 'RFX' } });
+    // « RFX » en logement : statut RFX (déclencheur 0012), jamais un logement.
+    expect(r[0]).toMatchObject({ statut: 'applique', ligne: { panneau: 'Gauche', logement: null, rfx: true } });
     expect((await s.admin(`select tri.ligne('destinataires', '${destId(2)}') ->> 'panneau' as p`))[0].p).toBe('3');
     expect((await s.admin(`select jsonb_typeof(tri.ligne('destinataires', '${destId(2)}') -> 'panneau') as t`))[0].t).toBe('number');
   });
@@ -753,6 +755,99 @@ describe('Panneau en texte libre, logement indépendant', () => {
     const r = await lot(FACTEUR, [modifier('destinataires', destId(1), { colonne: null, panneau: 76, logement: '9' }, { colonne: 4, panneau: 'D', logement: '9' })]);
     expect(r[0]).toMatchObject({ statut: 'applique', ligne: { colonne: 4, panneau: 'D', logement: '9' } });
     await expect(s.requeteClient(FACTEUR, `select tri.ligne('destinataires', '${destId(1)}')`)).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe('Statut RFX indépendant et mentions RFX / FSD (migration 0012)', () => {
+  const ligne = async (n: number) => (await s.admin(`select tri.ligne('destinataires', '${destId(n)}') as l`))[0].l as Record<string, unknown>;
+  // D'autres tests rejouent d'anciennes migrations (fonctions, contraintes) : 0011 et 0012 sont rejouables.
+  beforeEach(async () => {
+    await s.pg.exec(migration0011);
+    await s.pg.exec(migration0012);
+  });
+
+  it('création : « RFX » (logement) et « FSD » (panneau) deviennent des statuts ; RFX2 / RFX A inchangés', async () => {
+    await preparerBase();
+    await lot(FACTEUR, [
+      creerDest(destId(1), T1, { panneau: 'G2', logement: ' rfx ' }),
+      creerDest(destId(2), T1, { panneau: ' Fsd', colonne: 4, logement: '12' }),
+      creerDest(destId(3), T1, { logement: 'RFX2' }),
+      creerDest(destId(4), T1, { logement: 'RFX A', panneau: 'FSD2' }),
+      creerDest(destId(5), T1, { panneau: 'FSD', logement: 'RFX', rfx: false }),
+    ]);
+    expect(await ligne(1)).toMatchObject({ panneau: 'G2', logement: null, rfx: true, reexpedition: false });
+    expect(await ligne(2)).toMatchObject({ panneau: null, colonne: 4, logement: '12', rfx: false, reexpedition: true, reexpedition_debut: null, reexpedition_fin: null });
+    expect(await ligne(3)).toMatchObject({ logement: 'RFX2', rfx: false });
+    expect(await ligne(4)).toMatchObject({ logement: 'RFX A', panneau: 'FSD2', rfx: false, reexpedition: false });
+    expect(await ligne(5)).toMatchObject({ panneau: null, logement: null, rfx: true, reexpedition: true });
+  });
+
+  it('facteur : active / désactive RFX sans mot de passe ADMIN, emplacement conservé ; autre tournée refusée', async () => {
+    await preparerBase();
+    await lot(FACTEUR, [creerDest(destId(1), T1, { panneau: 'G2', colonne: 7, logement: '12' })]);
+    let [r] = await lot(FACTEUR, [modifier('destinataires', destId(1), { rfx: false }, { rfx: true })]);
+    expect(r).toMatchObject({ statut: 'applique', ligne: { rfx: true, panneau: 'G2', colonne: 7, logement: '12' } });
+    [r] = await lot(FACTEUR, [modifier('destinataires', destId(1), { rfx: true }, { rfx: false })]);
+    expect(r).toMatchObject({ statut: 'applique', ligne: { rfx: false, panneau: 'G2', colonne: 7, logement: '12' } });
+    await lot(TEL1, [creerDest(destId(2), T2)]);
+    [r] = await lot(FACTEUR, [modifier('destinataires', destId(2), { rfx: false }, { rfx: true })]);
+    expect(r.statut).not.toBe('applique');
+    expect((await ligne(2)).rfx).toBe(false);
+  });
+
+  it('téléphone à l’ancienne version (sans rfx) : ne réactive ni ne désactive jamais le statut', async () => {
+    await preparerBase();
+    await lot(TEL1, [creerDest(destId(1), T1, { panneau: 'G2', rfx: true })]);
+    await lot(TEL1, [modifier('destinataires', destId(1), { rfx: true }, { rfx: false })]);
+    // Ancienne donnée envoyée par un téléphone en retard : emplacement, remarque.
+    const [r] = await lot(TEL2, [
+      modifier('destinataires', destId(1), { colonne: 3, panneau: 'G2', logement: null }, { colonne: 5, panneau: 'G2', logement: null }),
+    ]);
+    expect(r.ligne).toMatchObject({ rfx: false, colonne: 5, panneau: 'G2' });
+    // Création par un ancien téléphone : rfx absent -> désactivé.
+    const ancien = creerDest(destId(2), T1);
+    delete (ancien.valeurs as Record<string, unknown>).rfx;
+    await lot(TEL2, [ancien]);
+    expect((await ligne(2)).rfx).toBe(false);
+  });
+
+  it('RFX et réexpédition : groupes indépendants, modifiables simultanément par deux téléphones', async () => {
+    await preparerBase();
+    await lot(TEL1, [creerDest(destId(1), T1)]);
+    await lot(TEL1, [modifier('destinataires', destId(1), { rfx: false }, { rfx: true })]);
+    const [r] = await lot(TEL2, [modifier('destinataires', destId(1), { reexpedition: false, reexpedition_debut: null, reexpedition_fin: null }, { reexpedition: true, reexpedition_debut: null, reexpedition_fin: null })]);
+    expect(r).toMatchObject({ statut: 'applique', ligne: { rfx: true, reexpedition: true } });
+  });
+
+  it('migration 0012 sur un serveur 0011 : sauvegarde, aucune fiche supprimée, dates conservées, rejouable', async () => {
+    await preparerBase();
+    await lot(TEL1, [creerDest(destId(9), T1, { panneau: 'G1', remarque: 'Témoin' })]);
+    // État d'avant 0012 : aucune règle RFX / FSD, aucune sauvegarde.
+    await s.pg.exec(`drop trigger destinataires_statuts on tri.destinataires;
+      drop table if exists tri.sauvegarde_0012_destinataires;`);
+    const inserer = (n: number, cols: string) =>
+      s.pg.exec(`insert into tri.destinataires (id, tournee_id, nom, adresse, seq ${cols.split('|')[0]}) values ('${destId(n)}', '${T1}', 'FICTIF${n}', '1 Rue Test', 0 ${cols.split('|')[1]})`);
+    await inserer(1, `, panneau, logement, colonne, remarque| , 'G2', ' Rfx ', 4, 'Garder'`);
+    await inserer(2, `, panneau, logement, reexpedition, reexpedition_debut, reexpedition_fin| , 'FSD', '12', false, '2020-01-01', '2020-02-01'`);
+    await inserer(3, `, logement| , 'RFX2'`);
+    const nb = async () => (await s.admin('select count(*)::int as n from tri.destinataires'))[0].n;
+    const avant = await nb();
+    await s.pg.exec(migration0012);
+    expect(await nb()).toBe(avant);
+    expect((await s.admin('select count(*)::int as n from tri.sauvegarde_0012_destinataires'))[0].n).toBe(avant);
+    expect(await ligne(1)).toMatchObject({ panneau: 'G2', logement: null, colonne: 4, remarque: 'Garder', rfx: true });
+    expect(await ligne(2)).toMatchObject({ panneau: null, logement: '12', reexpedition: true, reexpedition_debut: '2020-01-01', reexpedition_fin: '2020-02-01', rfx: false });
+    expect(await ligne(3)).toMatchObject({ logement: 'RFX2', rfx: false });
+    expect(await ligne(9)).toMatchObject({ panneau: 'G1', remarque: 'Témoin', rfx: false });
+    const photo = () => s.admin('select d::text from tri.destinataires d order by id');
+    const apres = await photo();
+    await s.pg.exec(migration0012);
+    expect(await photo()).toEqual(apres);
+    expect((await s.admin('select count(*)::int as n from tri.sauvegarde_0012_destinataires'))[0].n).toBe(avant);
+    // Après migration : création et modification transportent rfx.
+    const [r] = await lot(FACTEUR, [creerDest(destId(4), T1, { rfx: true, logement: '8' })]);
+    expect(r.ligne).toMatchObject({ rfx: true, logement: '8' });
+    await expect(s.requeteClient(FACTEUR, 'select * from tri.sauvegarde_0012_destinataires')).rejects.toThrow(/permission denied/);
   });
 });
 

@@ -17,6 +17,18 @@ export const DB_VERSION = 3;
 
 export const META_JOURNAL_MIGRATION_V3 = 'migration-v3';
 export const META_TOURNEE_ACTIVE = 'tournee-active';
+export const META_MIGRATION_STATUTS = 'migration-statuts-rfx-fsd';
+
+/** Journal de la migration des mentions RFX (logement) / FSD (panneau). */
+export interface JournalMigrationStatuts {
+  date: string;
+  /** Copie de sécurité complète faite AVANT la migration. */
+  copieId: string;
+  rfx: number;
+  fsd: number;
+  /** Réexpéditions activées par FSD mais dont la période est déjà terminée. */
+  expirees: { id: string; nom: string }[];
+}
 
 /**
  * Personne stockée. `tourneeId` est OBLIGATOIRE en v3. Les champs ajoutés
@@ -40,6 +52,8 @@ export interface StoredPerson
   numeroRue?: number | null;
   rueId?: string | null;
   logement?: string | null;
+  /** Statut RFX : présent uniquement lorsqu'il est activé. */
+  rfx?: boolean;
   reexpedition?: boolean;
   reexpeditionDebut?: unknown;
   reexpeditionFin?: unknown;
@@ -100,7 +114,7 @@ export interface TriCourrierDB extends DBSchema {
   /** Clés hors ligne : journal de migration, tournée active (préférence locale). */
   meta: {
     key: string;
-    value: JournalMigrationV3 | string;
+    value: JournalMigrationV3 | JournalMigrationStatuts | string;
   };
 }
 

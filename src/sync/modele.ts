@@ -32,6 +32,7 @@ export const CHAMPS: Record<TableSync, string[]> = {
     'colonne',
     'panneau',
     'logement',
+    'rfx',
     'reexpedition',
     'reexpedition_debut',
     'reexpedition_fin',
@@ -70,6 +71,9 @@ export const GROUPES: Record<TableSync, Record<string, string[]>> = {
     prenom: ['prenom'],
     adresse: ['adresse', 'numero_rue', 'rue_id'],
     localisation: ['colonne', 'panneau', 'logement'],
+    // Statut indépendant de l'emplacement, groupe à part : les téléphones à
+    // l'ancienne version ne l'envoient jamais, donc ne l'écrasent jamais.
+    rfx: ['rfx'],
     reexpedition: ['reexpedition', 'reexpedition_debut', 'reexpedition_fin'],
     remarque: ['remarque'],
     // Groupe à part : les téléphones à l'ancienne version ne l'écrasent jamais.
@@ -89,11 +93,19 @@ export function cle(table: TableSync, id: string): string {
 
 const CHAMPS_DATE_HEURE = new Set(['verifie_le', 'controle_complet_le']);
 
+/**
+ * Valeur comparable d'un champ. `rfx` : booléen strict — une ligne de base
+ * antérieure à ce champ (absent) vaut `false`, jamais une différence.
+ */
+function valeurChamp(ligne: Record<string, unknown>, c: string): unknown {
+  return c === 'rfx' ? ligne[c] === true : (ligne[c] ?? null);
+}
+
 export function donneesSync(table: TableSync, ligne: Record<string, unknown>): Ligne {
   const out: Record<string, unknown> = {};
   for (const c of CHAMPS[table]) {
     if (c === 'panneau') out[c] = normaliserPanneau(ligne[c]);
-    else out[c] = table === 'boites' && CHAMPS_DATE_HEURE.has(c) ? dateIso(ligne[c]) : (ligne[c] ?? null);
+    else out[c] = table === 'boites' && CHAMPS_DATE_HEURE.has(c) ? dateIso(ligne[c]) : valeurChamp(ligne, c);
   }
   return out as Ligne;
 }
@@ -104,7 +116,7 @@ export function egal(table: TableSync, a: Record<string, unknown>, b: Record<str
 
 export function valeursGroupe(ligne: Record<string, unknown>, champs: string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const c of champs) out[c] = ligne[c] ?? null;
+  for (const c of champs) out[c] = valeurChamp(ligne, c);
   return out;
 }
 
@@ -160,6 +172,7 @@ export function ligneDestinataire(p: Person & { tourneeId: string }): Ligne {
     colonne: p.colonne,
     panneau: p.panneau,
     logement: p.logement,
+    rfx: p.rfx === true,
     reexpedition: p.reexpedition,
     reexpedition_debut: p.reexpeditionDebut ?? null,
     reexpedition_fin: p.reexpeditionFin ?? null,
@@ -238,6 +251,7 @@ export function destinataireDepuisLigne(l: Record<string, unknown>): Person & { 
     colonne: (l.colonne as number | null) ?? null,
     panneau: normaliserPanneau(l.panneau),
     logement: (l.logement as string | null) ?? null,
+    ...(l.rfx === true ? { rfx: true } : {}),
     reexpedition: l.reexpedition === true,
     reexpeditionDebut: (l.reexpedition_debut as string | null) ?? null,
     reexpeditionFin: (l.reexpedition_fin as string | null) ?? null,

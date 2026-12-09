@@ -45,7 +45,6 @@ interface Rapport {
   destination: string;
   fichiers: number;
   fichiersIllisibles: number;
-  doublons: number;
   invalides: number;
 }
 
@@ -92,7 +91,7 @@ function LignesSignalees({ type, apercu }: { type: FichierImport['type']; apercu
           <span>
             {r.display.nom} {r.display.prenom} — {r.display.adresse}
           </span>
-          <span className="import-row-tag">{r.status === 'duplicate' ? 'doublon ignoré' : 'invalide'}</span>
+          <span className="import-row-tag">{r.status === 'duplicate' ? 'doublon fusionné' : 'invalide'}</span>
           {r.errors.length > 0 && <span className="import-row-errors">{r.errors.join(' ')}</span>}
         </div>
       ))}
@@ -105,6 +104,7 @@ function LignesSignalees({ type, apercu }: { type: FichierImport['type']; apercu
 function CompteRendu({ rapport, onTermine }: { rapport: Rapport; onTermine: () => void }) {
   const etat = useEtatControleur();
   const { resultat: r } = rapport;
+  const aEnvoyer = r.ids.length;
   const [envoyes, setEnvoyes] = useState(0);
   useEffect(() => {
     let annule = false;
@@ -130,23 +130,27 @@ function CompteRendu({ rapport, onTermine }: { rapport: Rapport; onTermine: () =
         <ul className="import-summary">
           <li>Fichiers traités : {rapport.fichiers}</li>
           {rapport.fichiersIllisibles > 0 && <li>Fichiers non importés (illisibles) : {rapport.fichiersIllisibles}</li>}
-          <li>Destinataires ajoutés : {r.count}</li>
-          <li>Doublons ignorés : {rapport.doublons}</li>
+          <li>Nouveaux destinataires : {r.count}</li>
+          <li>Fiches existantes enrichies : {r.enrichies}</li>
+          <li>Doublons fusionnés : {r.fusion.doublonsFusionnes}</li>
+          <li>Statuts RFX activés : {r.fusion.rfxActives}</li>
+          <li>Réexpéditions activées : {r.fusion.reexpeditionsActivees}</li>
+          {r.fusion.conflits.length > 0 && <li>Conflits à vérifier : {r.fusion.conflits.length}</li>}
           <li>Destinataires non importés (invalides) : {rapport.invalides}</li>
           <li>Nouvelles rues créées : {r.ruesCreated}</li>
         </ul>
         <div className="form-card card">
           <span className="form-card-title">Synchronisation</span>
-          <p className="etat-base-ligne">Enregistrés sur ce téléphone : {r.count}</p>
+          <p className="etat-base-ligne">Enregistrés sur ce téléphone : {aEnvoyer}</p>
           {etat.mode === 'local' ? (
             <p className="etat-base-ligne">Aucun serveur : données conservées sur ce téléphone uniquement.</p>
           ) : (
             <>
               <p className="etat-base-ligne">
-                Synchronisés avec le serveur : {envoyes} / {r.count}
+                Synchronisés avec le serveur : {envoyes} / {aEnvoyer}
               </p>
               <p className="hint" role="status">
-                {envoyes >= r.count
+                {envoyes >= aEnvoyer
                   ? 'Tous les destinataires importés sont sur le serveur.'
                   : `${LIBELLES[statutAffiche(etat)]} — l’envoi se poursuit automatiquement, vous pouvez quitter cet écran.`}
               </p>
@@ -175,6 +179,8 @@ export default function ImportView({ fichiersInitiaux, onAnnuler, onTermine }: P
   const [existants, setExistants] = useState<{ choix: string; persons: Person[] } | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState(false);
+  /** Réexpéditions expirées demandées à nouveau (FSD) : réactivées sans date si coché. */
+  const [reactiverExpirees, setReactiverExpirees] = useState(false);
   const [progres, setProgres] = useState<{ faits: number; total: number } | null>(null);
   const [rapport, setRapport] = useState<Rapport | null>(null);
   const ajoutRef = useRef<HTMLInputElement>(null);
@@ -220,8 +226,8 @@ export default function ImportView({ fichiersInitiaux, onAnnuler, onTermine }: P
     () =>
       aLire || existants?.choix !== choix
         ? null
-        : construireApercuGlobal(lus.map((s) => s.fichier as FichierImport), existants.persons),
-    [aLire, choix, existants, lus],
+        : construireApercuGlobal(lus.map((s) => s.fichier as FichierImport), existants.persons, { reactiverExpirees }),
+    [aLire, choix, existants, lus, reactiverExpirees],
   );
 
   function changerDestination(valeur: string) {
@@ -260,18 +266,19 @@ export default function ImportView({ fichiersInitiaux, onAnnuler, onTermine }: P
     setErreur(null);
     setProgres({ faits: 0, total: apercu.toImport.length });
     try {
+      // Toutes les lignes valides : la fusion est refaite sur les données du moment.
       const resultat = await importerDansTourneeSynced(
         destination,
-        apercu.toImport,
+        apercu.lignesValides,
         apercu.ruesSupplementaires,
         (faits, total) => setProgres({ faits, total }),
+        { reactiverExpirees },
       );
       setRapport({
         resultat,
         destination: nomDestination,
         fichiers: lus.length,
         fichiersIllisibles: selection.length - lus.length,
-        doublons: apercu.duplicateCount + resultat.doublonsIgnores,
         invalides: apercu.invalidCount,
       });
       // Envoi immédiat, même si la destination n'est pas la tournée affichée.
@@ -287,7 +294,8 @@ export default function ImportView({ fichiersInitiaux, onAnnuler, onTermine }: P
   if (rapport) return <CompteRendu rapport={rapport} onTermine={onTermine} />;
 
   const nb = apercu?.toImport.length ?? 0;
-  const peutImporter = nb > 0 && !erreurNom && !busy;
+  const nbEnrichies = apercu?.fusion.enrichissements.length ?? 0;
+  const peutImporter = nb + nbEnrichies > 0 && !erreurNom && !busy;
 
   return (
     <div className="screen">
@@ -329,8 +337,8 @@ export default function ImportView({ fichiersInitiaux, onAnnuler, onTermine }: P
             </label>
           )}
           <span className="field-hint">
-            Ajout uniquement : aucune donnée existante n’est remplacée, les autres tournées ne sont
-            pas modifiées.
+            Les doublons (même nom, prénom et adresse) sont fusionnés : une fiche existante est
+            seulement complétée, jamais effacée. Les autres tournées ne sont pas modifiées.
           </span>
         </div>
 
@@ -359,15 +367,51 @@ export default function ImportView({ fichiersInitiaux, onAnnuler, onTermine }: P
             <li>Fichiers sélectionnés : {selection.length}</li>
             <li>Adresses différentes : {apercu.nbAdresses}</li>
             <li>Destinataires détectés : {apercu.total}</li>
-            <li>Destinataires valides : {apercu.validCount}</li>
+            <li>Nouveaux destinataires : {nb}</li>
             <li>
-              Doublons dans « {nomDestination || '…'} »{lus.length > 1 ? ' ou entre fichiers' : ''} : {apercu.duplicateCount}
+              Doublons fusionnés dans « {nomDestination || '…'} »{lus.length > 1 ? ' ou entre fichiers' : ''} : {apercu.duplicateCount}
             </li>
+            <li>Fiches existantes enrichies : {nbEnrichies}</li>
+            <li>Statuts RFX activés : {apercu.fusion.rfxActives}</li>
+            <li>Réexpéditions activées : {apercu.fusion.reexpeditionsActivees}</li>
             <li>Destinataires invalides : {apercu.invalidCount}</li>
+            {apercu.fusion.conflits.length > 0 && <li>Conflits à vérifier : {apercu.fusion.conflits.length}</li>}
             {apercu.ruesSupplementaires.length > 0 && (
               <li>Rues fournies par les fichiers : {apercu.ruesSupplementaires.length}</li>
             )}
           </ul>
+        )}
+
+        {apercu && (apercu.fusion.conflits.length > 0 || apercu.fusion.reexpeditionsExpirees > 0) && (
+          <div className="form-card card" role="group" aria-label="Conflits à vérifier">
+            <span className="form-card-title">Conflits à vérifier</span>
+            <p className="hint">Aucune valeur n’est choisie au hasard : la fiche existante est conservée, ou le champ reste à préciser.</p>
+            {apercu.fusion.reexpeditionsExpirees > 0 && (
+              <label className="checkbox-row checkbox-row-neutral">
+                <input
+                  type="checkbox"
+                  checked={reactiverExpirees}
+                  disabled={busy}
+                  onChange={(e) => setReactiverExpirees(e.target.checked)}
+                />
+                <span>
+                  Réactiver les réexpéditions expirées demandées par l’import ({apercu.fusion.reexpeditionsExpirees}) —
+                  sans date, aucune date n’est inventée
+                </span>
+              </label>
+            )}
+            <div className="import-rows">
+              {apercu.fusion.conflits.slice(0, LIGNES_AFFICHEES).map((c, i) => (
+                <div key={i} className="import-row import-row-invalid">
+                  <span>{c.destinataire}</span>
+                  <span className="import-row-errors">{c.detail}</span>
+                </div>
+              ))}
+              {apercu.fusion.conflits.length > LIGNES_AFFICHEES && (
+                <p className="hint">… et {apercu.fusion.conflits.length - LIGNES_AFFICHEES} autres.</p>
+              )}
+            </div>
+          </div>
         )}
 
         <div className="form-card card">
@@ -383,7 +427,7 @@ export default function ImportView({ fichiersInitiaux, onAnnuler, onTermine }: P
                     {LIBELLES_TYPE[s.fichier.type]}
                     {s.fichier.tourneeOrigine ? ` (tournée d’origine « ${s.fichier.tourneeOrigine} »)` : ''} ·{' '}
                     {pluriel(s.fichier.lignes.length, 'destinataire')}
-                    {a && a.duplicateCount > 0 ? ` · ${pluriel(a.duplicateCount, 'doublon')}` : ''}
+                    {a && a.duplicateCount > 0 ? ` · ${pluriel(a.duplicateCount, 'doublon')} fusionné${a.duplicateCount > 1 ? 's' : ''}` : ''}
                     {a && a.invalidCount > 0 ? ` · ${pluriel(a.invalidCount, 'invalide')}` : ''}
                   </span>
                 )}
@@ -425,7 +469,7 @@ export default function ImportView({ fichiersInitiaux, onAnnuler, onTermine }: P
             onClick={() => (selection.length > 1 ? setConfirmation(true) : void importer())}
             disabled={!peutImporter}
           >
-            IMPORTER LES DESTINATAIRES ({apercu ? nb : '…'})
+            IMPORTER LES DESTINATAIRES ({apercu ? `${nb}${nbEnrichies > 0 ? ` + ${nbEnrichies} enrichi${nbEnrichies > 1 ? 's' : ''}` : ''}` : '…'})
           </button>
         </div>
       </div>
@@ -434,11 +478,12 @@ export default function ImportView({ fichiersInitiaux, onAnnuler, onTermine }: P
         <div className="modal-backdrop" onClick={() => setConfirmation(false)}>
           <div className="modal" role="dialog" aria-label="Confirmer l’import" onClick={(e) => e.stopPropagation()}>
             <p className="modal-text">
-              Importer {pluriel(nb, 'destinataire')} dans « {nomDestination} » ?
+              Importer {nb} nouveau{nb > 1 ? 'x' : ''} destinataire{nb > 1 ? 's' : ''}
+              {nbEnrichies > 0 ? ` et compléter ${nbEnrichies} fiche${nbEnrichies > 1 ? 's' : ''} existante${nbEnrichies > 1 ? 's' : ''}` : ''} dans « {nomDestination} » ?
             </p>
             <p className="hint">
-              {pluriel(lus.length, 'fichier')}, une seule opération : tout est ajouté, ou rien. Aucune fiche existante n’est
-              remplacée.
+              {pluriel(lus.length, 'fichier')}, une seule opération : tout est enregistré, ou rien. Les fiches existantes
+              sont seulement complétées, jamais effacées.
             </p>
             <div className="form-actions">
               <button type="button" className="btn btn-secondary" onClick={() => setConfirmation(false)}>

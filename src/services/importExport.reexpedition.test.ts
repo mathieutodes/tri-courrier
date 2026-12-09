@@ -141,9 +141,9 @@ describe('Export CSV / JSON — dates de réexpédition', () => {
 
   it('CSV : dates au format JJ/MM/AAAA, cellules vides sans période', () => {
     const lines = personsToCSV(persons).trim().split('\r\n');
-    expect(lines[1]).toBe('DUPONT,Jean,12 Rue Victor Hugo,,5,,oui,01/01/2027,30/06/2027,');
-    expect(lines[2]).toBe('MARTIN,,12 Rue Victor Hugo,,5,,oui,,,');
-    expect(lines[3]).toBe('LEROY,,12 Rue Victor Hugo,,5,,,,,');
+    expect(lines[1]).toBe('DUPONT,Jean,12 Rue Victor Hugo,,5,,,oui,01/01/2027,30/06/2027,');
+    expect(lines[2]).toBe('MARTIN,,12 Rue Victor Hugo,,5,,,oui,,,');
+    expect(lines[3]).toBe('LEROY,,12 Rue Victor Hugo,,5,,,,,,');
   });
 
   it('JSON : dates ISO AAAA-MM-JJ, null sans période (jamais absentes)', () => {

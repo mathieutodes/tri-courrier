@@ -153,7 +153,7 @@ describe('SearchPage — croix d’effacement', () => {
 });
 
 describe('SearchPage — RFX dans les résultats unique et multiples', () => {
-  const rfx: Person = { ...DUPONT, id: 'p2', prenom: 'Léa', panneau: 'G1', colonne: 4, logement: ' rfx ' };
+  const rfx: Person = { ...DUPONT, id: 'p2', prenom: 'Léa', panneau: 'G1', colonne: 4, logement: '12', rfx: true };
   const classique: Person = { ...DUPONT, id: 'p3', prenom: 'Marc', panneau: 'D2', colonne: null, logement: 'G214' };
 
   it('résultat unique : seule la mention RFX dans la carte d’emplacement', async () => {

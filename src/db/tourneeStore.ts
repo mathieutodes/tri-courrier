@@ -15,6 +15,7 @@ import {
 } from './database';
 import { DataLayerError } from './errors';
 import { restaurerBoites } from './boiteStore';
+import { migrerStatuts } from '../services/migrationStatuts';
 
 /**
  * Store des tournées et de la tournée ACTIVE.
@@ -243,6 +244,8 @@ export async function restaurerSauvegarde(donnees: DonneesCompletes): Promise<vo
     await restaurerSurBaseVierge(donnees);
     // Boîtes aux lettres (identifiants conservés, comme les destinataires).
     await restaurerBoites(donnees.boites ?? []);
+    // Ancienne sauvegarde : mentions RFX / FSD converties en statuts.
+    await migrerStatuts().catch(() => {});
   } finally {
     await chargerTournees().catch(() => {});
     if (etat.activeId) await setTourneeActiveId(etat.activeId).catch(() => {});
@@ -270,6 +273,7 @@ export async function restaurerACoteSynced(
       rueId: b.rueId === null ? null : (correspondances.idRue.get(b.rueId) ?? null),
     })),
   );
+  await migrerStatuts().catch(() => {});
   await chargerTournees();
   return resultat;
 }

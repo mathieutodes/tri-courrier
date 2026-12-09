@@ -27,9 +27,10 @@ const memeValeur = (a: unknown, b: unknown) => {
 function empreinte(table: TableSync, v: Record<string, unknown>): string {
   const champs =
     table === 'destinataires'
-      ? ['adresse', 'nom', 'prenom', 'panneau', 'colonne', 'logement', 'remarque', 'reexpedition', 'reexpedition_debut', 'reexpedition_fin']
+      ? ['adresse', 'nom', 'prenom', 'panneau', 'colonne', 'logement', 'rfx', 'remarque', 'reexpedition', 'reexpedition_debut', 'reexpedition_fin']
       : ['nom'];
-  return JSON.stringify([table, ...champs.map((c) => normalizeText(texte(v[c])))]);
+  // `rfx` absent (ligne antérieure à ce champ) = désactivé.
+  return JSON.stringify([table, ...champs.map((c) => normalizeText(c === 'rfx' ? (v[c] === true ? 'oui' : '') : texte(v[c])))]);
 }
 
 export function classerAnomalies(conflits: ConflitLocal[], base: Record<string, EntreeBase>): AnomalieClassee[] {

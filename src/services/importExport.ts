@@ -4,9 +4,9 @@ import type { Rue } from '../types/rue';
 import type { Tournee } from '../types/tournee';
 import { getPersons } from '../db/database';
 import { normalizeText } from '../utils/normalizeText';
-import { cleDoublon } from '../utils/doublons';
 import { parseColonne, parsePanneau, validatePerson } from '../utils/validation';
 import { formatCivilDateFr, normalizeStoredCivilDate } from '../utils/reexpedition';
+import { fusionnerImport, type OptionsFusion, type ResultatFusion } from './fusionImport';
 
 /**
  * Nouveau format exporté. L'import reste compatible avec l'ancien ordre
@@ -25,7 +25,7 @@ import { formatCivilDateFr, normalizeStoredCivilDate } from '../utils/reexpediti
  * Une ancienne version de l'app ignore simplement ces colonnes inconnues.
  */
 export const CSV_HEADER =
-  'nom,prenom,adresse,panneau,colonne,logement,reexpedition,reexpedition_debut,reexpedition_fin,remarque';
+  'nom,prenom,adresse,panneau,colonne,logement,rfx,reexpedition,reexpedition_debut,reexpedition_fin,remarque';
 
 /** Format JSON d'export d'UNE tournée (V2). */
 export const FORMAT_JSON_TOURNEE = 'tri-courrier-tournee';
@@ -47,6 +47,7 @@ const FIELDS = [
   'panneau',
   'logement',
   'emplacement',
+  'rfx',
   'reexpedition',
   'reexpedition_debut',
   'reexpedition_fin',
@@ -69,6 +70,8 @@ export interface ImportRow {
     logement: string;
     /** Colonne facultative : emplacement sans champ désigné. */
     emplacement?: string;
+    /** Colonne facultative : statut RFX (oui / true / 1). */
+    rfx?: string;
     reexpedition: string;
     reexpeditionDebut: string;
     reexpeditionFin: string;
@@ -87,9 +90,14 @@ export interface ImportPreview {
   validCount: number;
   invalidCount: number;
   duplicateCount: number;
+  /** Nouveaux destinataires (après fusion des doublons). */
   toImport: PersonInput[];
+  /** Toutes les lignes valides, dans l'ordre (refusionnées à la confirmation). */
+  lignesValides: PersonInput[];
   /** Rues fournies par un export JSON (y compris sans destinataire). */
   ruesSupplementaires: string[];
+  /** Fusion (fichier seul : voir `construireApercu`). */
+  fusion?: ResultatFusion;
 }
 
 /** Ligne d'import, sous forme de cellules texte (CSV ou JSON converti). */
@@ -156,6 +164,7 @@ function lignesCSV(text: string): LigneBrute[] {
         panneau: get('panneau'),
         logement: get('logement'),
         emplacement: get('emplacement') || undefined,
+        rfx: get('rfx'),
         // Colonne absente d'un ancien CSV : chaîne vide -> `false` / `null`.
         reexpedition: get('reexpedition'),
         reexpeditionDebut: getAlias('reexpedition_debut', 'reexpeditiondebut'),
@@ -186,6 +195,10 @@ function ligneJSON(entree: unknown): LigneBrute {
     erreursForme.push(`${libelle} : valeur inattendue.`);
     return '';
   };
+  const rfx = o.rfx === true ? 'oui' : typeof o.rfx === 'string' ? o.rfx : '';
+  if (o.rfx !== undefined && o.rfx !== null && typeof o.rfx !== 'boolean' && typeof o.rfx !== 'string') {
+    erreursForme.push('RFX : valeur inattendue.');
+  }
   const v = o.reexpedition;
   let reexpedition = '';
   if (v === true) reexpedition = 'oui';
@@ -200,6 +213,7 @@ function ligneJSON(entree: unknown): LigneBrute {
       panneau: texte('panneau', 'Panneau'),
       logement: texte('logement', 'Logement'),
       emplacement: texte('emplacement', 'Emplacement') || undefined,
+      rfx,
       reexpedition,
       reexpeditionDebut: texte('reexpeditionDebut', 'Début de réexpédition'),
       reexpeditionFin: texte('reexpeditionFin', 'Fin de réexpédition'),
@@ -281,6 +295,7 @@ async function lignesXLSX(donnees: ArrayBuffer): Promise<LigneBrute[]> {
           panneau: get('panneau'),
           logement: get('logement'),
           emplacement: get('emplacement') || undefined,
+          rfx: get('rfx'),
           reexpedition: get('reexpedition'),
           reexpeditionDebut: get('reexpedition_debut', 'reexpeditiondebut'),
           reexpeditionFin: get('reexpedition_fin', 'reexpeditionfin'),
@@ -382,11 +397,12 @@ export async function lireFichierImport(file: File): Promise<FichierImport> {
 /**
  * Aperçu d'import pour une DESTINATION : `existants` = destinataires de la
  * tournée de destination UNIQUEMENT (vide pour une nouvelle tournée). Les
- * doublons sont recherchés dans cette tournée et au sein du fichier. Pur :
- * rien n'est lu ni écrit.
+ * doublons (dans cette tournée et au sein du fichier) sont FUSIONNÉS (voir
+ * `fusionnerImport`). Pur : rien n'est lu ni écrit.
  */
-export function construireApercu(fichier: FichierImport, existants: Person[]): ImportPreview {
-  return apercuFichier(fichier, new Set(existants.map((p) => cleDoublon(p.nom, p.prenom, p.adresse))));
+export function construireApercu(fichier: FichierImport, existants: Person[], options: OptionsFusion = {}): ImportPreview {
+  const global = construireApercuGlobal([fichier], existants, options);
+  return { ...global.parFichier[0], toImport: global.toImport, fusion: global.fusion };
 }
 
 export interface ApercuGlobal {
@@ -395,40 +411,62 @@ export interface ApercuGlobal {
   total: number;
   validCount: number;
   invalidCount: number;
+  /** Lignes fusionnées (dans une autre ligne ou une fiche existante). */
   duplicateCount: number;
   nbAdresses: number;
+  /** Nouveaux destinataires. */
   toImport: PersonInput[];
+  /** Toutes les lignes valides (refusionnées dans la transaction d'import). */
+  lignesValides: PersonInput[];
   ruesSupplementaires: string[];
+  fusion: ResultatFusion;
 }
 
 /**
- * Aperçu d'un import de PLUSIEURS fichiers vers une même destination : mêmes
- * règles que pour un seul, les doublons étant aussi recherchés d'un fichier à
- * l'autre (le premier rencontré est gardé). L'emplacement n'intervient jamais.
+ * Aperçu d'un import de PLUSIEURS fichiers vers une même destination : les
+ * lignes d'un même destinataire sont fusionnées, dans un fichier, d'un
+ * fichier à l'autre et avec la fiche existante — quel que soit l'ordre.
  */
-export function construireApercuGlobal(fichiers: FichierImport[], existants: Person[]): ApercuGlobal {
-  const vus = new Set(existants.map((p) => cleDoublon(p.nom, p.prenom, p.adresse)));
-  const parFichier = fichiers.map((f) => apercuFichier(f, vus));
-  const somme = (c: 'total' | 'validCount' | 'invalidCount' | 'duplicateCount') =>
-    parFichier.reduce((n, a) => n + a[c], 0);
+export function construireApercuGlobal(
+  fichiers: FichierImport[],
+  existants: Person[],
+  options: OptionsFusion = {},
+): ApercuGlobal {
+  const parFichier = fichiers.map(validerFichier);
+  const lignesValides = parFichier.flatMap((a) => a.lignesValides);
+  const fusion = fusionnerImport(lignesValides, existants, options);
+  // Lignes fusionnées : marquées « duplicate » (aucune n'est perdue).
+  let i = 0;
+  for (const a of parFichier) {
+    for (const row of a.rows) {
+      if (row.status !== 'valid') continue;
+      if (!fusion.lignesRetenues.has(i)) row.status = 'duplicate';
+      i++;
+    }
+    a.validCount = a.rows.filter((r) => r.status === 'valid').length;
+    a.duplicateCount = a.rows.filter((r) => r.status === 'duplicate').length;
+    a.toImport = a.rows.filter((r) => r.status === 'valid').map((r) => r.value as PersonInput);
+  }
+  const somme = (c: 'total' | 'invalidCount') => parFichier.reduce((n, a) => n + a[c], 0);
   const adresses = new Set(parFichier.flatMap((a) => a.rows.map((r) => normalizeText(r.display.adresse))));
   adresses.delete('');
   return {
     parFichier,
     total: somme('total'),
-    validCount: somme('validCount'),
+    validCount: lignesValides.length - fusion.doublonsFusionnes,
     invalidCount: somme('invalidCount'),
-    duplicateCount: somme('duplicateCount'),
+    duplicateCount: fusion.doublonsFusionnes,
     nbAdresses: adresses.size,
-    toImport: parFichier.flatMap((a) => a.toImport),
+    toImport: fusion.nouveaux,
+    lignesValides,
     ruesSupplementaires: parFichier.flatMap((a) => a.ruesSupplementaires),
+    fusion,
   };
 }
 
-/** `seen` : clés déjà présentes (destination, fichiers précédents), complété au passage. */
-function apercuFichier(fichier: FichierImport, seen: Set<string>): ImportPreview {
+/** Validation des lignes d'un fichier (sans recherche de doublons). */
+function validerFichier(fichier: FichierImport): ImportPreview {
   const rows: ImportRow[] = [];
-  const toImport: PersonInput[] = [];
 
   fichier.lignes.forEach(({ display, erreursForme, ligneSource }, index) => {
     // Excel : ligne réelle de la feuille. CSV : +1 en-tête, +1 pour un index humain. JSON : numéro d’entrée.
@@ -441,6 +479,7 @@ function apercuFichier(fichier: FichierImport, seen: Set<string>): ImportPreview
       panneau: display.panneau,
       logement: display.logement,
       emplacement: display.emplacement,
+      rfx: display.rfx,
       reexpedition: display.reexpedition,
       reexpeditionDebut: display.reexpeditionDebut,
       reexpeditionFin: display.reexpeditionFin,
@@ -453,24 +492,19 @@ function apercuFichier(fichier: FichierImport, seen: Set<string>): ImportPreview
     }
     // `numeroRue` / `rueId` restent à `null` : leur résolution (rues de la
     // tournée de destination) se fait uniquement à la confirmation.
-    const key = cleDoublon(result.value.nom, result.value.prenom, result.value.adresse);
-    if (seen.has(key)) {
-      rows.push({ line, status: 'duplicate', errors: [], display, value: result.value });
-      return;
-    }
-    seen.add(key);
-    toImport.push(result.value);
     rows.push({ line, status: 'valid', errors: [], display, value: result.value });
   });
 
+  const lignesValides = rows.filter((r) => r.status === 'valid').map((r) => r.value as PersonInput);
   return {
     type: fichier.type,
     rows,
     total: rows.length,
-    validCount: rows.filter((r) => r.status === 'valid').length,
+    validCount: lignesValides.length,
     invalidCount: rows.filter((r) => r.status === 'invalid').length,
-    duplicateCount: rows.filter((r) => r.status === 'duplicate').length,
-    toImport,
+    duplicateCount: 0,
+    toImport: lignesValides,
+    lignesValides,
     ruesSupplementaires: fichier.ruesSupplementaires,
   };
 }
@@ -507,6 +541,7 @@ export function tourneeToJSON(tournee: Tournee, rues: Rue[], persons: Person[], 
         colonne: p.colonne,
         panneau: p.panneau,
         logement: p.logement,
+        rfx: p.rfx === true,
         reexpedition: p.reexpedition,
         reexpeditionDebut: normalizeStoredCivilDate(p.reexpeditionDebut),
         reexpeditionFin: normalizeStoredCivilDate(p.reexpeditionFin),
@@ -557,6 +592,7 @@ export function personsToCSV(persons: Person[]): string {
         p.panneau === null ? '' : String(p.panneau),
         p.colonne === null ? '' : String(p.colonne),
         csvCell(p.logement ?? ''),
+        p.rfx === true ? 'oui' : '',
         p.reexpedition ? 'oui' : '',
         formatCivilDateFr(p.reexpeditionDebut),
         formatCivilDateFr(p.reexpeditionFin),
@@ -576,6 +612,7 @@ export function personsToJSON(persons: Person[]): string {
     colonne: p.colonne,
     panneau: p.panneau,
     logement: p.logement,
+    rfx: p.rfx === true,
     reexpedition: p.reexpedition,
     // V2 : ISO AAAA-MM-JJ (format machine, identique à une colonne Postgres
     // `date`), `null` si aucune période.

@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { navigateToEditPerson } from '../App';
 import type { Person } from '../types/person';
-import { estLogementRfx } from '../utils/emplacement';
+import { definirRfxSynced } from '../db/personStore';
+import { messageErreur } from '../db/messages';
 import { formatReexpeditionPeriode, isReexpeditionActive } from '../utils/reexpedition';
 import { useToday } from '../utils/useToday';
 import {
@@ -101,10 +102,36 @@ export default function SearchResultView({ person, onNewSearch, depuisListe }: P
     },
   ].filter((f) => f !== false);
 
-  // RFX (logement) : indication qui REMPLACE tout l'emplacement à l'écran —
-  // seule mention de la carte jaune, prioritaire sur panneau et colonne.
-  // Purement visuel : la fiche n'est jamais modifiée.
-  const rfx = estLogementRfx(person.logement);
+  // Statut RFX (indépendant de l'emplacement) : activé, il REMPLACE tout
+  // l'emplacement dans la carte jaune ; panneau, colonne et logement sont
+  // seulement masqués, jamais modifiés, et réapparaissent dès sa
+  // désactivation. Bascule immédiate à l'écran, enregistrée sur ce téléphone
+  // (hors connexion comprise) puis synchronisée.
+  const [rfx, setRfx] = useState(person.rfx === true);
+  const [rfxErreur, setRfxErreur] = useState<string | null>(null);
+  /** Écritures RFX en cours : une fiche reçue entre-temps ne fait pas « sauter » la case. */
+  const [ecrituresRfx, setEcrituresRfx] = useState(0);
+  const rfxFiche = person.rfx === true;
+  const [rfxPrecedent, setRfxPrecedent] = useState({ id: person.id, rfx: rfxFiche });
+  if (rfxPrecedent.id !== person.id || rfxPrecedent.rfx !== rfxFiche) {
+    // Fiche reçue à jour (synchronisation, autre écran) : elle fait foi.
+    setRfxPrecedent({ id: person.id, rfx: rfxFiche });
+    if (ecrituresRfx === 0) setRfx(rfxFiche);
+  }
+
+  async function basculerRfx(valeur: boolean) {
+    setRfx(valeur);
+    setRfxErreur(null);
+    setEcrituresRfx((n) => n + 1);
+    try {
+      await definirRfxSynced(person.tourneeId ?? '', person.id, valeur);
+    } catch (e) {
+      setRfx(!valeur);
+      setRfxErreur(`${messageErreur(e)} RFX n’a pas été modifié.`);
+    } finally {
+      setEcrituresRfx((n) => n - 1);
+    }
+  }
 
   // Avec colonne : `--card-accent` est explicitement fixé au bleu iOS (voir
   // `COLONNE_ACCENT` en tête de fichier). Sans colonne (cas PANNEAU +
@@ -203,6 +230,19 @@ export default function SearchResultView({ person, onNewSearch, depuisListe }: P
           </div>
         </div>
       )}
+
+      {/* Case RFX : HORS de la carte jaune, modifiable directement. */}
+      <div className="result-rfx-toggle result-card-shell card">
+        <label className="checkbox-row checkbox-row-neutral">
+          <input type="checkbox" checked={rfx} onChange={(e) => void basculerRfx(e.target.checked)} />
+          <span>RFX</span>
+        </label>
+        {rfxErreur && (
+          <span className="field-error" role="alert">
+            {rfxErreur}
+          </span>
+        )}
+      </div>
 
       {person.remarque !== null && person.remarque.trim() !== '' && (
         <div className="remarque-block result-card-shell card card-hero">

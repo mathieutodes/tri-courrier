@@ -2,7 +2,9 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 import App from './App';
+import { refreshPersons } from './db/personStore';
 import { reprendreOperationBoites } from './services/controle';
+import { migrerStatuts } from './services/migrationStatuts';
 import { demarrerSynchronisation } from './sync/controleur';
 
 function afficher(): void {
@@ -23,4 +25,8 @@ void demarrerSynchronisation()
   .finally(() => {
     afficher();
     void reprendreOperationBoites();
+    // Anciennes mentions RFX / FSD de ce téléphone -> statuts (rejouable).
+    void migrerStatuts()
+      .then((journal) => (journal ? refreshPersons() : undefined))
+      .catch(() => {});
   });
