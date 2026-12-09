@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { navigateToEditPerson } from '../App';
 import type { Person } from '../types/person';
+import { estLogementRfx } from '../utils/emplacement';
 import { formatReexpeditionPeriode, isReexpeditionActive } from '../utils/reexpedition';
 import { useToday } from '../utils/useToday';
 import {
@@ -82,16 +83,28 @@ export default function SearchResultView({ person, onNewSearch, depuisListe }: P
     person.logement !== null && person.logement !== undefined && person.logement.trim() !== '';
 
   // Chaque information présente est affichée, indépendamment des autres.
+  // Valeur longue (« Côté cour », « Bâtiment B ») : taille réduite et retour
+  // à la ligne autorisé — jamais tronquée.
+  const longue = (v: string) => (v.length > 6 ? ' rfig-num-long' : '');
   const figures = [
     hasPanneau && {
       libelle: 'PANNEAU',
       valeur: String(person.panneau),
-      classe: ` rfig-num-neutral${String(person.panneau).length > 3 ? ' rfig-num-logement' : ''}`,
+      classe: ` rfig-num-neutral${String(person.panneau).length > 3 ? ' rfig-num-logement' : ''}${longue(String(person.panneau))}`,
     },
     hasColonne && { libelle: 'COLONNE', valeur: String(person.colonne), classe: '' },
     // Le logement est une chaîne libre (ex. "8407", "A12") : taille réduite dédiée.
-    hasLogement && { libelle: 'LOGEMENT', valeur: person.logement as string, classe: ' rfig-num-logement' },
+    hasLogement && {
+      libelle: 'LOGEMENT',
+      valeur: person.logement as string,
+      classe: ` rfig-num-logement${longue(person.logement as string)}`,
+    },
   ].filter((f) => f !== false);
+
+  // RFX (logement) : indication qui REMPLACE tout l'emplacement à l'écran —
+  // seule mention de la carte jaune, prioritaire sur panneau et colonne.
+  // Purement visuel : la fiche n'est jamais modifiée.
+  const rfx = estLogementRfx(person.logement);
 
   // Avec colonne : `--card-accent` est explicitement fixé au bleu iOS (voir
   // `COLONNE_ACCENT` en tête de fichier). Sans colonne (cas PANNEAU +
@@ -163,27 +176,33 @@ export default function SearchResultView({ person, onNewSearch, depuisListe }: P
           HORIZONTALE généreuse : pastille icône à gauche, grands chiffres à
           droite — la hauteur ne varie (quasiment) pas selon 1 ou 2
           informations affichées (voir CSS : pas de mode "solo" distinct). */}
-      <div className="result-card result-card-shell card card-hero" style={cardStyle}>
-        <span className="avatar avatar-blue avatar-lg result-card-icon" aria-hidden="true">
-          <MailboxIcon size={26} />
-        </span>
-        <div className={`result-card-figures${figures.length === 3 ? ' result-card-figures-3' : ''}`}>
-          {figures.length === 0 && (
-            <div className="rfig">
-              <span className="rfig-label">EMPLACEMENT NON RENSEIGNÉ</span>
-            </div>
-          )}
-          {figures.map((f, i) => (
-            <Fragment key={f.libelle}>
-              {i > 0 && <div className="rfig-divider" aria-hidden="true" />}
-              <div className="rfig">
-                <span className="rfig-label">{f.libelle}</span>
-                <span className={`rfig-num${f.classe}`}>{f.valeur}</span>
-              </div>
-            </Fragment>
-          ))}
+      {rfx ? (
+        <div className="result-card result-card-rfx result-card-shell card card-hero" role="status" aria-label="Emplacement : RFX">
+          <span className="rfx-mention">RFX</span>
         </div>
-      </div>
+      ) : (
+        <div className="result-card result-card-shell card card-hero" style={cardStyle}>
+          <span className="avatar avatar-blue avatar-lg result-card-icon" aria-hidden="true">
+            <MailboxIcon size={26} />
+          </span>
+          <div className={`result-card-figures${figures.length === 3 ? ' result-card-figures-3' : ''}`}>
+            {figures.length === 0 && (
+              <div className="rfig">
+                <span className="rfig-label">EMPLACEMENT NON RENSEIGNÉ</span>
+              </div>
+            )}
+            {figures.map((f, i) => (
+              <Fragment key={f.libelle}>
+                {i > 0 && <div className="rfig-divider" aria-hidden="true" />}
+                <div className="rfig">
+                  <span className="rfig-label">{f.libelle}</span>
+                  <span className={`rfig-num${f.classe}`}>{f.valeur}</span>
+                </div>
+              </Fragment>
+            ))}
+          </div>
+        </div>
+      )}
 
       {person.remarque !== null && person.remarque.trim() !== '' && (
         <div className="remarque-block result-card-shell card card-hero">

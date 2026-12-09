@@ -4,8 +4,8 @@ import { canonicalJSON, empreinte } from '../db/integrity';
 import type { Boite, EtatBoite } from '../types/boite';
 import { empreinteDonnees, trierDonnees as trier } from '../db/empreintes';
 import { LONGUEUR_MAX_NOM_TOURNEE } from '../types/tournee';
-import { MAX_COLONNE, MIN_COLONNE, type Panneau } from '../types/person';
-import { estPanneauValide } from '../utils/emplacement';
+import { MAX_COLONNE, MIN_COLONNE } from '../types/person';
+import { estPanneauValide, normaliserPanneau } from '../utils/emplacement';
 import { cleanStored, normalizeText } from '../utils/normalizeText';
 import { cleDoublon } from '../utils/doublons';
 import { isValidCivilDate } from '../utils/reexpedition';
@@ -254,7 +254,7 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
       numeroRue: p.numeroRue as number | null,
       rueId,
       colonne: p.colonne as number | null,
-      panneau: p.panneau as Panneau | null,
+      panneau: normaliserPanneau(p.panneau),
       logement: p.logement as string | null,
       reexpedition: p.reexpedition as boolean,
       reexpeditionDebut: debut,
@@ -304,7 +304,7 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
       adresse: b.adresse as string,
       numeroRue: b.numeroRue as number | null,
       rueId,
-      panneau: b.panneau as Panneau | null,
+      panneau: normaliserPanneau(b.panneau),
       colonne: b.colonne as number | null,
       logement: b.logement as string | null,
       etat: b.etat as EtatBoite,

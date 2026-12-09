@@ -422,3 +422,43 @@ describe('SearchResultView', () => {
     });
   });
 });
+
+describe('SearchResultView — panneau en texte libre et RFX', () => {
+  it('panneaux alphabétiques, alphanumériques et personnalisés affichés intégralement', () => {
+    for (const panneau of ['G', 'G1', 'D2', 'G214', 'Gauche', 'Côté cour bâtiment B']) {
+      const { container, unmount } = render(<SearchResultView person={person({ panneau, colonne: 3, logement: 'A12' })} onNewSearch={() => {}} />);
+      expect(screen.getByText(panneau)).not.toBeNull();
+      expect(screen.getByText('PANNEAU')).not.toBeNull();
+      expect(container.querySelector('.rfx-mention')).toBeNull();
+      unmount();
+    }
+  });
+
+  it.each(['RFX', 'rfx', 'Rfx', '  RFX  '])('logement « %s » : seule la mention RFX dans la carte jaune', (logement) => {
+    const { container } = render(
+      <SearchResultView person={person({ logement, panneau: 'G1', colonne: 7, reexpedition: true, remarque: 'Boîte cassée' })} onNewSearch={() => {}} />,
+    );
+    const carte = container.querySelector('.result-card') as HTMLElement;
+    expect(carte.textContent).toBe('RFX');
+    expect(carte.querySelector('.rfx-mention')?.textContent).toBe('RFX');
+    for (const masque of ['PANNEAU', 'COLONNE', 'LOGEMENT', 'EMPLACEMENT NON RENSEIGNÉ', 'G1', '7']) {
+      expect(screen.queryByText(masque)).toBeNull();
+    }
+    // Le reste de la fiche est inchangé.
+    expect(screen.getByText('12 Rue Victor Hugo')).not.toBeNull();
+    expect(screen.getByText('RÉEXPÉDITION')).not.toBeNull();
+    expect(screen.getByText('Boîte cassée')).not.toBeNull();
+    expect(screen.getByText('APPORTER UNE PRÉCISION')).not.toBeNull();
+  });
+
+  it('valeur seulement proche de RFX : affichage normal du logement', () => {
+    for (const logement of ['RFX2', 'R FX', 'RFX A', 'G214']) {
+      const { container, unmount } = render(<SearchResultView person={person({ logement })} onNewSearch={() => {}} />);
+      expect(container.querySelector('.rfx-mention')).toBeNull();
+      expect(screen.getByText('LOGEMENT')).not.toBeNull();
+      expect(screen.getByText(logement)).not.toBeNull();
+      unmount();
+    }
+  });
+});
+

@@ -151,3 +151,33 @@ describe('SearchPage — croix d’effacement', () => {
     expect(searchInput().value).toBe('');
   });
 });
+
+describe('SearchPage — RFX dans les résultats unique et multiples', () => {
+  const rfx: Person = { ...DUPONT, id: 'p2', prenom: 'Léa', panneau: 'G1', colonne: 4, logement: ' rfx ' };
+  const classique: Person = { ...DUPONT, id: 'p3', prenom: 'Marc', panneau: 'D2', colonne: null, logement: 'G214' };
+
+  it('résultat unique : seule la mention RFX dans la carte d’emplacement', async () => {
+    mocks.searchByNom.mockResolvedValue([rfx]);
+    const { container } = render(<SearchPage />);
+    fireEvent.change(searchInput(), { target: { value: 'DUPONT' } });
+    fireEvent.click(screen.getByRole('button', { name: 'RECHERCHER' }));
+    await screen.findByText('DUPONT Léa');
+    expect(container.querySelector('.result-card')?.textContent).toBe('RFX');
+  });
+
+  it('résultats multiples : RFX pour la fiche RFX, emplacement classique pour l’autre', async () => {
+    mocks.searchByNom.mockResolvedValue([rfx, classique]);
+    const { container } = render(<SearchPage />);
+    fireEvent.change(searchInput(), { target: { value: 'DUPONT' } });
+    fireEvent.click(screen.getByRole('button', { name: 'RECHERCHER' }));
+    fireEvent.click(await screen.findByText('DUPONT Léa'));
+    await waitFor(() => expect(container.querySelector('.result-card')?.textContent).toBe('RFX'));
+    fireEvent.click(screen.getByRole('button', { name: /Recherche|Destinataires/ }));
+    fireEvent.change(searchInput(), { target: { value: 'DUPONT' } });
+    fireEvent.click(screen.getByRole('button', { name: 'RECHERCHER' }));
+    fireEvent.click(await screen.findByText('DUPONT Marc'));
+    await screen.findByText('G214');
+    expect(screen.getByText('D2')).not.toBeNull();
+    expect(container.querySelector('.rfx-mention')).toBeNull();
+  });
+});

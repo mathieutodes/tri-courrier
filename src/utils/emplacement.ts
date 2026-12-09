@@ -6,8 +6,10 @@ import { cleanStored, normalizeText } from './normalizeText';
  * d'adresse, boîtes, sauvegardes, synchronisation) :
  *  - panneau, colonne et logement : tous facultatifs et indépendants ; toutes
  *    les combinaisons sont valides, y compris les trois champs vides ;
- *  - seule une valeur RENSEIGNÉE est contrôlée : colonne de 1 à 16, panneau
- *    en chiffres ou en lettres (G, D, M…), logement libre (zéros conservés).
+ *  - seule une valeur RENSEIGNÉE est contrôlée : colonne de 1 à 16 ; panneau
+ *    et logement en TEXTE LIBRE (1, G, G1, Gauche, « Côté cour »…), conservés
+ *    tels quels (seuls les espaces superflus sont retirés) ; protections
+ *    techniques uniquement : longueur maximale, pas de caractère de contrôle.
  * Les données déjà enregistrées ne sont jamais réinterprétées.
  * Côté serveur : contraintes équivalentes dans 0001_tri_courrier.sql.
  */
@@ -23,7 +25,8 @@ export interface Emplacement extends EmplacementSaisi {
 }
 
 export const ERREUR_COLONNE = `La colonne doit être un nombre entier compris entre ${MIN_COLONNE} et ${MAX_COLONNE} (ou rester vide).`;
-export const ERREUR_PANNEAU = 'Le panneau doit être un nombre (1, 2…) ou des lettres (G, D, M…).';
+export const MAX_PANNEAU = 50;
+export const ERREUR_PANNEAU = `Le panneau ne peut pas dépasser ${MAX_PANNEAU} caractères.`;
 
 /** Colonne : entier compris entre 1 et 16. `null` si invalide (ou vide). */
 export function parseColonne(raw: string): number | null {
@@ -33,20 +36,26 @@ export function parseColonne(raw: string): number | null {
   return n >= MIN_COLONNE && n <= MAX_COLONNE ? n : null;
 }
 
-/** Forme unique d'un panneau, sans interprétation : entier >= 1 ou 1 à 10 lettres majuscules. */
+// eslint-disable-next-line no-control-regex
+const CONTROLE = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Forme unique d'un panneau, SANS interprétation : un entier écrit sans zéro
+ * initial (« 2 ») est le nombre 2 (compatibilité avec les anciennes données
+ * numériques) ; tout autre texte est conservé tel quel (« 02 », « G1 »,
+ * « Gauche »). `null` si techniquement inacceptable.
+ */
 function formePanneau(texte: string): Panneau | null {
-  if (/^0*[1-9]\d{0,9}$/.test(texte)) return Number(texte);
-  return /^[A-Za-z]{1,10}$/.test(texte) ? texte.toUpperCase() : null;
+  if (texte === '' || texte.length > MAX_PANNEAU || CONTROLE.test(texte)) return null;
+  return /^[1-9]\d{0,14}$/.test(texte) ? Number(texte) : texte;
 }
 
-const PANNEAUX_NOMMES: Record<string, string> = { GAUCHE: 'G', DROITE: 'D', MILIEU: 'M' };
-
-/** Panneau SAISI ou importé : facultatif ; Gauche, Droite, Milieu -> G, D, M. */
+/** Panneau SAISI ou importé : texte libre facultatif, conservé tel quel. */
 export function parsePanneau(raw: string): { ok: boolean; value: Panneau | null } {
-  const texte = raw.trim();
+  const texte = cleanStored(raw ?? '');
   if (texte === '') return { ok: true, value: null };
   const forme = formePanneau(texte);
-  return { ok: forme !== null, value: typeof forme === 'string' ? (PANNEAUX_NOMMES[forme] ?? forme) : forme };
+  return { ok: forme !== null, value: forme };
 }
 
 /**
@@ -58,15 +67,20 @@ export function parseLogement(raw: string): string | null {
   return trimmed === '' ? null : trimmed;
 }
 
-/** Panneau déjà enregistré ou reçu : forme unique (« 2 » et 2 sont identiques) ; jamais effacé. */
+/** Panneau déjà enregistré ou reçu : forme unique (« 2 » et 2 sont identiques) ; jamais effacé ni modifié. */
 export function normaliserPanneau(v: unknown): Panneau | null {
   if (v === null || v === undefined || v === '') return null;
-  return formePanneau(String(v).trim()) ?? (v as Panneau);
+  if (typeof v === 'number') return v;
+  const texte = String(v).trim();
+  if (texte === '') return null;
+  return /^[1-9]\d{0,14}$/.test(texte) ? Number(texte) : texte;
 }
 
 /** Valeur acceptable dans une sauvegarde (`null` compris). */
 export function estPanneauValide(v: unknown): boolean {
-  return v === null || ((typeof v === 'number' || typeof v === 'string') && formePanneau(String(v)) === v);
+  if (v === null) return true;
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 1;
+  return typeof v === 'string' && formePanneau(v.trim()) !== null;
 }
 
 export function validerEmplacement(saisie: { colonne: string; panneau: string; logement: string }): {
@@ -84,12 +98,24 @@ export function validerEmplacement(saisie: { colonne: string; panneau: string; l
   };
 }
 
+/**
+ * Logement « RFX » (casse et espaces de bord indifférents) : indication qui
+ * remplace tout l'emplacement dans l'AFFICHAGE des résultats de recherche
+ * uniquement. Ne modifie jamais les données.
+ */
+export function estLogementRfx(logement: string | null | undefined): boolean {
+  return (logement ?? '').trim().toUpperCase() === 'RFX';
+}
+
 /** Aucune des trois informations n'est renseignée. */
 export function emplacementVide(e: EmplacementSaisi): boolean {
   return (e.panneau ?? null) === null && (e.colonne ?? null) === null && !e.logement?.trim();
 }
 
 type ChampsTexte = { colonne: string; panneau: string; logement: string };
+
+/** Ancienne règle, réservée aux éléments SANS champ désigné : Gauche -> G, etc. */
+const PANNEAUX_NOMMES = new Map([['G', 'G'], ['D', 'D'], ['M', 'M'], ['GAUCHE', 'G'], ['DROITE', 'D'], ['MILIEU', 'M']]);
 
 /** Un élément sans champ désigné : `null` si sa destination est ambiguë (jamais devinée). */
 function interpreterElement(element: string): [keyof ChampsTexte, string] | null {
@@ -101,7 +127,8 @@ function interpreterElement(element: string): [keyof ChampsTexte, string] | null
     if (libelle.startsWith('col')) return parseColonne(valeur) !== null ? ['colonne', valeur] : null;
     return ['logement', valeur];
   }
-  if (/^(g|d|m|gauche|droite|milieu)$/i.test(element)) return ['panneau', element];
+  const nommeSansChamp = PANNEAUX_NOMMES.get(element.toUpperCase());
+  if (nommeSansChamp) return ['panneau', nommeSansChamp];
   // Référence alphanumérique (G214, A12, 12B) : logement, jamais découpée.
   if (/^(?=.*\d)(?=.*[a-z])[a-z\d]{2,20}$/i.test(element)) return ['logement', element];
   return null;

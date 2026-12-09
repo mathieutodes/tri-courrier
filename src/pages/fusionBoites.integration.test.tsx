@@ -152,10 +152,10 @@ describe('FUSIONNER AVEC', () => {
     await waitFor(async () => expect((await fiches()).a1).toMatchObject({ prenom: 'Zoé', colonne: null, panneau: 2, logement: 'B7' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await ouvrir();
-    fireEvent.change(screen.getByLabelText('Panneau'), { target: { value: 'g' } });
+    fireEvent.change(screen.getByLabelText('Panneau'), { target: { value: 'G1' } });
     fireEvent.click(bouton('ENREGISTRER'));
-    await waitFor(async () => expect((await fiches()).a1).toMatchObject({ colonne: null, panneau: 'G', logement: 'B7' }));
-    await waitFor(async () => expect((await lireBoites(T))[0]).toMatchObject({ colonne: null, panneau: 'G', logement: 'B7', etat: 'modifie' }));
+    await waitFor(async () => expect((await fiches()).a1).toMatchObject({ colonne: null, panneau: 'G1', logement: 'B7' }));
+    await waitFor(async () => expect((await lireBoites(T))[0]).toMatchObject({ colonne: null, panneau: 'G1', logement: 'B7', etat: 'modifie' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await ouvrir();
     for (const champ of ['Panneau', 'Logement']) fireEvent.change(screen.getByLabelText(champ), { target: { value: '' } });

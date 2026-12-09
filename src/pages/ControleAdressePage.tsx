@@ -23,7 +23,7 @@ import {
 } from '../services/controle';
 import { dateFr } from '../services/exportListes';
 import type { Person } from '../types/person';
-import { emplacementVide, validerEmplacement } from '../utils/emplacement';
+import { MAX_PANNEAU, emplacementVide, validerEmplacement } from '../utils/emplacement';
 import { BackIcon, ExportIcon, PlusIcon } from '../components/icons';
 
 function emplacementTexte(v: EmplacementSaisi): string {
@@ -414,8 +414,10 @@ function ChampsEmplacement({
           <span className="field-label">{{ panneau: 'Panneau', colonne: 'Colonne', logement: 'Logement' }[champ]}</span>
           <input
             className="input"
-            inputMode={champ === 'colonne' ? 'numeric' : undefined}
-            autoCapitalize={champ === 'panneau' ? 'characters' : undefined}
+            type="text"
+            inputMode={champ === 'colonne' ? 'numeric' : 'text'}
+            autoCapitalize={champ === 'panneau' ? 'off' : undefined}
+            maxLength={champ === 'panneau' ? MAX_PANNEAU : undefined}
             value={valeur[champ]}
             onChange={(e) => onChange({ ...valeur, [champ]: e.target.value })}
           />
@@ -640,7 +642,7 @@ function EditionBoite({
       <div className="emplacement-champs">
         <label className="field">
           <span className="field-label">Panneau</span>
-          <input className="input" autoCapitalize="characters" value={panneau} onChange={(e) => setPanneau(e.target.value)} />
+          <input className="input" type="text" inputMode="text" autoCapitalize="off" autoCorrect="off" maxLength={MAX_PANNEAU} value={panneau} onChange={(e) => setPanneau(e.target.value)} />
         </label>
         <label className="field">
           <span className="field-label">Colonne</span>

@@ -1,5 +1,6 @@
 import { loadEnv } from 'vite';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import migration0011 from '../../supabase/migrations/0011_panneau_texte_libre.sql?raw';
 import migration0010 from '../../supabase/migrations/0010_anomalies.sql?raw';
 import migration0009 from '../../supabase/migrations/0009_panneau_alphabetique.sql?raw';
 import migration0008 from '../../supabase/migrations/0008_fusion_boites.sql?raw';
@@ -697,7 +698,7 @@ describe('Fusion de boîtes aux lettres', () => {
   });
 });
 
-describe('Panneau numérique ou alphabétique, logement indépendant', () => {
+describe('Panneau en texte libre, logement indépendant', () => {
   it('valeurs acceptées et refusées ; nombre transmis comme nombre', async () => {
     await preparerBase();
     const r = await lot(FACTEUR, [
@@ -705,11 +706,35 @@ describe('Panneau numérique ou alphabétique, logement indépendant', () => {
       creerDest(destId(2), T1, { panneau: 'G', logement: 'A12' }),
       creerDest(destId(3), T1, { panneau: 2 }),
       creerDest(destId(6), T1, { colonne: null, panneau: null, logement: null }),
-      creerDest(destId(4), T1, { panneau: '0' }),
-      creerDest(destId(5), T1, { panneau: 'g-2' }),
+      creerDest(destId(4), T1, { panneau: 'G214', logement: 'RFX' }),
+      creerDest(destId(5), T1, { panneau: 'Côté cour n°2', logement: 'G214' }),
+      creerDest(destId(7), T1, { panneau: '02' }),
+      creerDest(destId(8), T1, { panneau: 'x'.repeat(51) }),
+      creerDest(destId(9), T1, { panneau: 'G\n1' }),
     ]);
-    expect(r.map((x) => x.statut)).toEqual(['applique', 'applique', 'applique', 'applique', 'refuse', 'refuse']);
-    expect(r.slice(0, 3).map((x) => [x.ligne?.panneau, x.ligne?.logement])).toEqual([[null, '314'], ['G', 'A12'], [2, null]]);
+    expect(r.map((x) => x.statut)).toEqual(['applique', 'applique', 'applique', 'applique', 'applique', 'applique', 'applique', 'refuse', 'refuse']);
+    expect(r.slice(0, 7).map((x) => [x.ligne?.panneau, x.ligne?.logement])).toEqual([
+      [null, '314'], ['G', 'A12'], [2, null], [null, null], ['G214', 'RFX'], ['Côté cour n°2', 'G214'], ['02', null],
+    ]);
+  });
+
+  it('migration 0011 sur un serveur 0009 : rejouable, aucune valeur ni version modifiée, texte libre accepté', async () => {
+    await preparerBase();
+    await lot(FACTEUR, [creerDest(destId(1), T1, { panneau: 'G', colonne: null, logement: '9' }), creerDest(destId(2), T1, { panneau: 3 })]);
+    for (const t of ['destinataires', 'boites']) {
+      await s.pg.exec(`alter table tri.${t} drop constraint ${t}_panneau_check;
+        alter table tri.${t} add constraint ${t}_panneau_check check (panneau is null or panneau ~ '^([1-9][0-9]{0,9}|[A-Z]{1,10})$');`);
+    }
+    await expect(s.pg.exec(`update tri.destinataires set panneau = 'G1' where id = '${destId(1)}'`)).rejects.toThrow(/panneau_check/);
+    const photo = () => s.admin('select d::text from tri.destinataires d order by id');
+    const avant = await photo();
+    await s.pg.exec(migration0011);
+    await s.pg.exec(migration0011);
+    expect(await photo()).toEqual(avant);
+    const r = await lot(FACTEUR, [modifier('destinataires', destId(1), { colonne: null, panneau: 'G', logement: '9' }, { colonne: null, panneau: 'Gauche', logement: 'RFX' })]);
+    expect(r[0]).toMatchObject({ statut: 'applique', ligne: { panneau: 'Gauche', logement: 'RFX' } });
+    expect((await s.admin(`select tri.ligne('destinataires', '${destId(2)}') ->> 'panneau' as p`))[0].p).toBe('3');
+    expect((await s.admin(`select jsonb_typeof(tri.ligne('destinataires', '${destId(2)}') -> 'panneau') as t`))[0].t).toBe('number');
   });
 
   it('migration 0009 sur un serveur ancien (entiers) : rejouable, aucune valeur ni version modifiée', async () => {

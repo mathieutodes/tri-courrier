@@ -9,7 +9,7 @@ import {
   validatePerson,
   validatePersonForm,
 } from './validation';
-import { normaliserPanneau } from './emplacement';
+import { estPanneauValide, normaliserPanneau } from './emplacement';
 import type { Rue } from '../types/rue';
 
 describe('parseColonne', () => {
@@ -41,17 +41,21 @@ describe('parsePanneau', () => {
     expect(parsePanneau('2')).toEqual({ ok: true, value: 2 });
   });
 
-  it('accepte des lettres (G, D, M…), mises en majuscules ; « 2 » reste un nombre', () => {
-    expect(parsePanneau(' g ')).toEqual({ ok: true, value: 'G' });
-    expect(parsePanneau('02')).toEqual({ ok: true, value: 2 });
-    expect([normaliserPanneau('2'), normaliserPanneau(2), normaliserPanneau('D'), normaliserPanneau(null)]).toEqual([2, 2, 'D', null]);
+  it('texte libre conservé tel quel : chiffres, lettres, alphanumérique, mots, désignations', () => {
+    for (const v of ['G', 'D', 'M', 'g', 'G1', 'D2', 'M3', 'A12', 'G214', 'Gauche', 'Droite', 'Milieu', 'Côté cour', 'Bât. B / n°2', '0', '-1', '1.5', '02']) {
+      expect(parsePanneau(v)).toEqual({ ok: true, value: v });
+    }
+    expect(parsePanneau('  Côté   cour ')).toEqual({ ok: true, value: 'Côté cour' });
+    expect([parsePanneau('1'), parsePanneau('3')]).toEqual([{ ok: true, value: 1 }, { ok: true, value: 3 }]);
+    expect([normaliserPanneau('2'), normaliserPanneau(2), normaliserPanneau('D'), normaliserPanneau('02'), normaliserPanneau(null)]).toEqual([2, 2, 'D', '02', null]);
   });
 
-  it('refuse 0, négatif, non entier ou mélange', () => {
-    expect(parsePanneau('G2').ok).toBe(false);
-    expect(parsePanneau('0').ok).toBe(false);
-    expect(parsePanneau('-1').ok).toBe(false);
-    expect(parsePanneau('1.5').ok).toBe(false);
+  it('protections techniques seulement : longueur maximale, caractères de contrôle', () => {
+    expect(parsePanneau('x'.repeat(50)).ok).toBe(true);
+    expect(parsePanneau('x'.repeat(51)).ok).toBe(false);
+    expect(parsePanneau('G\u00001').ok).toBe(false);
+    expect([estPanneauValide('Gauche'), estPanneauValide('G1'), estPanneauValide(2), estPanneauValide(null)]).toEqual([true, true, true, true]);
+    expect([estPanneauValide(''), estPanneauValide(0), estPanneauValide('x'.repeat(51))]).toEqual([false, false, false]);
   });
 });
 
@@ -258,13 +262,14 @@ describe('validatePersonForm (numéro + rue + emplacement)', () => {
   it('3. colonne + logement sans panneau : valide, même règle que l’import', () => {
     const r = validatePersonForm({ ...base, panneau: '', logement: '  A 12  ' }, rues);
     expect(r.value).toMatchObject({ colonne: 5, panneau: null, logement: 'A 12' });
-    expect(validatePersonForm({ ...base, panneau: 'm', logement: '8' }, rues).value).toMatchObject({ colonne: 5, panneau: 'M', logement: '8' });
+    expect(validatePersonForm({ ...base, panneau: 'm', logement: '8' }, rues).value).toMatchObject({ colonne: 5, panneau: 'm', logement: '8' });
+    expect(validatePersonForm({ ...base, panneau: 'G214', logement: 'G214' }, rues).value).toMatchObject({ panneau: 'G214', logement: 'G214' });
   });
 
-  it('4. emplacement entièrement vide : valide ; Gauche -> G ; valeur fausse signalée', () => {
+  it('4. emplacement entièrement vide : valide ; Gauche saisi dans Panneau reste Gauche', () => {
     const r = validatePersonForm({ ...base, colonne: '', panneau: '', logement: '' }, rues);
     expect(r.value).toMatchObject({ colonne: null, panneau: null, logement: null });
-    expect(validatePersonForm({ ...base, panneau: 'Gauche' }, rues).value?.panneau).toBe('G');
+    expect(validatePersonForm({ ...base, panneau: 'Gauche' }, rues).value?.panneau).toBe('Gauche');
     // Déjà enregistré : jamais réinterprété.
     expect(normaliserPanneau('GAUCHE')).toBe('GAUCHE');
   });

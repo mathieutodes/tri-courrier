@@ -163,8 +163,8 @@ create table tri.boites (
   adresse text not null check (length(btrim(adresse)) between 1 and 300),
   numero_rue integer check (numero_rue is null or numero_rue >= 1),
   rue_id uuid,
-  -- Nombre ou lettres (G, D, M…). Colonne et logement : aucune dépendance.
-  panneau text check (panneau is null or panneau ~ '^([1-9][0-9]{0,9}|[A-Z]{1,10})$'),
+  -- Texte libre (1, G, G1, Gauche…). Colonne et logement : aucune dépendance.
+  panneau text check (panneau is null or (char_length(panneau) between 1 and 50 and panneau !~ '[[:cntrl:]]')),
   colonne integer check (colonne is null or colonne between 1 and 16),
   logement text check (logement is null or length(logement) <= 50),
   etat text not null default 'a-verifier' check (etat in ('a-verifier', 'confirme', 'modifie')),
@@ -194,8 +194,8 @@ create table tri.destinataires (
   numero_rue integer check (numero_rue is null or numero_rue >= 1),
   rue_id uuid,
   colonne integer check (colonne is null or colonne between 1 and 16),
-  -- Nombre ou lettres (G, D, M…). Colonne et logement : aucune dépendance.
-  panneau text check (panneau is null or panneau ~ '^([1-9][0-9]{0,9}|[A-Z]{1,10})$'),
+  -- Texte libre (1, G, G1, Gauche…). Colonne et logement : aucune dépendance.
+  panneau text check (panneau is null or (char_length(panneau) between 1 and 50 and panneau !~ '[[:cntrl:]]')),
   logement text check (logement is null or length(logement) <= 50),
   reexpedition boolean not null default false,
   reexpedition_debut date,
@@ -871,8 +871,9 @@ begin
       'version', v -> 'version', 'seq', v -> 'seq', 'supprime', true
     );
   end if;
-  -- Panneau numérique transmis comme un nombre (versions précédentes comprises).
-  if v ->> 'panneau' ~ '^[0-9]+$' then
+  -- Panneau entier SANS zéro initial transmis comme un nombre (anciennes
+  -- versions) ; tout autre texte (« 02 », « G1 », « Gauche ») tel quel.
+  if v ->> 'panneau' ~ '^[1-9][0-9]{0,14}$' then
     v := jsonb_set(v, '{panneau}', to_jsonb((v ->> 'panneau')::bigint));
   end if;
   return (v - 'supprime_le') || jsonb_build_object('supprime', false);

@@ -1,6 +1,7 @@
 /**
- * Panneau : nombre (1, 2…) ou lettres majuscules (G, D, M…). Toujours
- * facultatif. Forme unique garantie par `normaliserPanneau`.
+ * Panneau : texte libre facultatif (1, G, G1, Gauche, « Côté cour »…).
+ * Un entier sans zéro initial reste un nombre (compatibilité avec les
+ * anciennes données). Forme unique garantie par `normaliserPanneau`.
  */
 export type Panneau = number | string;
 

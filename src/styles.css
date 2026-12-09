@@ -1181,6 +1181,16 @@ body {
   white-space: nowrap;
 }
 
+/* Panneau ou logement LONG (« Côté cour », « Bâtiment B ») : jamais tronqué ni
+   débordant — taille réduite, retour à la ligne autorisé, centré. */
+.rfig-num.rfig-num-long {
+  font-size: clamp(1.35rem, 6.4vw, 2rem);
+  line-height: 1.1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
 /* PANNEAU + COLONNE + LOGEMENT ensemble : même carte, valeurs resserrées. */
 .result-card-figures-3 {
   gap: clamp(5px, 2vw, var(--s-4));
@@ -1196,6 +1206,23 @@ body {
 
 .result-card-figures-3 .rfig-num-logement {
   font-size: clamp(1.2rem, 6.2vw, 2rem);
+}
+
+/* RFX : seule mention de la carte jaune d'emplacement, très grande, noire,
+   centrée horizontalement et verticalement (ni pictogramme ni libellé). */
+.result-card-rfx {
+  justify-content: center;
+  padding: 18px var(--s-4);
+}
+
+.rfx-mention {
+  font-size: clamp(5rem, 30vw, 8rem);
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-align: center;
+  color: var(--couleur-emplacement);
 }
 
 /* Séparation verticale TRÈS discrète entre PANNEAU et COLONNE/LOGEMENT :

@@ -4,6 +4,7 @@ import { buildAddressOptions } from '../utils/addressFilter';
 import type { Rue } from '../types/rue';
 import type { Tournee } from '../types/tournee';
 import { decomposeAdresse } from '../utils/adresse';
+import { MAX_PANNEAU } from '../utils/emplacement';
 import DateField from './DateField';
 import {
   formatCivilDateFr,
@@ -403,9 +404,11 @@ export default function PersonForm({
           <input
             className="input"
             type="text"
-            autoCapitalize="characters"
+            inputMode="text"
+            autoCapitalize="off"
             autoCorrect="off"
-            placeholder="ex. 2, G, D, M"
+            maxLength={MAX_PANNEAU}
+            placeholder="ex. 2, G, G1, Gauche"
             value={fields.panneau}
             onChange={(e) => set('panneau', e.target.value)}
           />
