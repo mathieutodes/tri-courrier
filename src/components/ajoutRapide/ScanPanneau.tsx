@@ -7,16 +7,14 @@ import {
   type DonneesNom,
   type Emplacement,
 } from '../../ajoutRapide/modele';
-import { analyserPhoto, type EtatAnalyse } from '../../ajoutRapide/ocr/analyse';
-import { marquerDoublons, nettoyerTexte, SEUIL_CONFIANCE, type Candidat } from '../../ajoutRapide/ocr/analyseNoms';
+import { interpreterLigne, marquerDoublons, nettoyerTexte, SEUIL_CONFIANCE, type Candidat } from '../../ajoutRapide/ocr/analyseNoms';
+import { analyserHybride, relireEtiquette, type Controle, type EtatHybride, type ModeAnalyse, type MoteurUtilise } from '../../ajoutRapide/ocr/hybride';
+import type { Existant } from '../../ajoutRapide/ocr/lectures';
 import { ameliorer, chargerPhoto, liberer, orienter, REGLAGES_INITIAUX, type Recadrage, type Reglages } from '../../ajoutRapide/ocr/image';
-import {
-  AnalyseAnnulee,
-  etatRessourcesOcr,
-  SessionOcr,
-  telechargerRessourcesOcr,
-  type EtatRessources,
-} from '../../ajoutRapide/ocr/moteur';
+import { AnalyseAnnulee, etatRessourcesOcr, telechargerRessourcesOcr, type EtatRessources } from '../../ajoutRapide/ocr/moteur';
+import { paddleDisponible, ReservePaddle, tailleTelechargement, telechargerPaddle, telephoneModeste } from '../../ajoutRapide/ocr/paddle';
+import { usePersons } from '../../db/personStore';
+import { cleAdresse } from '../../services/controle';
 import { AppareilPhotoIcon, ImageIcon, PlusIcon, RotationIcon } from '../icons';
 
 interface Props {
@@ -33,11 +31,20 @@ type Phase =
   | { kind: 'cible' }
   | { kind: 'chargement' }
   | { kind: 'preparation' }
-  | { kind: 'analyse'; etat: EtatAnalyse | null; moteur: boolean }
-  | { kind: 'verification'; duree: number }
+  | { kind: 'analyse'; etat: EtatHybride | null }
+  | { kind: 'verification'; duree: number; moteur: MoteurUtilise; avis: string[] }
   | { kind: 'erreur'; message: string };
 
 const ECART_MIN = 0.03;
+
+/** Reconnaissance avancée présente sur le téléphone, et taille réelle de son téléchargement. */
+async function majAvancee(): Promise<{ disponible: boolean; taille: number | null }> {
+  const modele = telephoneModeste() ? 'tiny' : 'small';
+  const [disponible, taille] = await Promise.all([paddleDisponible(modele), tailleTelechargement(modele)]);
+  return { disponible, taille };
+}
+
+const mo = (octets: number) => `${Math.round(octets / 1e6)} Mo`;
 
 function bornes(n: number): number[] {
   return Array.from({ length: Math.max(0, n - 1) }, (_, i) => (i + 1) / n);
@@ -66,14 +73,31 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
   const [telechargement, setTelechargement] = useState<number | null>(null);
   const [alerte, setAlerte] = useState<string | null>(null);
   const [enLigne, setEnLigne] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
+  const [mode, setMode] = useState<ModeAnalyse>('auto');
+  /** Reconnaissance avancée : présente sur le téléphone ? Taille réelle du téléchargement. */
+  const [avancee, setAvancee] = useState<{ disponible: boolean; taille: number | null } | null>(null);
+  const [relecture, setRelecture] = useState<string | null>(null);
+  const reserve = useRef<ReservePaddle | null>(null);
+  const controle = useRef<Controle | null>(null);
+  const persons = usePersons();
   const photo = useRef<HTMLCanvasElement | null>(null);
   // Copie affichable de la référence (jamais lue pendant le rendu via la ref).
   const [image, setImage] = useState<HTMLCanvasElement | null>(null);
-  const session = useRef<SessionOcr | null>(null);
   const inputPhoto = useRef<HTMLInputElement>(null);
   const inputImport = useRef<HTMLInputElement>(null);
 
   const pid = modeColonne ? null : panneauId;
+
+  // Destinataires DÉJÀ ENREGISTRÉS à cette adresse, dans cette tournée : seule
+  // source des suggestions de correction (jamais appliquées d'office).
+  const adresseBrouillon = b.adresse?.adresse ?? '';
+  const existants = useMemo<Existant[]>(() => {
+    if (!adresseBrouillon) return [];
+    const cle = cleAdresse(adresseBrouillon);
+    return persons
+      .filter((p) => (!p.tourneeId || p.tourneeId === b.tourneeId) && cleAdresse(p.adresse) === cle)
+      .map((p) => ({ nom: p.nom, prenom: p.prenom ?? '' }));
+  }, [persons, adresseBrouillon, b.tourneeId]);
   const nbColonnes = colonnesDe(b, pid);
   const panneau = b.panneaux.find((p) => p.id === pid);
 
@@ -105,6 +129,7 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
   useEffect(() => {
     let actifEffet = true;
     void etatRessourcesOcr().then((e) => actifEffet && setRessources(e));
+    void majAvancee().then((a) => actifEffet && setAvancee(a));
     const maj = () => setEnLigne(navigator.onLine);
     window.addEventListener('online', maj);
     window.addEventListener('offline', maj);
@@ -115,19 +140,33 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
     };
   }, []);
 
-  // Fermeture de l'écran : analyse interrompue, mémoire rendue.
+  // Fermeture de l'écran : analyse interrompue, moteurs arrêtés, mémoire rendue.
   useEffect(
     () => () => {
-      session.current?.annuler();
+      arreterAnalyse();
+      reserve.current?.fermer();
       liberer(photo.current);
       photo.current = null;
     },
     [],
   );
 
+  function obtenirReserve(): ReservePaddle {
+    reserve.current ??= new ReservePaddle();
+    return reserve.current;
+  }
+
+  function arreterAnalyse() {
+    const c = controle.current;
+    if (!c) return;
+    c.annulee = true;
+    c.arreter?.();
+    controle.current = null;
+  }
+
   function nettoyer() {
-    session.current?.annuler();
-    session.current = null;
+    arreterAnalyse();
+    reserve.current?.fermer();
     liberer(photo.current);
     photo.current = null;
     setImage(null);
@@ -147,6 +186,8 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
       setSeparateurs(bornes(colonnesVisees.length));
       setZonesColonnes(colonnesVisees);
       setPhase({ kind: 'preparation' });
+      // Moteur avancé ouvert et préchauffé pendant que le facteur ajuste la photo.
+      void obtenirReserve().prechauffer(telephoneModeste() ? 'tiny' : 'small');
     } catch {
       setPhase({ kind: 'erreur', message: 'Cette image n’a pas pu être ouverte. Essayez une autre photo (JPEG, PNG ou HEIC selon le téléphone).' });
     }
@@ -154,34 +195,39 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
 
   async function analyser(r: Reglages = reglages) {
     if (!photo.current) return;
-    if (ressources !== 'disponibles' && !navigator.onLine) {
+    if (ressources !== 'disponibles' && !avancee?.disponible && !navigator.onLine) {
       setPhase({ kind: 'erreur', message: 'La reconnaissance n’est pas encore disponible hors connexion sur ce téléphone : connectez-vous une première fois pour la télécharger, ou utilisez la saisie manuelle.' });
       return;
     }
-    const s = new SessionOcr();
-    session.current = s;
-    setPhase({ kind: 'analyse', etat: null, moteur: true });
+    arreterAnalyse();
+    const c: Controle = { annulee: false, arreter: null };
+    controle.current = c;
+    setPhase({ kind: 'analyse', etat: null });
     const debut = performance.now();
     try {
-      await s.ouvrir();
-      setPhase({ kind: 'analyse', etat: null, moteur: false });
-      const trouves = await analyserPhoto({
+      const res = await analyserHybride({
         photo: photo.current,
         reglages: r,
         separateurs,
         colonnes: zonesColonnes,
-        session: s,
-        onEtat: (etat) => setPhase({ kind: 'analyse', etat, moteur: false }),
+        mode,
+        existants,
+        reserve: obtenirReserve(),
+        controle: c,
+        onEtat: (etat) => {
+          if (!c.annulee) setPhase({ kind: 'analyse', etat });
+        },
       });
-      const existants = b.entrees
+      if (c.annulee) return;
+      const deja = b.entrees
         .filter((e) => e.panneauId === pid)
         .map((e) => ({ nom: e.nom, prenom: e.prenom, colonne: e.colonne }));
-      setCandidats(marquerDoublons(trouves, existants));
-      setPhase({ kind: 'verification', duree: performance.now() - debut });
+      setCandidats(marquerDoublons(res.candidats, deja));
+      setPhase({ kind: 'verification', duree: performance.now() - debut, moteur: res.moteur, avis: res.avis });
       // Ressources gardées sur le téléphone pour les prochaines analyses hors connexion.
       if (navigator.onLine) void telechargerRessourcesOcr().then(() => setRessources('disponibles')).catch(() => {});
     } catch (e) {
-      if (e instanceof AnalyseAnnulee) {
+      if (e instanceof AnalyseAnnulee || c.annulee) {
         setPhase(photo.current ? { kind: 'preparation' } : { kind: 'cible' });
       } else {
         setPhase({
@@ -192,19 +238,52 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
         });
       }
     } finally {
-      await s.fermer();
-      if (session.current === s) session.current = null;
+      if (controle.current === c) controle.current = null;
+    }
+  }
+
+  /** Relecture approfondie d'UNE étiquette, sans recommencer le panneau. */
+  async function relire(id: string) {
+    const cand = candidats.find((x) => x.id === id);
+    if (!cand?.quad || !photo.current || relecture) return;
+    arreterAnalyse();
+    const c: Controle = { annulee: false, arreter: null };
+    controle.current = c;
+    setRelecture(id);
+    try {
+      const r = await relireEtiquette({ photo: photo.current, reglages, quad: cand.quad, reserve: obtenirReserve(), controle: c });
+      if (c.annulee) return;
+      setCandidats((cs) =>
+        cs.map((x) => {
+          if (x.id !== id) return x;
+          const propositions = [...new Set([...(r.propositions ?? []), ...(x.propositions ?? [`${x.nom} ${x.prenom}`.trim()])])].filter(Boolean);
+          return {
+            ...x,
+            propositions: propositions.length > 1 ? propositions : undefined,
+            accord: propositions.length > 1 ? 'desaccord' : r.accord,
+            raisons: [...x.raisons.filter((m) => !m.startsWith('Relu')), r.propositions.length ? `Relu en détail : ${r.propositions.length} lecture${r.propositions.length > 1 ? 's' : ''} distincte${r.propositions.length > 1 ? 's' : ''}` : 'Relu en détail : aucune lecture exploitable'],
+          };
+        }),
+      );
+    } catch {
+      // Relecture interrompue ou impossible : le résultat initial reste affiché.
+    } finally {
+      if (controle.current === c) controle.current = null;
+      setRelecture(null);
     }
   }
 
   async function telecharger() {
     setTelechargement(0);
     try {
-      await telechargerRessourcesOcr((f) => setTelechargement(f));
+      await telechargerRessourcesOcr((f) => setTelechargement(f * 0.1));
       setRessources(await etatRessourcesOcr());
+      // Reconnaissance avancée (taille affichée au préalable).
+      await telechargerPaddle(telephoneModeste() ? 'tiny' : 'small', (fait, total) => setTelechargement(0.1 + 0.9 * (total ? Math.min(1, fait / total) : 0)));
     } catch {
-      setRessources('a-telecharger');
+      setRessources(await etatRessourcesOcr());
     } finally {
+      setAvancee(await majAvancee());
       setTelechargement(null);
     }
   }
@@ -212,6 +291,10 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
   function valider() {
     const retenus = candidats.filter((c) => c.selectionne && !c.ecarte);
     for (const c of retenus) {
+      if (c.colonneIncertaine) {
+        setAlerte(`${c.nom || 'Étiquette'} : choisissez sa colonne (section « À placer »).`);
+        return;
+      }
       const e = erreurNom(c);
       if (e) {
         setAlerte(`Colonne ${c.colonne} — ${c.nom || '(nom vide)'} : ${e}`);
@@ -312,7 +395,7 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
         <input ref={inputPhoto} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { void photoChoisie(e.target.files?.[0]); e.target.value = ''; }} />
         <input ref={inputImport} type="file" accept="image/*" hidden onChange={(e) => { void photoChoisie(e.target.files?.[0]); e.target.value = ''; }} />
 
-        <EtatHorsConnexion ressources={ressources} enLigne={enLigne} telechargement={telechargement} onTelecharger={() => void telecharger()} />
+        <EtatHorsConnexion ressources={ressources} avancee={avancee} enLigne={enLigne} telechargement={telechargement} onTelecharger={() => void telecharger()} />
         <p className="ar-detail">Les photos restent sur ce téléphone : elles ne sont ni envoyées ni enregistrées.</p>
       </div>
     );
@@ -330,6 +413,9 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
         setZonesColonnes={setZonesColonnes}
         nbColonnes={nbColonnes}
         libelleCible={libelleCible}
+        mode={mode}
+        setMode={setMode}
+        avancee={avancee?.disponible ?? false}
         onAnalyser={() => void analyser()}
         onAnnuler={nettoyer}
       />
@@ -338,21 +424,48 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
 
   if (phase.kind === 'analyse') {
     const e = phase.etat;
-    const pct = Math.round((e?.progres ?? 0) * 100);
+    const etapes: [EtatHybride['etape'][], string][] = [
+      [['moteur'], 'Moteur'],
+      [['lecture', 'standard'], 'Lecture'],
+      [['complement'], 'Vérification'],
+    ];
+    const courante = etapes.findIndex(([ks]) => e && ks.includes(e.etape));
+    const pct = e?.progres == null ? null : Math.round(e.progres * 100);
     return (
       <div className="card ar-carte ar-scan" aria-busy="true">
         <p className="ar-analyse-titre" role="status">
-          {phase.moteur ? 'Préparation de la reconnaissance…' : 'Reconnaissance des noms en cours'}
+          Reconnaissance des noms en cours
         </p>
-        <div className="ar-barre" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-          <span style={{ width: `${phase.moteur ? 3 : Math.max(3, pct)}%` }} />
+        <ol className="ar-etapes-analyse">
+          {etapes.map(([, libelle], i) => (
+            <li key={libelle} className={i < courante ? 'ar-fait' : i === courante ? 'ar-actif' : ''}>
+              {libelle}
+            </li>
+          ))}
+        </ol>
+        <div
+          className={`ar-barre${pct === null ? ' ar-barre-indeterminee' : ''}`}
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={pct ?? undefined}
+          aria-valuetext={e?.detail}
+        >
+          <span style={{ width: `${pct === null ? 35 : Math.max(3, pct)}%` }} />
         </div>
-        {e && (
-          <p className="ar-detail">
-            Colonne {e.colonne} ({e.zone + 1} sur {e.total}) · {pct} %
-          </p>
-        )}
-        <button type="button" className="btn btn-secondary btn-block" onClick={() => session.current?.annuler()}>
+        <p className="ar-detail">
+          {e?.detail ?? 'Préparation…'}
+          {pct !== null ? ` · ${pct} %` : ''}
+        </p>
+        <p className="ar-detail">{mode === 'approfondi' ? 'Analyse approfondie : plusieurs lectures de chaque étiquette.' : 'Les noms déjà saisis sont conservés.'}</p>
+        <button
+          type="button"
+          className="btn btn-secondary btn-block"
+          onClick={() => {
+            arreterAnalyse();
+            setPhase(photo.current ? { kind: 'preparation' } : { kind: 'cible' });
+          }}
+        >
           ANNULER
         </button>
       </div>
@@ -395,6 +508,10 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
       candidats={candidats}
       setCandidats={setCandidats}
       duree={phase.duree}
+      moteur={phase.moteur}
+      avis={phase.avis}
+      relecture={relecture}
+      onRelire={image ? (id) => void relire(id) : null}
       alerte={alerte}
       ameliore={reglages.ameliorer}
       onValider={() => {
@@ -418,32 +535,44 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
 
 function EtatHorsConnexion({
   ressources,
+  avancee,
   enLigne,
   telechargement,
   onTelecharger,
 }: {
   ressources: EtatRessources | null;
+  avancee: { disponible: boolean; taille: number | null } | null;
   enLigne: boolean;
   telechargement: number | null;
   onTelecharger: () => void;
 }) {
-  if (ressources === null) return null;
-  if (ressources === 'disponibles') return <p className="ar-detail ar-ok">Reconnaissance disponible hors connexion sur ce téléphone.</p>;
+  if (ressources === null || avancee === null) return null;
   if (ressources === 'cache-indisponible') {
     return <p className="ar-detail">Ce navigateur ne permet pas de garder la reconnaissance hors connexion : une connexion sera nécessaire.</p>;
   }
+  if (ressources === 'disponibles' && avancee.disponible) {
+    return <p className="ar-detail ar-ok">Reconnaissance avancée disponible hors connexion sur ce téléphone.</p>;
+  }
   if (!enLigne) {
-    return (
+    return ressources === 'disponibles' ? (
+      <p className="ar-detail">Lecture standard disponible hors connexion. La reconnaissance avancée se télécharge une seule fois, avec une connexion.</p>
+    ) : (
       <p className="ar-avertissement" role="alert">
         La reconnaissance n’est pas encore disponible hors connexion sur ce téléphone. Connectez-vous une première fois pour la télécharger, ou utilisez la saisie manuelle.
       </p>
     );
   }
+  const taille = avancee.taille ? mo(avancee.taille + (ressources === 'disponibles' ? 0 : 5e6)) : null;
   return (
     <div className="ar-telechargement">
-      <p className="ar-detail">Première utilisation : environ 5 Mo à télécharger depuis Tri Courrier, gardés ensuite sur ce téléphone.</p>
+      <p className="ar-detail">
+        {ressources === 'disponibles' ? 'Lecture standard prête hors connexion. ' : ''}
+        Reconnaissance avancée (plus précise sur les photos inclinées, sombres ou avec reflets) :{' '}
+        {taille ? <strong>{taille} à télécharger une seule fois</strong> : 'à télécharger une seule fois'} depuis Tri Courrier, puis gardés sur ce
+        téléphone. Wi-Fi conseillé.
+      </p>
       <button type="button" className="btn btn-secondary btn-block" disabled={telechargement !== null} onClick={onTelecharger}>
-        {telechargement === null ? 'PRÉPARER LA RECONNAISSANCE HORS CONNEXION' : `Téléchargement… ${Math.round(telechargement * 100)} %`}
+        {telechargement === null ? 'TÉLÉCHARGER LA RECONNAISSANCE AVANCÉE' : `Téléchargement… ${Math.round(telechargement * 100)} %`}
       </button>
     </div>
   );
@@ -465,6 +594,9 @@ function Preparation({
   setZonesColonnes,
   nbColonnes,
   libelleCible,
+  mode,
+  setMode,
+  avancee,
   onAnalyser,
   onAnnuler,
 }: {
@@ -477,6 +609,9 @@ function Preparation({
   setZonesColonnes: (z: number[]) => void;
   nbColonnes: number;
   libelleCible: string;
+  mode: ModeAnalyse;
+  setMode: (m: ModeAnalyse) => void;
+  avancee: boolean;
   onAnalyser: () => void;
   onAnnuler: () => void;
 }) {
@@ -658,6 +793,21 @@ function Preparation({
         {!r.ameliorer && <p className="ar-detail">L’image originale sera analysée telle quelle.</p>}
       </details>
 
+      <div className="ar-segment ar-segment-2 ar-mode-analyse" role="radiogroup" aria-label="Type d’analyse">
+        {(
+          [
+            ['auto', 'RECONNAISSANCE AUTOMATIQUE', 'Rapide, relit seulement les étiquettes douteuses'],
+            ['approfondi', 'ANALYSE APPROFONDIE', 'Plus lente, plusieurs lectures de chaque étiquette'],
+          ] as const
+        ).map(([v, l, d]) => (
+          <button key={v} type="button" role="radio" aria-checked={mode === v} className={mode === v ? 'ar-actif' : ''} onClick={() => setMode(v)}>
+            <span>{l}</span>
+            <small>{d}</small>
+          </button>
+        ))}
+      </div>
+      {!avancee && <p className="ar-detail">Reconnaissance avancée non téléchargée : la lecture standard sera utilisée.</p>}
+
       <div className="form-actions">
         <button type="button" className="btn btn-secondary" onClick={onAnnuler}>
           ANNULER
@@ -684,6 +834,10 @@ function Verification({
   candidats,
   setCandidats,
   duree,
+  moteur,
+  avis,
+  relecture,
+  onRelire,
   alerte,
   ameliore,
   onValider,
@@ -698,6 +852,10 @@ function Verification({
   candidats: Candidat[];
   setCandidats: (f: (c: Candidat[]) => Candidat[]) => void;
   duree: number;
+  moteur: MoteurUtilise;
+  avis: string[];
+  relecture: string | null;
+  onRelire: ((id: string) => void) | null;
   alerte: string | null;
   ameliore: boolean;
   onValider: () => void;
@@ -708,9 +866,104 @@ function Verification({
   const changer = (id: string, p: Partial<Candidat>) => setCandidats((cs) => cs.map((c) => (c.id === id ? { ...c, ...p } : c)));
   const utiles = candidats.filter((c) => !c.ecarte);
   const ecartes = candidats.filter((c) => c.ecarte);
+  const aPlacer = utiles.filter((c) => c.colonneIncertaine);
+  const places = utiles.filter((c) => !c.colonneIncertaine);
   const aVerifier = utiles.filter((c) => c.incertain || c.doublon).length;
   const retenus = utiles.filter((c) => c.selectionne).length;
-  const colonnes = [...new Set([...colonnesOrdre, ...utiles.map((c) => c.colonne)])].sort((x, y) => x - y);
+  const colonnes = [...new Set([...colonnesOrdre, ...places.map((c) => c.colonne)])].sort((x, y) => x - y);
+  /** Lecture choisie par le facteur (proposition d'un moteur ou suggestion) : nom et prénom redécoupés, rien d'autre. */
+  const choisirTexte = (c: Candidat, texte: string) => {
+    const i = interpreterLigne(texte);
+    changer(c.id, { nom: i.nom, prenom: i.prenom });
+  };
+  const fiche = (c: Candidat, aPlacerIci: boolean) => (
+    <li key={c.id} className={`ar-candidat${c.incertain || c.doublon || c.illisible ? ' ar-incertain' : ''}${c.selectionne ? '' : ' ar-desactive'}`}>
+      <div className="ar-candidat-tete">
+        <label className="ar-candidat-choix">
+          <input type="checkbox" checked={c.selectionne} onChange={(e) => changer(c.id, { selectionne: e.target.checked })} />
+          <span className="sr-only">Retenir {c.nom || 'ce nom'}</span>
+        </label>
+        {c.extrait ? <img className="ar-extrait" src={c.extrait} alt={`Étiquette lue : ${c.texteBrut}`} /> : <span className="ar-detail">Ajouté à la main</span>}
+        <button type="button" className="ar-mini ar-mini-danger" aria-label={`Supprimer ${c.nom || 'ce nom'}`} onClick={() => setCandidats((cs) => cs.filter((x) => x.id !== c.id))}>
+          ✕
+        </button>
+      </div>
+      {c.accord === 'concordant' && <p className="ar-indice ar-indice-accord">Deux lectures identiques (à vérifier tout de même)</p>}
+      {c.illisible && <p className="ar-indice">Zone détectée mais illisible : saisissez le nom si c’est une étiquette.</p>}
+      <div className="ar-candidat-champs">
+        <label className="field">
+          <span className="field-label">NOM</span>
+          <input className="input" autoCapitalize="characters" autoComplete="off" value={c.nom} onChange={(e) => changer(c.id, { nom: e.target.value })} />
+        </label>
+        <label className="field">
+          <span className="field-label">Prénom</span>
+          <input className="input" autoComplete="off" value={c.prenom} onChange={(e) => changer(c.id, { prenom: e.target.value })} />
+        </label>
+        <label className="field">
+          <span className="field-label">{aPlacerIci ? 'Colonne à confirmer' : 'Colonne'}</span>
+          <select
+            className="input"
+            value={aPlacerIci ? '' : c.colonne}
+            onChange={(e) =>
+              changer(c.id, {
+                colonne: Number(e.target.value),
+                colonneIncertaine: false,
+                selectionne: aPlacerIci ? true : c.selectionne,
+                raisons: c.raisons.filter((r) => r !== 'Colonne à confirmer'),
+              })
+            }
+          >
+            {aPlacerIci && (
+              <option value="" disabled>
+                Choisir… (proche de la {c.colonne})
+              </option>
+            )}
+            {Array.from({ length: nbColonnes }, (_, k) => (
+              <option key={k} value={k + 1}>
+                {k + 1}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {c.propositions && c.propositions.length > 1 && (
+        <div className="ar-propositions" role="group" aria-label="Lectures proposées">
+          <span className="ar-detail">Lectures possibles :</span>
+          {c.propositions.map((p) => {
+            const lu = interpreterLigne(p);
+            const actif = c.nom === lu.nom && c.prenom === lu.prenom;
+            return (
+              <button key={p} type="button" className={`ar-proposition${actif ? ' ar-actif' : ''}`} aria-pressed={actif} onClick={() => choisirTexte(c, p)}>
+                {p}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {c.suggestion && (
+        <div className="ar-suggestion">
+          <span>
+            Lu : « {c.texteBrut} ». Ressemble à <strong>{`${c.suggestion.nom} ${c.suggestion.prenom}`.trim()}</strong>, déjà enregistré à cette adresse.
+          </span>
+          <button type="button" className="btn btn-secondary" onClick={() => changer(c.id, { nom: c.suggestion!.nom, prenom: c.suggestion!.prenom, suggestion: null })}>
+            Utiliser
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => changer(c.id, { suggestion: null })}>
+            Garder la lecture
+          </button>
+        </div>
+      )}
+      {c.connu && !c.suggestion && <p className="ar-indice">Déjà enregistré à cette adresse : il sera complété, jamais dupliqué.</p>}
+      {(c.raisons.length > 0 || c.doublon || c.confiance < SEUIL_CONFIANCE) && (
+        <p className="ar-raisons">{[...c.raisons.filter((r) => r !== 'Colonne à confirmer' || !aPlacerIci), ...(c.doublon ? [c.doublon] : [])].join(' · ')}</p>
+      )}
+      {c.quad && onRelire && (
+        <button type="button" className="btn btn-ghost ar-relire" disabled={relecture !== null} onClick={() => onRelire(c.id)}>
+          {relecture === c.id ? 'Relecture de l’étiquette…' : 'Relire cette étiquette en détail'}
+        </button>
+      )}
+    </li>
+  );
   const titre = libelleEmplacement(b, { panneauId, colonne: 1 }).replace(/ · COLONNE 1$|^COLONNE 1$/, '');
 
   return (
@@ -721,57 +974,32 @@ function Verification({
           {utiles.length} nom{utiles.length > 1 ? 's' : ''} reconnu{utiles.length > 1 ? 's' : ''} · {aVerifier} à vérifier · {retenus} sélectionné{retenus > 1 ? 's' : ''}
         </p>
         <p className="ar-detail">
-          Analyse en {(duree / 1000).toFixed(1)} s. Les indices de lecture ne garantissent pas l’exactitude : vérifiez chaque nom avant l’ajout. Les résultats en orange sont à vérifier en priorité.
+          {moteur === 'tesseract' ? 'Lecture standard' : 'Reconnaissance avancée'} en {(duree / 1000).toFixed(1)} s. Les indices de lecture, même concordants, ne garantissent pas l’exactitude : vérifiez chaque nom avant l’ajout. Les résultats en orange sont à vérifier en priorité.
         </p>
+        {avis.map((a) => (
+          <p key={a} className="ar-avertissement">
+            {a}
+          </p>
+        ))}
       </div>
 
+      {aPlacer.length > 0 && (
+        <section className="card ar-carte" aria-label="Étiquettes à placer">
+          <span className="form-card-title">À placer — {aPlacer.length} étiquette{aPlacer.length > 1 ? 's' : ''}</span>
+          <p className="ar-detail">Ces étiquettes chevauchent une limite de colonne : choisissez leur colonne (rien n’est attribué au hasard).</p>
+          <ul className="ar-candidats">{aPlacer.map((c) => fiche(c, true))}</ul>
+        </section>
+      )}
+
       {colonnes.map((col) => {
-        const liste = utiles.filter((c) => c.colonne === col);
+        const liste = places.filter((c) => c.colonne === col);
         return (
           <section key={col} className="card ar-carte" aria-label={`Colonne ${col}`}>
             <span className="form-card-title">
               Colonne {col} — {liste.length} nom{liste.length > 1 ? 's' : ''}
             </span>
             {liste.length === 0 && <p className="ar-detail">Aucun nom reconnu dans cette colonne.</p>}
-            <ul className="ar-candidats">
-              {liste.map((c) => (
-                <li key={c.id} className={`ar-candidat${c.incertain || c.doublon ? ' ar-incertain' : ''}${c.selectionne ? '' : ' ar-desactive'}`}>
-                  <div className="ar-candidat-tete">
-                    <label className="ar-candidat-choix">
-                      <input type="checkbox" checked={c.selectionne} onChange={(e) => changer(c.id, { selectionne: e.target.checked })} />
-                      <span className="sr-only">Retenir {c.nom}</span>
-                    </label>
-                    {c.extrait ? <img className="ar-extrait" src={c.extrait} alt={`Étiquette lue : ${c.texteBrut}`} /> : <span className="ar-detail">Ajouté à la main</span>}
-                    <button type="button" className="ar-mini ar-mini-danger" aria-label={`Supprimer ${c.nom || 'ce nom'}`} onClick={() => setCandidats((cs) => cs.filter((x) => x.id !== c.id))}>
-                      ✕
-                    </button>
-                  </div>
-                  <div className="ar-candidat-champs">
-                    <label className="field">
-                      <span className="field-label">NOM</span>
-                      <input className="input" autoCapitalize="characters" autoComplete="off" value={c.nom} onChange={(e) => changer(c.id, { nom: e.target.value })} />
-                    </label>
-                    <label className="field">
-                      <span className="field-label">Prénom</span>
-                      <input className="input" autoComplete="off" value={c.prenom} onChange={(e) => changer(c.id, { prenom: e.target.value })} />
-                    </label>
-                    <label className="field">
-                      <span className="field-label">Colonne</span>
-                      <select className="input" value={c.colonne} onChange={(e) => changer(c.id, { colonne: Number(e.target.value) })}>
-                        {Array.from({ length: nbColonnes }, (_, k) => (
-                          <option key={k} value={k + 1}>
-                            {k + 1}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  {(c.raisons.length > 0 || c.doublon || c.confiance < SEUIL_CONFIANCE) && (
-                    <p className="ar-raisons">{[...c.raisons, ...(c.doublon ? [c.doublon] : [])].join(' · ')}</p>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <ul className="ar-candidats">{liste.map((c) => fiche(c, false))}</ul>
             <button
               type="button"
               className="btn btn-secondary btn-block"

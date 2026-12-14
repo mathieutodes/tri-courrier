@@ -118,9 +118,39 @@ export class SessionOcr {
     });
   }
 
+  private modeLigne = false;
+
+  /** Segmentation : page (colonnes d'étiquettes) ou une seule ligne déjà isolée. */
+  private async segmentation(ligne: boolean): Promise<void> {
+    if (!this.worker || this.modeLigne === ligne) return;
+    // Valeurs de l'énumération PSM de Tesseract : 3 = automatique, 7 = une ligne.
+    await this.worker.setParameters({ tessedit_pageseg_mode: (ligne ? '7' : '3') as never });
+    this.modeLigne = ligne;
+  }
+
+  /**
+   * Lecture COMPLÉMENTAIRE d'une ligne d'étiquette déjà isolée et redressée
+   * (reconnaissance hybride). `confiance` : indice propre à Tesseract, non
+   * comparable à celui d'un autre moteur.
+   */
+  async lireLigne(image: HTMLCanvasElement): Promise<{ texte: string; confiance: number }> {
+    if (!this.worker || this.annulee) throw new AnalyseAnnulee();
+    await this.segmentation(true);
+    const annulation = new Promise<never>((_, reject) => {
+      this.rejeter = reject;
+    });
+    try {
+      const { data } = await Promise.race([this.worker.recognize(image, {}, { text: true }), annulation]);
+      return { texte: (data.text ?? '').replace(/\s+/g, ' ').trim(), confiance: data.confidence ?? 0 };
+    } finally {
+      this.rejeter = null;
+    }
+  }
+
   /** Mots reconnus dans l'image (coordonnées en pixels de cette image). */
   async lire(image: HTMLCanvasElement, onProgres?: (f: number) => void): Promise<MotOcr[]> {
     if (!this.worker || this.annulee) throw new AnalyseAnnulee();
+    await this.segmentation(false);
     this.progres = onProgres ?? null;
     const annulation = new Promise<never>((_, reject) => {
       this.rejeter = reject;

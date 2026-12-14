@@ -53,11 +53,31 @@ Depuis l'écran principal, toucher **Base de données** (en bas).
 Bouton **AJOUT RAPIDE** de l'accueil : tous les destinataires d'une adresse en
 quatre étapes (adresse, organisation par panneau ou par colonne, saisie des
 noms, récapitulatif). Les noms se saisissent à la main ou sont reconnus sur une
-**photo des boîtes aux lettres** : reconnaissance (Tesseract.js) entièrement
-sur le téléphone, sans API ni serveur ; la photo n'est jamais envoyée ni
-enregistrée et aucun nom n'est ajouté sans vérification. Le brouillon est
-sauvegardé en continu (reprise possible) et l'enregistrement final réutilise
-l'import : doublons fusionnés, rien n'est écrasé ni supprimé.
+**photo des boîtes aux lettres**, entièrement sur le téléphone, sans API ni
+serveur ; la photo n'est jamais envoyée ni enregistrée et aucun nom n'est
+ajouté sans vérification. Le brouillon est sauvegardé en continu (reprise
+possible) et l'enregistrement final réutilise l'import : doublons fusionnés,
+rien n'est écrasé ni supprimé.
+
+Reconnaissance :
+
+- **avancée** (PaddleOCR.js 0.4.2, modèles PP-OCRv6 tiny_det + small_rec,
+  ONNX Runtime Web 1.31 en WebAssembly, dans un Worker) : téléchargée une
+  seule fois à la demande (~49 Mo, servis par Tri Courrier, jamais par un CDN),
+  puis gardée pour le hors connexion ; modèle de lecture léger (tiny_rec) en
+  secours ;
+- **standard** (Tesseract.js 7) : toujours disponible, utilisée
+  automatiquement si la reconnaissance avancée n'est pas téléchargée ou échoue ;
+- deux modes : *reconnaissance automatique* (relit seulement les étiquettes
+  douteuses) et *analyse approfondie* (seconde lecture de chaque étiquette,
+  relecture contrastée des douteuses) ;
+- suggestions de correction uniquement à partir des destinataires déjà
+  enregistrés à l'adresse dans la tournée, jamais appliquées d'office.
+
+Les modèles sont versionnés dans `ressources-ocr/paddle/` (licence Apache-2.0,
+empreintes SHA-256 vérifiées au build). WebGPU n'est pas utilisé : le
+WebAssembly correspondant d'ONNX Runtime (29,5 Mo) dépasse la limite de
+25 Mio par fichier de Cloudflare Pages.
 
 ### Exemple de fichier CSV
 

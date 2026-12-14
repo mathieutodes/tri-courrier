@@ -224,6 +224,23 @@ export interface Candidat extends Interpretation {
   extrait: string | null;
   /** Doublon possible (photographies qui se chevauchent) : jamais fusionné automatiquement. */
   doublon: string | null;
+  // --- Reconnaissance hybride (facultatif : absent pour la saisie à la main) ---
+  /** Moteur ayant produit la lecture principale. */
+  moteur?: 'paddle' | 'paddle-leger' | 'tesseract';
+  /** Accord entre les lectures de plusieurs moteurs (jamais une garantie). */
+  accord?: 'seul' | 'concordant' | 'harmonise' | 'desaccord';
+  /** Lectures distinctes au choix du facteur (la retenue en premier). */
+  propositions?: string[];
+  /** Correction proposée d'après les destinataires déjà enregistrés à l'adresse. */
+  suggestion?: { nom: string; prenom: string; source: string } | null;
+  /** Nom identique à un destinataire déjà enregistré à l'adresse. */
+  connu?: boolean;
+  /** Étiquette à cheval sur une limite de colonne : colonne à confirmer. */
+  colonneIncertaine?: boolean;
+  /** Zone de texte détectée mais illisible. */
+  illisible?: boolean;
+  /** Position de l'étiquette dans l'image analysée (relecture d'une seule étiquette). */
+  quad?: [number, number][];
 }
 
 /**

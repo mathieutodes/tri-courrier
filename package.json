@@ -13,6 +13,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@paddleocr/paddleocr-js": "0.4.2",
     "exceljs": "^4.4.0",
     "idb": "^8.0.3",
     "jspdf": "^3.0.4",
