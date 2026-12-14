@@ -5,6 +5,7 @@ import FichePage from './pages/FichePage';
 import AdressesPage from './pages/AdressesPage';
 import ControleAdressePage from './pages/ControleAdressePage';
 import ExportPage from './pages/ExportPage';
+import AjoutRapidePage from './pages/AjoutRapidePage';
 import EtatApplication from './components/EtatApplication';
 import EcranChoixTournee from './components/EcranChoixTournee';
 import EcranVerrouille from './components/EcranVerrouille';
@@ -16,7 +17,8 @@ import { useEtatControleur } from './sync/controleur';
 /**
  * Routage minimal par hash, compatible GitHub Pages / PWA.
  *
- * Facteurs : `#/` (recherche), `#/fiche/nouvelle` (ajout), `#/fiche/<id>`
+ * Facteurs : `#/` (recherche), `#/fiche/nouvelle` (ajout), `#/ajout-rapide`
+ * (ajout rapide d'une adresse entière), `#/fiche/<id>`
  * (modification, par ID STABLE — jamais par nom, correct avec des homonymes).
  * Base de données : `#/base`, sans mot de passe (tournée du téléphone). Les vues
  * ADMIN (`#/admin/<vue>`, `#/database/<vue>`) y demandent la session ADMIN.
@@ -27,6 +29,7 @@ type VueAdmin = 'parametres' | 'tournees' | 'anomalies' | 'telephones' | 'envoi'
 type Route =
   | { kind: 'search' }
   | { kind: 'adresses' }
+  | { kind: 'ajout-rapide' }
   | { kind: 'adresse'; cle: string }
   | { kind: 'exporter'; cle: string | null }
   | { kind: 'fiche'; personId: string | null }
@@ -37,6 +40,7 @@ const VUES_ADMIN = new Set<string>(['parametres', 'tournees', 'anomalies', 'tele
 function parseRoute(): Route {
   const hash = window.location.hash.replace(/^#/, '');
   if (hash === '/adresses') return { kind: 'adresses' };
+  if (hash === '/ajout-rapide') return { kind: 'ajout-rapide' };
   const adresse = /^\/adresse\/(.+)$/.exec(hash);
   if (adresse) return { kind: 'adresse', cle: decodeURIComponent(adresse[1]) };
   const exporter = /^\/exporter(?:\/(.+))?$/.exec(hash);
@@ -77,6 +81,7 @@ function Contenu({ route }: { route: Route }) {
   if (verrouille) return <EcranVerrouille />;
   if (route.kind === 'fiche') return <FichePage key={route.personId ?? 'nouvelle'} personId={route.personId} />;
   if (route.kind === 'adresses') return <AdressesPage />;
+  if (route.kind === 'ajout-rapide') return <AjoutRapidePage />;
   if (route.kind === 'adresse') return <ControleAdressePage key={route.cle} cle={route.cle} />;
   if (route.kind === 'exporter') return <ExportPage key={route.cle ?? 'tout'} cleInitiale={route.cle} />;
   return <SearchPage />;

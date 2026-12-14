@@ -1,5 +1,6 @@
 import { loadEnv } from 'vite';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import migration0013 from '../../supabase/migrations/0013_ajout_rapide_rues.sql?raw';
 import migration0012 from '../../supabase/migrations/0012_statut_rfx.sql?raw';
 import migration0011 from '../../supabase/migrations/0011_panneau_texte_libre.sql?raw';
 import migration0010 from '../../supabase/migrations/0010_anomalies.sql?raw';
@@ -328,14 +329,14 @@ describe('Permissions imposées par le serveur, opération par opération', () =
     expect(m.statut).toBe('applique');
   });
 
-  it('facteur : suppressions, tournées et rues refusées (admin-requis), conflit enregistré, rien appliqué', async () => {
+  it('facteur : suppressions, tournées et renommage de rue refusés (admin-requis), conflit enregistré, rien appliqué', async () => {
     await preparerBase();
     await lot(TEL1, [creerDest(destId(1), T1)]);
     const res = await lot(FACTEUR, [
       supprimer('destinataires', destId(1)),
       creerTournee(destId(60), 'Tournée pirate'),
       modifier('tournees', T1, { nom: 'Tournée 21' }, { nom: 'Renommée' }),
-      creerRue(destId(61), T1, 'Rue pirate'),
+      modifier('rues', R1, { nom: 'Rue Alpha' }, { nom: 'Rue pirate' }),
       supprimer('tournees', T2),
       creerDest(destId(2), T1),
     ]);
@@ -1075,5 +1076,56 @@ describe('Affectation des téléphones : une tournée par facteur, isolation cô
     for (const sql of ['select tri.perimetre()', 'select tri.liste_tournees()', `select tri.changements(0, 10, true, null)`]) {
       await expect(s.requeteClient(FACTEUR, sql)).rejects.toThrow(/permission denied/);
     }
+  });
+});
+
+describe('Ajout rapide : création de rue par un facteur (migration 0013)', () => {
+  beforeEach(async () => {
+    // D'autres tests rejouent 0008 (ancienne version de la fonction) : 0013 est rejouable.
+    await s.pg.exec(migration0013);
+  });
+
+  it('facteur : crée une rue dans SA tournée puis un destinataire qui la référence', async () => {
+    await preparerBase();
+    const rue = destId(70);
+    const res = await lot(FACTEUR, [
+      creerRue(rue, T1, 'Rue Nouvelle'),
+      creerDest(destId(71), T1, { adresse: '3 Rue Nouvelle', numero_rue: 3, rue_id: rue }),
+    ]);
+    expect(res.map((r) => r.statut)).toEqual(['applique', 'applique']);
+    expect(await s.admin('select nom, tournee_id from tri.rues where id = $1', [rue])).toEqual([{ nom: 'Rue Nouvelle', tournee_id: T1 }]);
+  });
+
+  it('facteur : rue d’une AUTRE tournée, renommage et suppression de rue toujours refusés', async () => {
+    await preparerBase();
+    const res = await lot(FACTEUR, [
+      creerRue(destId(72), T2, 'Rue Intruse'),
+      modifier('rues', R1, { nom: 'Rue Alpha' }, { nom: 'Rue Renommée' }),
+      supprimer('rues', R1),
+    ]);
+    expect(res.map((r) => [r.statut, r.message])).toEqual([
+      ['refuse', 'tournee-non-autorisee'],
+      ['refuse', 'admin-requis'],
+      ['refuse', 'admin-requis'],
+    ]);
+    expect(await s.admin('select count(*)::int as n from tri.rues where id = $1', [destId(72)])).toEqual([{ n: 0 }]);
+    expect(await s.admin('select nom, supprime_le from tri.rues where id = $1', [R1])).toEqual([{ nom: 'Rue Alpha', supprime_le: null }]);
+  });
+
+  it('identifiant d’une rue existante d’une autre tournée : jamais déplacée ni révélée', async () => {
+    await preparerBase();
+    const [r] = await lot(FACTEUR, [creerRue(R2, T1, 'Rue Bravo')]);
+    expect(r).toMatchObject({ statut: 'refuse', message: 'tournee-non-autorisee', ligne: null });
+    expect(await s.admin('select tournee_id from tri.rues where id = $1', [R2])).toEqual([{ tournee_id: T2 }]);
+  });
+
+  it('migration 0013 rejouable : aucune donnée modifiée', async () => {
+    await preparerBase();
+    const photo = () => s.admin(`select (select jsonb_agg(r order by id) from tri.rues r) as r, (select jsonb_agg(d order by id) from tri.destinataires d) as d`);
+    const avant = await photo();
+    await s.pg.exec(migration0013);
+    await s.pg.exec(migration0013);
+    expect(await photo()).toEqual(avant);
+    await expect(s.rpc(null, 'appliquer_operations', [JSON.stringify({ operations: [] })], 'anon')).rejects.toThrow(/permission denied/);
   });
 });

@@ -15,7 +15,7 @@ import type { Person } from '../types/person';
 import { effacerConfirmation, lireConfirmation } from '../utils/confirmation';
 import { rechercherDestinataires } from '../utils/recherche';
 import SearchResultView from '../components/SearchResultView';
-import { CarnetIcon, ChecklistIcon, DocumentIcon, PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
+import { CarnetIcon, ChecklistIcon, DocumentIcon, EclairIcon, PersonIcon, PlusIcon, SearchIcon } from '../components/icons';
 import LogoMarque from '../components/LogoMarque';
 
 type Phase =
@@ -270,6 +270,12 @@ export default function SearchPage() {
                 <DocumentIcon size={26} />
               </span>
               <span className="home-module-libelle">EXPORTER LES LISTES</span>
+            </button>
+            <button type="button" className="home-module-carte home-module-large" onClick={() => (window.location.hash = '/ajout-rapide')}>
+              <span className="home-module-icone" aria-hidden="true">
+                <EclairIcon size={24} />
+              </span>
+              <span className="home-module-libelle">AJOUT RAPIDE</span>
             </button>
           </div>
         )}

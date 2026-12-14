@@ -21,10 +21,13 @@
     "qrcode.react": "^4.2.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "read-excel-file": "^5.8.8"
+    "read-excel-file": "^5.8.8",
+    "tesseract.js": "^7.0.0",
+    "wasm-feature-detect": "^1.10.1"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.1",
+    "@tesseract.js-data/fra": "^1.0.0",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^24.13.3",

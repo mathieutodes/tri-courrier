@@ -257,6 +257,20 @@ export async function importerDansTourneeSynced(
 }
 
 /**
+ * AJOUT RAPIDE (facteur compris) : destinataires d'une même adresse ajoutés
+ * à la tournée ACTIVE par le moteur d'import existant — UNE transaction
+ * (tout ou rien), fusion des doublons stricts, aucune valeur vide n'écrase
+ * une donnée, rue rapprochée ou créée dans cette tournée uniquement. Jamais
+ * de suppression ni de boîte aux lettres créée.
+ */
+export async function ajoutRapideSynced(tourneeId: string, inputs: PersonInput[]): Promise<ResultatImport> {
+  exigerTourneeActive(tourneeId);
+  const resultat = await importerDansTournee({ kind: 'existante', tourneeId }, inputs);
+  await Promise.all([refreshPersons(), refreshRues()]);
+  return resultat;
+}
+
+/**
  * Supprime TOUS les destinataires de la tournée indiquée UNIQUEMENT (jamais
  * les rues, jamais une autre tournée), puis resynchronise le cache.
  */

@@ -1390,6 +1390,7 @@ declare
   v_visible boolean;
   v_retrait boolean;
   v_fusion boolean;
+  v_creation_rue boolean;
   v_modifications integer := 0;
 begin
   perform tri.exiger_acces();
@@ -1481,7 +1482,12 @@ begin
     -- destinataire supprimé ; contrôles dans tri.appliquer_operation).
     v_fusion := v_op ->> 'type' = 'supprimer' and v_op ->> 'table' = 'boites'
       and tri.uuid_ou_null(v_op ->> 'fusion_vers') is not null;
-    if not v_admin and not v_retrait and not v_fusion and (v_op ->> 'type' = 'supprimer' or v_op ->> 'table' in ('tournees', 'rues')) then
+    -- Troisième exception (AJOUT RAPIDE) : CRÉATION d'une rue dans SA
+    -- tournée (visibilité vérifiée plus haut). Renommage et suppression des
+    -- rues restent réservés à l'administrateur.
+    v_creation_rue := v_op ->> 'type' = 'creer' and v_op ->> 'table' = 'rues';
+    if not v_admin and not v_retrait and not v_fusion and not v_creation_rue
+       and (v_op ->> 'type' = 'supprimer' or v_op ->> 'table' in ('tournees', 'rues')) then
       insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
         values (v_op ->> 'table', (v_op ->> 'id')::uuid, v_tournee, 'refus', v_op, 'admin-requis', v_op_id);
       v_resultats := v_resultats || jsonb_build_array(jsonb_build_object(

@@ -48,6 +48,17 @@ Depuis l'écran principal, toucher **Base de données** (en bas).
   peut être renseignée. L'alerte n'apparaît alors que pendant cette période ;
   sans dates, elle reste permanente.
 
+### Ajout rapide (facteurs)
+
+Bouton **AJOUT RAPIDE** de l'accueil : tous les destinataires d'une adresse en
+quatre étapes (adresse, organisation par panneau ou par colonne, saisie des
+noms, récapitulatif). Les noms se saisissent à la main ou sont reconnus sur une
+**photo des boîtes aux lettres** : reconnaissance (Tesseract.js) entièrement
+sur le téléphone, sans API ni serveur ; la photo n'est jamais envoyée ni
+enregistrée et aucun nom n'est ajouté sans vérification. Le brouillon est
+sauvegardé en continu (reprise possible) et l'enregistrement final réutilise
+l'import : doublons fusionnés, rien n'est écrasé ni supprimé.
+
 ### Exemple de fichier CSV
 
 ```csv
