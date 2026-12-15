@@ -32,7 +32,10 @@ interface Props {
 
 type Question =
   | { type: 'doublon'; destinationId: string; value: PersonInput }
-  | { type: 'boite'; id: string; value: PersonInput };
+  | { type: 'boite'; id: string; value: PersonInput; doublonAccepte?: boolean }
+  // Modification qui rend la fiche identique à une autre (même nom, prénom
+  // et adresse) : cause reproductible de doublons, signalée sans bloquer.
+  | { type: 'doublon-modif'; id: string; value: PersonInput; fiche: Person };
 
 /**
  * Ajout / modification d'un destinataire : logique COMMUNE au formulaire des
@@ -112,7 +115,15 @@ export default function FormulaireDestinataire({
     onEnregistre(`Destinataire ajouté à ${laTournee(nomDe(destId))}`);
   }
 
-  async function modifier(fiche: Person, value: PersonInput) {
+  async function modifier(fiche: Person, value: PersonInput, doublonAccepte = false) {
+    const cle = cleDoublon(value.nom, value.prenom, value.adresse);
+    if (!doublonAccepte && cle !== cleDoublon(fiche.nom, fiche.prenom, fiche.adresse)) {
+      const existants = await getPersons(tourneeId);
+      if (existants.some((p) => p.id !== fiche.id && cleDoublon(p.nom, p.prenom, p.adresse) === cle)) {
+        setQuestion({ type: 'doublon-modif', id: fiche.id, value, fiche });
+        return;
+      }
+    }
     // Emplacement réellement changé : la boîte actuelle convient-elle encore ?
     // (Boîte pas encore reçue sur ce téléphone : considérée incompatible.)
     if (fiche.boiteId && !memeEmplacement(value, fiche)) {
@@ -135,7 +146,9 @@ export default function FormulaireDestinataire({
     void executer(() =>
       q.type === 'doublon'
         ? ajouter(q.destinationId, q.value, true)
-        : enregistrerModification({ ...q.value, id: q.id, boiteId: null }),
+        : q.type === 'doublon-modif'
+          ? modifier(q.fiche, q.value, true)
+          : enregistrerModification({ ...q.value, id: q.id, boiteId: null }),
     );
   }
 
@@ -171,20 +184,22 @@ export default function FormulaireDestinataire({
           <div
             className="modal"
             role="dialog"
-            aria-label={question.type === 'doublon' ? 'Doublon possible' : 'Boîte aux lettres'}
+            aria-label={question.type === 'boite' ? 'Boîte aux lettres' : 'Doublon possible'}
             onClick={(e) => e.stopPropagation()}
           >
             <p className="modal-text">
               {question.type === 'doublon'
                 ? `${[question.value.nom, question.value.prenom].filter(Boolean).join(' ')} existe déjà à cette adresse dans ${laTournee(nomDe(question.destinationId))}.`
-                : 'Le nouvel emplacement ne correspond plus à la boîte aux lettres de ce destinataire. Il sera détaché de cette boîte ; la boîte et ses autres occupants ne changent pas.'}
+                : question.type === 'doublon-modif'
+                  ? `Une autre fiche ${[question.value.nom, question.value.prenom].filter(Boolean).join(' ')} existe déjà à cette adresse. Enregistrer créera un doublon : s’il s’agit de la même personne, utilisez plutôt « Gérer les doublons » pour fusionner les deux fiches sans perdre d’information.`
+                  : 'Le nouvel emplacement ne correspond plus à la boîte aux lettres de ce destinataire. Il sera détaché de cette boîte ; la boîte et ses autres occupants ne changent pas.'}
             </p>
             <div className="form-actions">
               <button type="button" className="btn btn-secondary" onClick={() => setQuestion(null)}>
                 ANNULER
               </button>
               <button type="button" className="btn btn-primary" onClick={() => confirmer(question)}>
-                {question.type === 'doublon' ? 'AJOUTER QUAND MÊME' : 'DÉTACHER ET ENREGISTRER'}
+                {question.type === 'doublon' ? 'AJOUTER QUAND MÊME' : question.type === 'doublon-modif' ? 'ENREGISTRER QUAND MÊME' : 'DÉTACHER ET ENREGISTRER'}
               </button>
             </div>
           </div>

@@ -10,6 +10,10 @@ import {
   type ReponseTournees,
   type ResultatOperation,
   type ServeurSync,
+  type FusionHistorique,
+  type FusionServeur,
+  type ResultatAnnulationFusion,
+  type ResultatFusionServeur,
 } from '../contrats';
 import { ErreurSql, type ServeurPglite } from './serveurPglite';
 
@@ -111,6 +115,18 @@ export class TransportPglite implements ServeurSync, ServeurAcces {
 
   supprimerTourneeDefinitivement(tourneeId: string) {
     return this.rpc<{ statut: string; destinataires?: number }>('admin_supprimer_tournee_definitivement', [tourneeId]);
+  }
+
+  fusionnerDestinataires(fusions: FusionServeur[]) {
+    return this.rpc<ResultatFusionServeur[]>('admin_fusionner_destinataires', [JSON.stringify(fusions)]);
+  }
+
+  annulerFusionDestinataires(id: string, conserverRecentes: boolean) {
+    return this.rpc<ResultatAnnulationFusion>('admin_annuler_fusion_destinataires', [id, conserverRecentes]);
+  }
+
+  fusionsDestinataires(tourneeId: string | null) {
+    return this.rpc<FusionHistorique[]>('admin_fusions_destinataires', [tourneeId]);
   }
 
   changementsDepuis(curseur: number, limite: number, perimetre: string): Promise<PageChangements> {

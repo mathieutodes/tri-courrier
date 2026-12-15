@@ -23,8 +23,10 @@ import {
   type StoredPerson,
   type StoredRue,
   type StoredTournee,
+  type HistoriqueFusionLocale,
   type TriCourrierDB,
 } from './schema';
+import { destinataireDepuisLigne, egal, GROUPES, ligneDestinataire, valeursGroupe } from '../sync/modele';
 
 export { buildAdresse, decomposeAdresse } from '../utils/adresse';
 
@@ -1271,4 +1273,124 @@ export async function searchByNom(tourneeId: string, query: string): Promise<Per
   exigerIdTournee(tourneeId);
   if (normalizeText(query) === '') return [];
   return rechercherDestinataires(await getPersons(tourneeId), query, true);
+}
+
+// ---------- Fusion de doublons (mode local / tournée non partagée) ----------
+
+/** Préfixe des historiques de fusion dans le magasin `meta`. */
+const PREFIXE_FUSION = 'fusion-destinataires:';
+/** Annulation possible pendant 30 jours. */
+export const JOURS_ANNULATION_FUSION = 30;
+
+export interface FusionLocale {
+  id: string;
+  tourneeId: string;
+  conserve: string;
+  retires: string[];
+  /** Fiches telles qu'affichées dans l'aperçu (identifiant -> fiche). */
+  avant: Record<string, Person>;
+  finale: Person;
+}
+
+export type StatutFusionLocale = 'applique' | 'deja-applique' | 'modifie' | 'introuvable' | 'erreur';
+
+const ligneDe = (p: Person, tourneeId: string) => ligneDestinataire({ ...p, tourneeId });
+const annulable = (h: HistoriqueFusionLocale, maintenant = Date.now()) =>
+  h.annuleeLe === null && maintenant - Date.parse(h.le) <= JOURS_ANNULATION_FUSION * 86_400_000;
+
+/**
+ * UNE fusion = UNE transaction : vérification que les fiches n'ont pas
+ * changé depuis l'aperçu, fiche finale enregistrée (identifiant conservé),
+ * historique complet, PUIS retrait des fiches redondantes. Tout ou rien.
+ */
+export async function fusionnerDestinatairesLocal(f: FusionLocale): Promise<{ statut: StatutFusionLocale; modifiees?: string[] }> {
+  exigerEcrituresAutorisees();
+  exigerIdTournee(f.tourneeId);
+  if (f.retires.length === 0 || f.retires.includes(f.conserve) || f.finale.id !== f.conserve) {
+    throw new DataLayerError('confirmation-invalide', 'Fusion invalide.');
+  }
+  return transaction(['persons', 'meta'], 'readwrite', async (tx) => {
+    if (await tx.objectStore('meta').get(PREFIXE_FUSION + f.id)) return { statut: 'deja-applique' as const };
+    const ids = [f.conserve, ...f.retires];
+    const stockees = await Promise.all(ids.map((id) => tx.objectStore('persons').get(id)));
+    if (stockees.some((s) => !s)) return { statut: 'introuvable' as const };
+    const fiches = stockees as StoredPerson[];
+    if (fiches.some((s) => s.tourneeId !== f.tourneeId)) throw new DataLayerError('relation-inter-tournees', 'Fiches de tournées différentes : fusion impossible.');
+    const modifiees = fiches
+      .filter((s) => !f.avant[s.id] || !egal('destinataires', ligneDe(fromStored(s), f.tourneeId), ligneDe(f.avant[s.id], f.tourneeId)))
+      .map((s) => s.id);
+    if (modifiees.length) return { statut: 'modifie' as const, modifiees };
+    const conserve = fiches[0];
+    const finale = toStored({ ...f.finale, id: f.conserve }, f.tourneeId);
+    // Champs non gérés par la fusion (futurs champs compris) : ceux de la fiche conservée.
+    await tx.objectStore('persons').put({ ...conserve, ...finale });
+    const historique: HistoriqueFusionLocale = {
+      type: 'fusion-destinataires',
+      id: f.id,
+      tourneeId: f.tourneeId,
+      le: new Date().toISOString(),
+      conserve: f.conserve,
+      retires: f.retires,
+      originaux: Object.fromEntries(fiches.map((s) => [s.id, { ...s } as unknown as Record<string, unknown>])),
+      apres: ligneDe(fromStored({ ...conserve, ...finale }), f.tourneeId),
+      annuleeLe: null,
+    };
+    await tx.objectStore('meta').put(historique, PREFIXE_FUSION + f.id);
+    for (const id of f.retires) await tx.objectStore('persons').delete(id);
+    return { statut: 'applique' as const };
+  });
+}
+
+export async function lireFusionsLocales(tourneeId: string | null): Promise<(HistoriqueFusionLocale & { annulable: boolean })[]> {
+  const db = await getDB();
+  const tx = db.transaction('meta', 'readonly');
+  const cles = (await tx.store.getAllKeys()).filter((k) => String(k).startsWith(PREFIXE_FUSION));
+  const tous = (await Promise.all(cles.map((k) => tx.store.get(k)))) as HistoriqueFusionLocale[];
+  return tous
+    .filter((h) => h && (tourneeId === null || h.tourneeId === tourneeId))
+    .filter((h) => Date.now() - Date.parse(h.le) <= JOURS_ANNULATION_FUSION * 86_400_000)
+    .map((h) => ({ ...h, annulable: annulable(h) }))
+    .sort((a, b) => b.le.localeCompare(a.le));
+}
+
+export type StatutAnnulationLocale = 'annulee' | 'modifie-depuis' | 'deja-annulee' | 'delai-depasse' | 'introuvable' | 'conservee-supprimee';
+
+/**
+ * ANNULATION d'une fusion locale : fiches retirées restaurées à l'identique ;
+ * fiche conservée remise dans son état d'origine SAUF les groupes de champs
+ * modifiés depuis la fusion, jamais écrasés (signalés d'abord, puis
+ * conservés si `conserverRecentes`).
+ */
+export async function annulerFusionLocale(
+  id: string,
+  conserverRecentes: boolean,
+): Promise<{ statut: StatutAnnulationLocale; groupes?: string[] }> {
+  exigerEcrituresAutorisees();
+  return transaction(['persons', 'meta'], 'readwrite', async (tx) => {
+    const h = (await tx.objectStore('meta').get(PREFIXE_FUSION + id)) as HistoriqueFusionLocale | undefined;
+    if (!h) return { statut: 'introuvable' as const };
+    if (h.annuleeLe !== null) return { statut: 'deja-annulee' as const };
+    if (!annulable(h)) return { statut: 'delai-depasse' as const };
+    const actuelle = await tx.objectStore('persons').get(h.conserve);
+    if (!actuelle) return { statut: 'conservee-supprimee' as const };
+    const ligneActuelle = ligneDe(fromStored(actuelle), h.tourneeId);
+    const origine = ligneDe(fromStored(h.originaux[h.conserve] as unknown as StoredPerson), h.tourneeId);
+    const groupes = Object.entries(GROUPES.destinataires);
+    const recents = groupes
+      .filter(([, champs]) => JSON.stringify(valeursGroupe(ligneActuelle, champs)) !== JSON.stringify(valeursGroupe(h.apres, champs)))
+      .map(([nom]) => nom);
+    if (recents.length && !conserverRecentes) return { statut: 'modifie-depuis' as const, groupes: recents };
+    const ligne: Record<string, unknown> = { ...ligneActuelle };
+    for (const [nom, champs] of groupes) {
+      if (!recents.includes(nom)) Object.assign(ligne, valeursGroupe(origine, champs));
+    }
+    await tx.objectStore('persons').put({ ...actuelle, ...toStored(destinataireDepuisLigne(ligne), h.tourneeId) });
+    for (const rid of h.retires) {
+      if (!(await tx.objectStore('persons').get(rid))) {
+        await tx.objectStore('persons').put(h.originaux[rid] as unknown as StoredPerson);
+      }
+    }
+    await tx.objectStore('meta').put({ ...h, annuleeLe: new Date().toISOString() }, PREFIXE_FUSION + id);
+    return { statut: 'annulee' as const, groupes: recents };
+  });
 }

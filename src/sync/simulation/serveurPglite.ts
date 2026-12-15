@@ -84,6 +84,9 @@ const FONCTIONS = new Set([
   'admin_supprimer_conflits',
   'corbeille',
   'restaurer',
+  'admin_fusionner_destinataires',
+  'admin_annuler_fusion_destinataires',
+  'admin_fusions_destinataires',
 ]);
 
 type Requete = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;

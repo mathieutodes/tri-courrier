@@ -702,7 +702,9 @@ export class MoteurSync {
                   groupe: null,
                   valeurRetenue: null,
                   valeurEcartee: donneesSync(table, L),
-                  message: 'Fiche supprimée sur un autre téléphone : vos modifications non envoyées sont conservées ici.',
+                  message: (ligne as Record<string, unknown>).fusionne_dans
+                    ? 'Fiche fusionnée avec un doublon par l’administrateur : vos modifications non envoyées sont conservées ici (à reporter sur la fiche conservée si besoin).'
+                    : 'Fiche supprimée sur un autre téléphone : vos modifications non envoyées sont conservées ici.',
                 });
               }
               supprimerLocal(ch, table, ligne.id);

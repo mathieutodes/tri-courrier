@@ -1,5 +1,6 @@
 import { loadEnv } from 'vite';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import migration0015 from '../../supabase/migrations/0015_fusion_doublons.sql?raw';
 import migration0014 from '../../supabase/migrations/0014_plan_boites.sql?raw';
 import migration0013 from '../../supabase/migrations/0013_ajout_rapide_rues.sql?raw';
 import migration0012 from '../../supabase/migrations/0012_statut_rfx.sql?raw';
@@ -1249,5 +1250,126 @@ describe('Plan des boîtes (migration 0014)', () => {
     expect(await photo()).toEqual(avant);
     await expect(s.requeteClient(FACTEUR, 'select * from tri.plan_colonnes')).rejects.toThrow(/permission denied/);
     await expect(s.rpc(null, 'changements_depuis_v4', [0, 10, T1], 'anon')).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe('Fusion des doublons (migration 0015)', () => {
+  beforeEach(async () => {
+    await s.pg.exec(migration0015);
+  });
+  const ligne = async (id: string) =>
+    ((await s.admin('select to_jsonb(d) as l from tri.destinataires d where id = $1', [id])) as { l: Record<string, unknown> }[])[0].l;
+  const avantDe = async (...ids: string[]) => Object.fromEntries(await Promise.all(ids.map(async (id) => [id, await ligne(id)])));
+  const fusion = (n: number) => `ffffffff-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const fusionner = (session: string, f: unknown[]) => s.rpc(session, 'admin_fusionner_destinataires', [JSON.stringify(f)]) as Promise<Record<string, unknown>[]>;
+
+  async function troisFiches() {
+    await preparerBase();
+    await lot(TEL1, [
+      creerDest(destId(1), T1, { nom: 'DUPONT', prenom: 'Jean', remarque: 'Interphone HS' }),
+      creerDest(destId(2), T1, { nom: 'Dupont', prenom: 'Jean', rfx: true, logement: '12' }),
+      creerDest(destId(3), T1, { nom: 'DUPONT', prenom: null, reexpedition: true, remarque: 'Boîte abîmée' }),
+    ]);
+  }
+
+  it('ADMIN : 3 fiches -> 1 ; fiche conservée (identifiant existant) complétée, les autres à la corbeille, historique complet', async () => {
+    await troisFiches();
+    const avant = await avantDe(destId(1), destId(2), destId(3));
+    const final = { nom: 'DUPONT', prenom: 'Jean', logement: '12', rfx: true, reexpedition: true, remarque: 'Interphone HS\nBoîte abîmée' };
+    const r = await fusionner(TEL1, [{ id: fusion(1), conserve: destId(1), retires: [destId(2), destId(3)], avant, final }]);
+    expect(r).toEqual([{ id: fusion(1), statut: 'applique', conserve: destId(1), retires: [destId(2), destId(3)] }]);
+    expect(await ligne(destId(1))).toMatchObject({ ...final, supprime_le: null, version: 2 });
+    for (const id of [destId(2), destId(3)]) expect((await ligne(id)).supprime_le).not.toBeNull();
+    const [h] = (await s.admin('select originaux, apres, retires from tri.fusions_destinataires')) as { originaux: Record<string, unknown>; apres: Record<string, unknown> }[];
+    expect(Object.keys(h.originaux).sort()).toEqual([destId(1), destId(2), destId(3)]);
+    expect(h.originaux[destId(2)]).toMatchObject({ nom: 'Dupont', rfx: true });
+    expect(h.apres).toMatchObject({ remarque: final.remarque });
+    // Renvoi (réseau coupé après validation) : rien n'est refait.
+    expect((await fusionner(TEL1, [{ id: fusion(1), conserve: destId(1), retires: [destId(2)], avant, final }]))[0].statut).toBe('deja-applique');
+  });
+
+  it('réservée à ADMIN (vérifié par le serveur) ; jamais entre deux tournées ; chaque groupe atomique', async () => {
+    await troisFiches();
+    await lot(TEL1, [creerDest(destId(4), T2, { nom: 'DUPONT', prenom: 'Jean', adresse: '1 Rue Test', rue_id: null })]);
+    const avant = await avantDe(destId(1), destId(2), destId(3), destId(4));
+    await expect(fusionner(FACTEUR, [{ id: fusion(1), conserve: destId(1), retires: [destId(2)], avant, final: {} }])).rejects.toThrow('admin-requis');
+    const r = await fusionner(TEL1, [
+      { id: fusion(2), conserve: destId(1), retires: [destId(4)], avant, final: { nom: 'X' } },
+      { id: fusion(3), conserve: destId(1), retires: [destId(2)], avant, final: { nom: 'DUPONT', prenom: 'Jean' } },
+    ]);
+    expect(r.map((x) => [x.statut, x.message])).toEqual([['erreur', 'tournees-differentes'], ['applique', undefined]]);
+    expect((await ligne(destId(4))).supprime_le).toBeNull();
+    expect((await ligne(destId(1))).nom).toBe('DUPONT');
+    expect(await s.admin('select id from tri.fusions_destinataires')).toEqual([{ id: fusion(3) }]);
+  });
+
+  it('fiche modifiée depuis l’aperçu : rien n’est fusionné, la fiche concernée est signalée', async () => {
+    await troisFiches();
+    const avant = await avantDe(destId(1), destId(2));
+    await lot(TEL2, [modifier('destinataires', destId(2), { logement: '12' }, { logement: '14' })]);
+    const r = await fusionner(TEL1, [{ id: fusion(1), conserve: destId(1), retires: [destId(2)], avant, final: { logement: '12' } }]);
+    expect(r).toEqual([{ id: fusion(1), statut: 'modifie', modifiees: [destId(2)] }]);
+    expect((await ligne(destId(2))).supprime_le).toBeNull();
+    expect((await ligne(destId(1))).logement).toBeNull();
+    expect(await s.admin('select count(*)::int as n from tri.fusions_destinataires')).toEqual([{ n: 0 }]);
+  });
+
+  it('ancien téléphone hors connexion : modification d’une fiche fusionnée refusée et conservée (anomalie explicite), jamais recréée', async () => {
+    await troisFiches();
+    const avant = await avantDe(destId(1), destId(2));
+    await fusionner(TEL1, [{ id: fusion(1), conserve: destId(1), retires: [destId(2)], avant, final: { nom: 'DUPONT', prenom: 'Jean', logement: '12', rfx: true } }]);
+    const r = await lot(FACTEUR, [
+      modifier('destinataires', destId(2), { remarque: null }, { remarque: 'Ajout tardif' }),
+      creerDest(destId(2), T1, { nom: 'Dupont', prenom: 'Jean' }),
+    ]);
+    expect(r.map((x) => x.statut)).toEqual(['refuse-supprime', 'refuse-supprime']);
+    const conflits = (await s.admin(`select message, valeur_ecartee from tri.conflits where enregistrement_id = $1 order by id`, [destId(2)])) as { message: string; valeur_ecartee: Record<string, unknown> }[];
+    expect(conflits[0].message).toContain('Fiche fusionnée dans « DUPONT Jean »');
+    expect(conflits[0].valeur_ecartee).toMatchObject({ remarque: 'Ajout tardif' });
+    expect(await s.admin('select count(*)::int as n from tri.destinataires where supprime_le is null')).toEqual([{ n: 2 }]);
+    // Les téléphones reçoivent le retrait.
+    const page = (await s.rpc(FACTEUR, 'changements_depuis_v4', [0, 1000, T1])) as { changements: { ligne: Record<string, unknown> }[] };
+    expect(page.changements.find((c) => c.ligne.id === destId(2))?.ligne).toMatchObject({ supprime: true });
+  });
+
+  it('annulation : fiches restaurées ; une modification postérieure n’est jamais écrasée en silence', async () => {
+    await troisFiches();
+    const avant = await avantDe(destId(1), destId(2), destId(3));
+    const original1 = await ligne(destId(1));
+    await fusionner(TEL1, [{ id: fusion(1), conserve: destId(1), retires: [destId(2), destId(3)], avant, final: { nom: 'DUPONT', prenom: 'Jean', logement: '12', remarque: 'Interphone HS\nBoîte abîmée' } }]);
+    await lot(FACTEUR, [modifier('destinataires', destId(1), { colonne: 3 }, { colonne: 9 })]);
+    expect(await s.rpc(FACTEUR, 'admin_annuler_fusion_destinataires', [fusion(1), false]).catch((e) => String(e))).toContain('admin-requis');
+    expect(await s.rpc(TEL1, 'admin_annuler_fusion_destinataires', [fusion(1), false])).toEqual({ statut: 'modifie-depuis', groupes: ['localisation'] });
+    expect((await ligne(destId(2))).supprime_le).not.toBeNull();
+    expect(await s.rpc(TEL1, 'admin_annuler_fusion_destinataires', [fusion(1), true])).toEqual({ statut: 'annulee', groupes_conserves: ['localisation'] });
+    const l1 = await ligne(destId(1));
+    // Remarque remise à l'origine ; emplacement (colonne ET logement, même
+    // groupe) modifié depuis la fusion : conservé tel quel, jamais écrasé.
+    expect(l1).toMatchObject({ remarque: original1.remarque, colonne: 9, logement: '12' });
+    for (const id of [destId(2), destId(3)]) expect((await ligne(id)).supprime_le).toBeNull();
+    expect(await s.rpc(TEL1, 'admin_annuler_fusion_destinataires', [fusion(1), true])).toEqual({ statut: 'deja-annulee' });
+    const hist = (await s.rpc(TEL1, 'admin_fusions_destinataires', [T1])) as { annulee_le: string | null; annulable: boolean }[];
+    expect(hist).toHaveLength(1);
+    expect(hist[0].annulable).toBe(false);
+  });
+
+  it('annulation impossible au-delà de 30 jours', async () => {
+    await troisFiches();
+    const avant = await avantDe(destId(1), destId(2));
+    await fusionner(TEL1, [{ id: fusion(1), conserve: destId(1), retires: [destId(2)], avant, final: {} }]);
+    await s.admin(`update tri.fusions_destinataires set le = now() - interval '31 days'`);
+    expect(await s.rpc(TEL1, 'admin_annuler_fusion_destinataires', [fusion(1), true])).toEqual({ statut: 'delai-depasse' });
+  });
+
+  it('migration 0015 rejouable : données existantes intactes, anciennes lectures inchangées, tables internes inaccessibles', async () => {
+    await troisFiches();
+    const photo = () => s.admin('select (select jsonb_agg(d order by id) from tri.destinataires d) as d, (select jsonb_agg(t order by id) from tri.tournees t) as t');
+    const avant = await photo();
+    await s.pg.exec(migration0015);
+    await s.pg.exec(migration0015);
+    expect(await photo()).toEqual(avant);
+    expect(JSON.stringify(await s.rpc(FACTEUR, 'changements_depuis_v3', [0, 1000, T1]))).toContain(destId(3));
+    await expect(s.requeteClient(TEL1, 'select * from tri.fusions_destinataires')).rejects.toThrow(/permission denied/);
+    await expect(s.rpc(null, 'admin_fusions_destinataires', [T1], 'anon')).rejects.toThrow(/permission denied/);
   });
 });

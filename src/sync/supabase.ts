@@ -10,6 +10,10 @@ import {
   type ReponseTournees,
   type ResultatOperation,
   type ServeurSync,
+  type FusionHistorique,
+  type FusionServeur,
+  type ResultatAnnulationFusion,
+  type ResultatFusionServeur,
 } from './contrats';
 
 /**
@@ -291,6 +295,18 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
     return this.rpc<{ statut: string; destinataires?: number }>('admin_supprimer_tournee_definitivement', {
       p_tournee: tourneeId,
     });
+  }
+
+  fusionnerDestinataires(fusions: FusionServeur[]) {
+    return this.rpc<ResultatFusionServeur[]>('admin_fusionner_destinataires', { p_fusions: fusions });
+  }
+
+  annulerFusionDestinataires(id: string, conserverRecentes: boolean) {
+    return this.rpc<ResultatAnnulationFusion>('admin_annuler_fusion_destinataires', { p_id: id, p_conserver_recentes: conserverRecentes });
+  }
+
+  fusionsDestinataires(tourneeId: string | null) {
+    return this.rpc<FusionHistorique[]>('admin_fusions_destinataires', { p_tournee: tourneeId });
   }
 
   changementsDepuis(curseur: number, limite: number, perimetre: string): Promise<PageChangements> {

@@ -348,3 +348,47 @@ describe('Page PARAMÈTRES (roue dentée)', () => {
   });
 });
 
+
+describe('Doublons', () => {
+  it('modification qui recrée un doublon exact (faute corrigée) : signalée, jamais bloquante', async () => {
+    await seedPersonV3(A, personneBrute('a2', 'DUPOND', { adresse: '3 Rue Alpha', rueId: 'ra', numeroRue: 3, colonne: 3 }));
+    __resetPersonStoreForTests();
+    render(<App />);
+    await screen.findByPlaceholderText('Nom ou prénom');
+    allerA('#/fiche/a2');
+    expect(await screen.findByText('Modifier la fiche')).not.toBeNull();
+    fireEvent.change(await screen.findByLabelText(/^Nom/), { target: { value: 'DUPONT' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER' }));
+    expect(await screen.findByRole('dialog', { name: 'Doublon possible' })).not.toBeNull();
+    expect(screen.getByText(/Gérer les doublons/)).not.toBeNull();
+    expect((await getPersons(A)).find((p) => p.id === 'a2')?.nom).toBe('DUPOND');
+    fireEvent.click(screen.getByRole('button', { name: 'ENREGISTRER QUAND MÊME' }));
+    await waitFor(async () => expect((await getPersons(A)).find((p) => p.id === 'a2')?.nom).toBe('DUPONT'));
+  });
+
+  it('ADMIN : Gérer les doublons, sélection des exacts sans conflit, fusion, compte rendu, compteur actualisé', async () => {
+    await seedPersonV3(A, personneBrute('a2', 'Dupont', { adresse: '3 Rue Alpha', rueId: 'ra', numeroRue: 3, colonne: 3, logement: '12', remarque: 'Interphone HS' }));
+    await seedPersonV3(A, personneBrute('a3', 'DUPONT', { adresse: '3 Rue Alpha', rueId: 'ra', numeroRue: 3, colonne: 3, rfx: true }));
+    __resetPersonStoreForTests();
+    render(<App />);
+    await ouvrirListeAdmin();
+    fireEvent.click(await screen.findByRole('button', { name: 'Paramètres' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Gérer les doublons/ }));
+    expect(await screen.findByText('groupes exacts')).not.toBeNull();
+    await screen.findByRole('button', { name: /SÉLECTIONNER LES EXACTS SANS CONFLIT \(1\)/ });
+    fireEvent.click(screen.getByRole('button', { name: /SÉLECTIONNER LES EXACTS SANS CONFLIT/ }));
+    fireEvent.click(screen.getByRole('button', { name: /FUSIONNER LA SÉLECTION \(1\)/ }));
+    const dialogue = await screen.findByRole('dialog', { name: 'Fusion en masse' });
+    expect(dialogue.textContent).toContain('2 fiches redondantes retirées');
+    fireEvent.click(screen.getByRole('button', { name: 'FUSIONNER' }));
+    const cr = await screen.findByRole('dialog', { name: 'Compte rendu de fusion' });
+    expect(cr.textContent).toContain('1 groupe fusionné');
+    expect(cr.textContent).toContain('2 fiches redondantes retirées');
+    const restants = await getPersons(A);
+    expect(restants).toHaveLength(1);
+    expect(restants[0]).toMatchObject({ logement: '12', remarque: 'Interphone HS', rfx: true });
+    fireEvent.click(screen.getByRole('button', { name: 'FERMER' }));
+    expect(await screen.findByText('Aucun doublon détecté.')).not.toBeNull();
+    expect(await screen.findByText(/Fiches d’origine : /)).not.toBeNull();
+  });
+});

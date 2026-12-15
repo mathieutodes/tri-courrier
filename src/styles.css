@@ -4876,3 +4876,231 @@ input[type='range'] {
   flex: 1 1 160px;
   margin: 0;
 }
+
+/* ---------------------------------------------------------------------------
+   Gérer les doublons (ADMIN)
+   --------------------------------------------------------------------------- */
+.doublons-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--s-2);
+  margin: var(--s-2) 0;
+}
+.doublons-stats > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 4px;
+  border-radius: 14px;
+  background: var(--c-fond);
+  text-align: center;
+}
+.doublons-stats strong {
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.doublons-stats span {
+  font-size: 11px;
+  color: var(--c-texte-2);
+  line-height: 1.2;
+}
+.doublons-filtre {
+  margin: 0;
+  grid-template-columns: repeat(3, 1fr);
+}
+.doublons-recherche {
+  margin: 0;
+}
+.doublons-masse {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s-2);
+}
+.doublons-masse .btn {
+  font-size: 12px;
+}
+.doublons-masse .btn-block {
+  grid-column: 1 / -1;
+}
+.doublons-groupe {
+  gap: var(--s-2);
+}
+.doublons-entete {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.doublons-entete input[type='checkbox'] {
+  width: 22px;
+  height: 22px;
+  margin-top: 2px;
+  flex: none;
+  accent-color: var(--c-texte);
+}
+.doublons-titre {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.doublons-nom {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.doublons-nb {
+  color: var(--c-texte-2);
+  font-weight: 600;
+}
+.doublons-chevron {
+  color: var(--c-texte-2);
+  margin-top: 2px;
+}
+.doublons-puces {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.doublons-puce {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--c-fond);
+  color: var(--c-texte-2);
+  white-space: nowrap;
+}
+.doublons-puce.is-exact {
+  background: var(--c-jaune-doux);
+  color: var(--c-texte);
+}
+.doublons-puce.is-potentiel,
+.doublons-puce.is-alerte {
+  background: rgba(255, 159, 10, 0.16);
+  color: var(--c-alerte);
+}
+.doublons-puce.is-ok {
+  background: rgba(36, 138, 61, 0.12);
+  color: var(--c-succes);
+}
+.doublons-puce.is-recupere {
+  margin-left: 6px;
+  background: var(--c-jaune);
+  color: var(--c-sur-jaune);
+}
+.doublons-fiches {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.doublons-fiche {
+  border: 1px solid var(--verre-contour);
+  border-radius: 14px;
+  padding: 10px 12px;
+  background: var(--c-carte);
+}
+.doublons-fiche.is-conservee {
+  border-color: var(--c-succes);
+  box-shadow: inset 3px 0 0 var(--c-succes);
+}
+.doublons-fiche.is-exclue {
+  opacity: 0.55;
+}
+.doublons-fiche-tete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.doublons-champs {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  font-size: 13px;
+}
+.doublons-champs > div {
+  display: grid;
+  grid-template-columns: 104px 1fr;
+  gap: 8px;
+  padding: 2px 0;
+}
+.doublons-champs dt {
+  color: var(--c-texte-2);
+}
+.doublons-champs dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.doublons-finale {
+  border-radius: 14px;
+  padding: 10px 12px;
+  background: var(--c-fond);
+}
+.doublons-finale > div.is-recupere dd {
+  font-weight: 700;
+}
+.doublons-choix {
+  margin: 0;
+  border: 1px solid var(--verre-contour);
+  border-radius: 14px;
+  padding: 8px 12px 10px;
+}
+.doublons-choix.is-a-trancher {
+  border-color: var(--c-alerte-point);
+  background: rgba(255, 159, 10, 0.06);
+}
+.doublons-choix legend {
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.doublons-libre {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin-top: 6px;
+}
+.doublons-libre .input {
+  flex: 1 1 130px;
+}
+.doublons-confirmation {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.doublons-historique {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: 8px 0;
+  border-top: 1px solid var(--verre-contour);
+}
+.doublons-historique > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.doublons-resume {
+  margin: 0 0 var(--s-3);
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 14px;
+}
+.doublons-resume .is-alerte,
+.hint.is-alerte {
+  color: var(--c-alerte);
+}

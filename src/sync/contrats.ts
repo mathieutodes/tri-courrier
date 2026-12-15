@@ -131,6 +131,47 @@ export interface ServeurAcces {
   alertes(): Promise<AlerteServeur[]>;
   /** Suppression DÉFINITIVE d'une tournée (ADMIN, aucune copie ni corbeille). */
   supprimerTourneeDefinitivement(tourneeId: string): Promise<{ statut: string; destinataires?: number }>;
+  /** ADMIN : fusions de doublons, chacune atomique (droit vérifié par le serveur). */
+  fusionnerDestinataires(fusions: FusionServeur[]): Promise<ResultatFusionServeur[]>;
+  annulerFusionDestinataires(id: string, conserverRecentes: boolean): Promise<ResultatAnnulationFusion>;
+  /** ADMIN : historique des fusions (30 jours), d'une tournée ou de toutes (null). */
+  fusionsDestinataires(tourneeId: string | null): Promise<FusionHistorique[]>;
+}
+
+/** Fusion envoyée au serveur : valeurs vues dans l'aperçu (`avant`) et fiche finale. */
+export interface FusionServeur {
+  id: string;
+  conserve: string;
+  retires: string[];
+  avant: Record<string, Record<string, unknown>>;
+  final: Record<string, unknown>;
+}
+
+export interface ResultatFusionServeur {
+  id: string;
+  statut: 'applique' | 'deja-applique' | 'modifie' | 'introuvable' | 'erreur';
+  modifiees?: string[];
+  message?: string;
+}
+
+export interface ResultatAnnulationFusion {
+  statut: 'annulee' | 'modifie-depuis' | 'deja-annulee' | 'delai-depasse' | 'introuvable' | 'retiree-effacee' | 'conservee-supprimee';
+  /** Groupes de champs modifiés depuis la fusion (conservés tels quels). */
+  groupes?: string[];
+  groupes_conserves?: string[];
+}
+
+export interface FusionHistorique {
+  id: string;
+  tournee_id: string;
+  le: string;
+  conserve: string;
+  retires: string[];
+  /** Lignes d'origine (identifiant -> ligne). */
+  originaux: Record<string, Record<string, unknown>>;
+  apres: Record<string, unknown>;
+  annulee_le: string | null;
+  annulable: boolean;
 }
 
 export interface ServeurSync {

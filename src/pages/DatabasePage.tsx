@@ -38,6 +38,7 @@ import SearchResultView from '../components/SearchResultView';
 import SauvegardeRestauration from '../components/SauvegardeRestauration';
 import FormulaireDestinataire from '../components/FormulaireDestinataire';
 import RueManager from '../components/RueManager';
+import GestionDoublons from '../doublons/GestionDoublons';
 import AddressFilterModal from '../components/AddressFilterModal';
 import {
   ArchiveIcon,
@@ -82,6 +83,7 @@ type View =
   | { kind: 'telephones' }
   | { kind: 'fiche'; tourneeId: string; person: Person }
   | { kind: 'sauvegarde' }
+  | { kind: 'doublons' }
   // L'import choisit lui-même sa tournée de destination (voir ImportView).
   | { kind: 'import'; fichiers: File[] };
 
@@ -481,6 +483,10 @@ export default function DatabasePage({
     return <TelephonesAdmin onBack={() => setView({ kind: 'parametres' })} />;
   }
 
+  if (view.kind === 'doublons') {
+    return <GestionDoublons onBack={() => setView({ kind: 'parametres' })} />;
+  }
+
   if (view.kind === 'anomalies') {
     return <AnomaliesSync onBack={() => setView({ kind: 'parametres' })} />;
   }
@@ -535,6 +541,7 @@ export default function DatabasePage({
               <LigneReglage icone={<ExportIcon size={18} />} libelle="Exporter en CSV" detail={nomTournee} onClick={() => void exportCSV()} />
               <LigneReglage icone={<ExportIcon size={18} />} libelle="Exporter en JSON" detail={nomTournee} onClick={() => void exportJSON()} />
               <LigneReglage icone={<ArchiveIcon size={18} />} libelle="Sauvegardes et restaurations" onClick={() => setView({ kind: 'sauvegarde' })} />
+              <LigneReglage icone={<PersonIcon size={18} />} libelle="Gérer les doublons" onClick={() => setView({ kind: 'doublons' })} />
               {import.meta.env.DEV && (
                 <LigneReglage icone={<PlusIcon size={18} />} libelle="Données de démonstration (dev)" onClick={() => void loadDemo()} />
               )}

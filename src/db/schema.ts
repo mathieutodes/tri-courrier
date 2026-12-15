@@ -95,6 +95,23 @@ export interface JournalMigrationV3 {
   avertissements: AvertissementIntegrite[];
 }
 
+/**
+ * Historique d'une fusion de doublons faite SUR CET APPAREIL (mode local ou
+ * tournée non partagée), dans le magasin `meta` existant (aucun changement
+ * de structure) : lignes d'origine complètes, ligne finale, annulation.
+ */
+export interface HistoriqueFusionLocale {
+  type: 'fusion-destinataires';
+  id: string;
+  tourneeId: string;
+  le: string;
+  conserve: string;
+  retires: string[];
+  originaux: Record<string, Record<string, unknown>>;
+  apres: Record<string, unknown>;
+  annuleeLe: string | null;
+}
+
 export interface TriCourrierDB extends DBSchema {
   persons: {
     key: string;
@@ -114,7 +131,7 @@ export interface TriCourrierDB extends DBSchema {
   /** Clés hors ligne : journal de migration, tournée active (préférence locale). */
   meta: {
     key: string;
-    value: JournalMigrationV3 | JournalMigrationStatuts | string;
+    value: JournalMigrationV3 | JournalMigrationStatuts | HistoriqueFusionLocale | string;
   };
 }
 

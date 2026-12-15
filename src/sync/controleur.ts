@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import {
+  annulerFusionLocale,
+  fusionnerDestinatairesLocal,
+  lireFusionsLocales,
   countTournee,
   deleteTournee,
   getPersons,
@@ -42,7 +45,8 @@ import {
   type ServeurSync,
   type TourneeProposee,
 } from './contrats';
-import type { TableSync } from './modele';
+import { destinataireDepuisLigne, donneesSync, ligneDestinataire, type TableSync } from './modele';
+import type { Person } from '../types/person';
 import type { AnomalieClassee } from './anomalies';
 import { MoteurSync, type EtatSync } from './moteur';
 import { demarrerPlanificateur } from './planificateur';
@@ -837,6 +841,195 @@ export async function supprimerTourneeDefinitivement(tourneeId: string, nom: str
   await chargerTournees().catch(() => {});
   await Promise.all([refreshPersons().catch(() => {}), refreshRues().catch(() => {})]);
   await actualiserEtatPersistant();
+}
+
+// ---------- Fusion des doublons (ADMIN) ----------
+
+export interface FusionDoublon {
+  id: string;
+  tourneeId: string;
+  conserve: string;
+  retires: string[];
+  /** Fiches telles qu'affichées dans l'aperçu validé. */
+  fiches: Person[];
+  finale: Person;
+}
+
+export interface ResultatFusionDoublon {
+  id: string;
+  statut: 'applique' | 'deja-applique' | 'modifie' | 'introuvable' | 'erreur';
+  modifiees?: string[];
+  message?: string;
+}
+
+export interface FusionAffichee {
+  id: string;
+  tourneeId: string;
+  le: string;
+  conservee: Person | null;
+  originaux: Person[];
+  annuleeLe: string | null;
+  annulable: boolean;
+  /** Fusion faite sur cet appareil seulement (tournée non partagée / mode local). */
+  locale: boolean;
+}
+
+/** Tournée gérée uniquement sur cet appareil (mode local, ou jamais envoyée au serveur). */
+async function tourneeSurCetAppareil(tourneeId: string): Promise<boolean> {
+  return etat.mode === 'local' || !serveur || etat.donneesNonEnvoyees.includes(tourneeId)
+    || (moteur ? (await moteur.lireEtat()).tourneesNonPartagees.includes(tourneeId) : true);
+}
+
+function erreurFusion(e: unknown, action: string): Error {
+  if (e instanceof ErreurServeur && e.code === 'reseau') {
+    return new Error(`Connexion Internet nécessaire pour ${action} : la version la plus récente des fiches doit être lue sur le serveur. Rien n’a été modifié.`);
+  }
+  if (e instanceof ErreurServeur && e.code === 'admin-requis') {
+    return new Error('Session administrateur expirée : reconnectez-vous. Rien n’a été modifié.');
+  }
+  return new Error(`Le serveur n’a pas pu ${action}. Rien n’a été modifié.`);
+}
+
+/**
+ * FUSION (ADMIN). Tournée partagée : opération SERVEUR transactionnelle
+ * (connexion requise, permissions vérifiées par le serveur, fiches comparées
+ * à l'aperçu), puis synchronisation : tous les téléphones reçoivent la même
+ * fiche finale et le retrait des fiches redondantes. Tournée de cet appareil
+ * seulement : transaction locale équivalente. Chaque groupe est atomique.
+ */
+export async function fusionnerDoublons(
+  fusions: FusionDoublon[],
+  onProgres?: (faits: number, total: number) => void,
+): Promise<{ resultats: ResultatFusionDoublon[]; synchronise: boolean }> {
+  const resultats: ResultatFusionDoublon[] = [];
+  const serveurs: FusionDoublon[] = [];
+  for (const f of fusions) {
+    if (await tourneeSurCetAppareil(f.tourneeId)) {
+      try {
+        const r = await fusionnerDestinatairesLocal({
+          id: f.id,
+          tourneeId: f.tourneeId,
+          conserve: f.conserve,
+          retires: f.retires,
+          avant: Object.fromEntries(f.fiches.map((p) => [p.id, p])),
+          finale: f.finale,
+        });
+        resultats.push({ id: f.id, ...r });
+      } catch (e) {
+        resultats.push({ id: f.id, statut: 'erreur', message: e instanceof Error ? e.message : String(e) });
+      }
+      onProgres?.(resultats.length, fusions.length);
+    } else {
+      serveurs.push(f);
+    }
+  }
+  let synchronise = true;
+  if (serveurs.length > 0) {
+    if (!etat.admin.actif) throw new Error('Session administrateur requise.');
+    // Modifications de ce téléphone envoyées d'abord (aperçu le plus juste possible).
+    if (moteur && etat.sync.enAttente > 0) await moteur.synchroniser().catch(() => {});
+    for (let i = 0; i < serveurs.length; i += 100) {
+      const lot = serveurs.slice(i, i + 100);
+      try {
+        const r = await serveur!.fusionnerDestinataires(
+          lot.map((f) => ({
+            id: f.id,
+            conserve: f.conserve,
+            retires: f.retires,
+            avant: Object.fromEntries(f.fiches.map((p) => [p.id, donneesSync('destinataires', ligneDestinataire({ ...p, tourneeId: f.tourneeId }))])),
+            final: donneesSync('destinataires', ligneDestinataire({ ...f.finale, tourneeId: f.tourneeId })),
+          })),
+        );
+        resultats.push(...r);
+      } catch (e) {
+        if (resultats.length === 0) throw erreurFusion(e, 'fusionner les fiches');
+        // Lots déjà traités conservés ; les suivants sont signalés.
+        const message = erreurFusion(e, 'fusionner ce groupe').message;
+        for (const f of serveurs.slice(i)) resultats.push({ id: f.id, statut: 'erreur', message });
+        break;
+      }
+      onProgres?.(resultats.length, fusions.length);
+    }
+    if (moteur) {
+      try {
+        await moteur.synchroniser();
+      } catch {
+        synchronise = false;
+      }
+    }
+  }
+  await refreshPersons().catch(() => {});
+  await actualiserEtatPersistant();
+  return { resultats, synchronise };
+}
+
+/** Historique des fusions des 30 derniers jours (serveur et cet appareil). */
+export async function historiqueFusions(tourneeId: string | null): Promise<FusionAffichee[]> {
+  const locales: FusionAffichee[] = (await lireFusionsLocales(tourneeId)).map((h) => ({
+    id: h.id,
+    tourneeId: h.tourneeId,
+    le: h.le,
+    conservee: destinataireDepuisLigne(h.apres),
+    originaux: Object.values(h.originaux).map((o) => ({ ...(o as unknown as Person), prenom: (o.prenom as string | null) ?? null })),
+    annuleeLe: h.annuleeLe,
+    annulable: h.annulable,
+    locale: true,
+  }));
+  let distantes: FusionAffichee[] = [];
+  if (etat.mode !== 'local' && serveur && etat.admin.actif) {
+    try {
+      distantes = (await serveur.fusionsDestinataires(tourneeId)).map((h) => ({
+        id: h.id,
+        tourneeId: h.tournee_id,
+        le: h.le,
+        conservee: destinataireDepuisLigne(h.apres),
+        originaux: Object.values(h.originaux).map((o) => destinataireDepuisLigne(o)),
+        annuleeLe: h.annulee_le,
+        annulable: h.annulable,
+        locale: false,
+      }));
+    } catch (e) {
+      throw erreurFusion(e, 'lire l’historique des fusions');
+    }
+  }
+  return [...distantes, ...locales].sort((a, b) => b.le.localeCompare(a.le));
+}
+
+export type ResultatAnnulation =
+  | { statut: 'annulee'; groupesConserves: string[] }
+  | { statut: 'modifie-depuis'; groupes: string[] }
+  | { statut: 'impossible'; raison: string };
+
+const RAISONS_ANNULATION: Record<string, string> = {
+  'deja-annulee': 'Cette fusion a déjà été annulée.',
+  'delai-depasse': 'Délai de 30 jours dépassé : annulation impossible.',
+  introuvable: 'Fusion introuvable.',
+  'retiree-effacee': 'Une fiche retirée a été effacée définitivement : annulation impossible.',
+  'conservee-supprimee': 'La fiche conservée a été supprimée depuis : annulation impossible.',
+};
+
+/**
+ * ANNULATION (30 jours) : jamais d'écrasement silencieux. Sans
+ * `conserverRecentes`, une modification postérieure à la fusion est
+ * d'abord signalée ; confirmée, elle est conservée telle quelle.
+ */
+export async function annulerFusionDoublon(f: FusionAffichee, conserverRecentes: boolean): Promise<ResultatAnnulation> {
+  let r: { statut: string; groupes?: string[]; groupes_conserves?: string[] };
+  if (f.locale) {
+    r = await annulerFusionLocale(f.id, conserverRecentes);
+  } else {
+    if (!etat.admin.actif) throw new Error('Session administrateur requise.');
+    try {
+      r = await serveur!.annulerFusionDestinataires(f.id, conserverRecentes);
+    } catch (e) {
+      throw erreurFusion(e, 'annuler la fusion');
+    }
+    if (r.statut === 'annulee' && moteur) await moteur.synchroniser().catch(() => {});
+  }
+  await refreshPersons().catch(() => {});
+  if (r.statut === 'annulee') return { statut: 'annulee', groupesConserves: r.groupes_conserves ?? r.groupes ?? [] };
+  if (r.statut === 'modifie-depuis') return { statut: 'modifie-depuis', groupes: r.groupes ?? [] };
+  return { statut: 'impossible', raison: RAISONS_ANNULATION[r.statut] ?? 'Annulation impossible.' };
 }
 
 // ---------- Anomalies ----------
