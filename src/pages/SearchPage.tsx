@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { navigate } from '../App';
 import {
   ensurePersonsLoaded,
@@ -259,24 +259,11 @@ export default function SearchPage() {
 
         {!hasQuery && (
           <div className="home-modules">
-            <button type="button" className="home-module-carte" onClick={() => (window.location.hash = '/adresses')}>
-              <span className="home-module-icone" aria-hidden="true">
-                <ChecklistIcon size={26} />
-              </span>
-              <span className="home-module-libelle">VÉRIFICATION ADRESSE</span>
-            </button>
-            <button type="button" className="home-module-carte" onClick={() => (window.location.hash = '/exporter')}>
-              <span className="home-module-icone" aria-hidden="true">
-                <DocumentIcon size={26} />
-              </span>
-              <span className="home-module-libelle">EXPORTER LES LISTES</span>
-            </button>
-            <button type="button" className="home-module-carte home-module-large" onClick={() => (window.location.hash = '/ajout-rapide')}>
-              <span className="home-module-icone" aria-hidden="true">
-                <EclairIcon size={24} />
-              </span>
-              <span className="home-module-libelle">AJOUT RAPIDE</span>
-            </button>
+            {/* Trois pavés identiques (même composant) ; grille de deux colonnes,
+                AJOUT RAPIDE sous VÉRIFICATION ADRESSE, emplacement suivant laissé vide. */}
+            <PaveAccueil libelle="VÉRIFICATION ADRESSE" icone={<ChecklistIcon size={26} />} route="/adresses" />
+            <PaveAccueil libelle="EXPORTER LES LISTES" icone={<DocumentIcon size={26} />} route="/exporter" />
+            <PaveAccueil libelle="AJOUT RAPIDE" icone={<EclairIcon size={26} />} route="/ajout-rapide" />
           </div>
         )}
 
@@ -341,5 +328,17 @@ export default function SearchPage() {
         )}
       </div>
     </div>
+  );
+}
+
+/** Pavé de fonction de l'accueil : apparence commune à tous les pavés. */
+function PaveAccueil({ libelle, icone, route }: { libelle: string; icone: ReactNode; route: string }) {
+  return (
+    <button type="button" className="home-module-carte" onClick={() => (window.location.hash = route)}>
+      <span className="home-module-icone" aria-hidden="true">
+        {icone}
+      </span>
+      <span className="home-module-libelle">{libelle}</span>
+    </button>
   );
 }

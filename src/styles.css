@@ -2964,6 +2964,8 @@ body.app-lecture-seule .home-add-btn {
 .home-modules {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  /* Toutes les rangées à la même hauteur : pavés identiques quel que soit le libellé. */
+  grid-auto-rows: 1fr;
   gap: var(--s-3);
   margin-top: var(--s-2);
 }
@@ -3298,20 +3300,6 @@ body.app-lecture-seule .home-add-btn {
    jaune), orange réservé aux résultats à vérifier. Aucune représentation
    graphique des boîtes aux lettres.
    ========================================================================= */
-
-.home-module-large {
-  grid-column: 1 / -1;
-  flex-direction: row;
-  min-height: 64px;
-  gap: 12px;
-}
-
-.home-module-large .home-module-icone {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  background: var(--c-jaune);
-}
 
 .sr-only {
   position: absolute;
