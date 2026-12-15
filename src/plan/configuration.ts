@@ -70,6 +70,29 @@ function completer(h: (number | undefined)[]): number[] {
   return out;
 }
 
+/** Boîtes physiques DISTINCTES connues de chaque colonne (clé `panneau|colonne`). */
+export function boitesParColonne(vues: BoiteVue[]): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const v of vues) {
+    if (v.colonne === null) continue;
+    const k = `${clePanneau(v.panneau)}|${v.colonne}`;
+    m.set(k, (m.get(k) ?? 0) + 1);
+  }
+  return m;
+}
+
+/** Colonnes dont la capacité est inférieure au nombre de boîtes connues. */
+export function colonnesTropPetites(ps: PanneauConfig[], connues: Map<string, number>): { panneau: Panneau | null; colonne: number; capacite: number; boites: number }[] {
+  const out: { panneau: Panneau | null; colonne: number; capacite: number; boites: number }[] = [];
+  for (const p of ps) {
+    p.hauteurs.forEach((h, i) => {
+      const n = connues.get(`${clePanneau(normaliserPanneau(p.panneau))}|${i + 1}`) ?? 0;
+      if (h > 0 && n > h) out.push({ panneau: p.panneau, colonne: i + 1, capacite: h, boites: n });
+    });
+  }
+  return out;
+}
+
 export function panneauVide(): PanneauConfig {
   return { ref: nouvelleRef(), panneau: null, designation: '', hauteurs: Array(4).fill(5), existant: false };
 }

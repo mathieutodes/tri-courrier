@@ -4,7 +4,9 @@ import type { Boite } from '../types/boite';
 import type { Person } from '../types/person';
 import {
   ajouterEmplacement,
+  bilanColonne,
   construirePlan,
+  libelleBilan,
   deplacer,
   emplacementsDe,
   idPlanColonne,
@@ -158,5 +160,68 @@ describe('construction du plan', () => {
   it('colonnes vides ou d’une autre tournée ignorées', () => {
     expect(lignesDeLAdresse([{ ...col1, emplacements: [] }], T, cleAdresse(ADR))).toEqual([]);
     expect(lignesDeLAdresse([{ ...col1, tourneeId: 'autre' }], T, cleAdresse(ADR))).toEqual([]);
+  });
+});
+
+
+describe('capacité physique des colonnes (5 cases = 5 boîtes au total)', () => {
+  const vueColonne = (nbBoites: number, placees: number) => {
+    const ps = Array.from({ length: nbBoites }, (_, i) => personne(`NOM${i}`));
+    const vues = boitesDeLAdresse(cleAdresse(ADR), ps, []);
+    const l = nouvelleColonnePlan(T, ADR, null, 1, 5);
+    l.emplacements = remplirDeHautEnBas(l.emplacements, vues.slice(0, placees).map((v) => v.cle));
+    return construirePlan([l], vues);
+  };
+  for (const k of [5, 4, 3, 2, 1, 0]) {
+    it(`${k} boîte(s) occupée(s) : ${5 - k} vide(s), toujours 5 cases`, () => {
+      const plan = vueColonne(k, k);
+      const c = plan.panneaux[0].colonnes[0];
+      expect(c.emplacements).toHaveLength(5);
+      expect(plan.nbEmplacements).toBe(5);
+      expect(bilanColonne(c)).toMatchObject({ total: 5, occupees: k, vides: 5 - k, aPositionner: 0, excedent: 0 });
+    });
+  }
+  it('boîtes existantes non positionnées : elles occupent les cases, jamais en plus', () => {
+    const plan = vueColonne(3, 0);
+    const c = plan.panneaux[0].colonnes[0];
+    expect(c.emplacements).toHaveLength(5);
+    expect(bilanColonne(c)).toMatchObject({ total: 5, occupees: 0, libres: 5, aPositionner: 3, excedent: 0 });
+    // Chaque boîte positionnée prend une case vide : la colonne reste à 5.
+    const e = remplirDeHautEnBas(emplacementsDe(c), c.aPositionner.map((v) => v.cle));
+    expect(e).toHaveLength(5);
+    expect(e.filter((x) => x === null)).toHaveLength(2);
+  });
+  it('plusieurs destinataires dans une même boîte : une seule case', () => {
+    const b = boite('bbbbbbbb-0000-4000-8000-0000000000b1');
+    const ps = [personne('A', { boiteId: b.id }), personne('B', { boiteId: b.id }), personne('C')];
+    const vues = boitesDeLAdresse(cleAdresse(ADR), ps, [b]);
+    expect(vues).toHaveLength(2);
+    const l = { ...nouvelleColonnePlan(T, ADR, null, 1, 5), emplacements: [b.id, null, null, null, null] };
+    const c = construirePlan([l], vues).panneaux[0].colonnes[0];
+    expect(bilanColonne(c)).toMatchObject({ total: 5, occupees: 1, vides: 4, aPositionner: 1 });
+    expect(libelleBilan(bilanColonne(c))).toBe('1 occupée · 4 vides · 5 au total');
+  });
+  it('plus de boîtes que de cases : excédent signalé, rien supprimé, capacité inchangée', () => {
+    const plan = vueColonne(7, 5);
+    const c = plan.panneaux[0].colonnes[0];
+    expect(c.emplacements).toHaveLength(5);
+    expect(bilanColonne(c)).toMatchObject({ total: 5, occupees: 5, vides: 0, aPositionner: 2, excedent: 2 });
+    expect(remplirDeHautEnBas(emplacementsDe(c), c.aPositionner.map((v) => v.cle))).toEqual(emplacementsDe(c));
+  });
+  it('boîte devenue vide (destinataire retiré) : son emplacement reste présent', () => {
+    const ps = [personne('X'), personne('Y')];
+    const vues = boitesDeLAdresse(cleAdresse(ADR), ps, []);
+    const l = { ...nouvelleColonnePlan(T, ADR, null, 1, 5), emplacements: [vues[0].cle, vues[1].cle, null, null, null] };
+    const apres = construirePlan([l], boitesDeLAdresse(cleAdresse(ADR), [ps[1]], [])).panneaux[0].colonnes[0];
+    expect(apres.emplacements).toHaveLength(5);
+    expect(bilanColonne(apres)).toMatchObject({ total: 5, occupees: 1, vides: 4 });
+  });
+  it('panneau de 16 colonnes × 5 : exactement 80 cases, quel que soit le nombre de destinataires', () => {
+    const ps = Array.from({ length: 120 }, (_, i) => personne(`P${i}`, { colonne: (i % 16) + 1 }));
+    const vues = boitesDeLAdresse(cleAdresse(ADR), ps, []);
+    const lignes = Array.from({ length: 16 }, (_, i) => nouvelleColonnePlan(T, ADR, null, i + 1, 5));
+    const plan = construirePlan(lignes, vues);
+    expect(plan.nbEmplacements).toBe(80);
+    expect(plan.panneaux[0].colonnes.every((c) => c.emplacements.length === 5)).toBe(true);
   });
 });

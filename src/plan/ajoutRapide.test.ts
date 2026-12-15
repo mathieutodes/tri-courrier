@@ -73,4 +73,29 @@ describe('plan produit par l’ajout rapide', () => {
     expect(r.lignes[0].emplacements).toEqual([null, 'boite-existante']);
     expect(r.boites).toEqual([]);
   });
+
+  it('plan existant : capacité conservée (jamais agrandie), boîte déjà à sa place = rien à faire', () => {
+    const existante = { ...nouvelleColonnePlan(T, ADR, 1, 1, 4), emplacements: ['implicite:a', null, null, null] };
+    const r = planDepuisAjout({
+      tourneeId: T,
+      adresse: ADR,
+      colonnes: [
+        {
+          panneau: 1,
+          colonne: 1,
+          hauteur: 6, // valeur du brouillon : ignorée pour une colonne existante
+          noms: [
+            { personId: 'a', position: 1 },
+            { personId: 'b', position: 2 },
+            { personId: 'c', position: 5 },
+          ],
+        },
+      ],
+      existantes: [existante],
+      boiteDe: new Map(),
+      nouvelId,
+    });
+    expect(r.lignes).toEqual([{ ...existante, emplacements: ['implicite:a', 'implicite:b', null, null] }]);
+    expect(r.nonPlaces).toBe(1);
+  });
 });

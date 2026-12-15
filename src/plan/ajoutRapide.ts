@@ -40,9 +40,10 @@ export function planDepuisAjout(o: {
   for (const c of o.colonnes) {
     const id = idPlanColonne(o.tourneeId, o.adresse, c.panneau, c.colonne);
     const ancienne = parId.get(id);
-    const base: (string | null)[] = ancienne ? [...ancienne.emplacements] : [];
-    // Jamais de réduction d'un plan existant ici ; agrandi si besoin.
-    while (base.length < c.hauteur) base.push(null);
+    // Colonne existante : sa capacité PHYSIQUE est conservée telle quelle (ni
+    // réduite ni agrandie ; seule la configuration du plan la change). Les
+    // boîtes déjà présentes occupent ces cases, elles ne s'y ajoutent pas.
+    const base: (string | null)[] = ancienne && ancienne.emplacements.length > 0 ? [...ancienne.emplacements] : Array.from({ length: c.hauteur }, () => null);
     const groupes = new Map<number, string[]>();
     for (const n of c.noms) {
       if (n.position === null || n.position < 1 || n.position > base.length) {
@@ -54,6 +55,8 @@ export function planDepuisAjout(o: {
     let change = !ancienne || base.length !== ancienne.emplacements.length;
     for (const [position, ids] of [...groupes].sort((a, b) => a[0] - b[0])) {
       const uniques = [...new Set(ids)];
+      const deja = uniques.length === 1 ? (o.boiteDe.get(uniques[0]) ?? `implicite:${uniques[0]}`) : null;
+      if (deja !== null && base[position - 1] === deja) continue; // déjà à cette place
       if (base[position - 1] !== null) {
         nonPlaces += uniques.length;
         continue;

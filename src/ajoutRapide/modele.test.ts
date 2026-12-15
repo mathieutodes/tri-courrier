@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   activerPlan,
+  capaciteFixe,
+  cleColonneBrouillon,
+  hauteurColonne,
   changerBoiteCourante,
   definirHauteur,
   definirHauteurParDefaut,
@@ -234,3 +237,16 @@ describe('Plan des boîtes pendant l’ajout rapide', () => {
     expect(b.entrees.map((e) => e.position)).toEqual([1, null]);
   });
 });
+
+describe('plan existant repris par l’ajout rapide', () => {
+  it('capacité des colonnes existantes conservée, même si « Boîtes par colonne » change', () => {
+    const b0 = activerPlan({ ...brouillonVide('T'), mode: 'colonne' as const }, true);
+    const b = { ...b0, plan: { ...b0.plan!, fixes: { [cleColonneBrouillon(null, 1)]: 4 }, existant: true } };
+    const c = definirHauteurParDefaut(b, 7);
+    expect(hauteurColonne(c, null, 1)).toBe(4);
+    expect(hauteurColonne(c, null, 2)).toBe(7);
+    expect(capaciteFixe(c, null, 1)).toBe(true);
+    expect(hauteurColonne(definirHauteur(c, null, 1, 9), null, 1)).toBe(4);
+  });
+});
+

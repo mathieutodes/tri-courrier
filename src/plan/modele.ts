@@ -181,6 +181,38 @@ export function construirePlan(lignesAdresse: PlanColonne[], vues: BoiteVue[]): 
   return { panneaux: liste, horsPlan: horsPlan.sort(parNom), nbEmplacements, nbPlacees: placees.size };
 }
 
+/**
+ * Bilan d'une colonne : le nombre de cases est sa CAPACITÉ PHYSIQUE totale.
+ * Les boîtes (physiques, distinctes : plusieurs destinataires d'une même boîte
+ * = une case) occupent ces cases, elles ne s'y ajoutent jamais. Les boîtes
+ * « à positionner » (position verticale inconnue) sont comptées à part ;
+ * `excedent` : celles qui ne tiendraient pas dans les cases libres.
+ */
+export interface BilanColonne {
+  total: number;
+  occupees: number;
+  vides: number;
+  /** Cases sans aucune boîte (où une boîte à positionner peut aller). */
+  libres: number;
+  aPositionner: number;
+  excedent: number;
+}
+
+export function bilanColonne(c: ColonneVue): BilanColonne {
+  const total = c.emplacements.length;
+  const occupees = c.emplacements.filter((e) => (e.boite ? e.boite.occupants.length > 0 : e.cle !== null)).length;
+  const libres = c.emplacements.filter((e) => e.boite === null && e.cle === null).length;
+  const aPositionner = c.aPositionner.length;
+  return { total, occupees, vides: total - occupees, libres, aPositionner, excedent: Math.max(0, aPositionner - libres) };
+}
+
+const pluriel = (n: number, s: string, p = `${s}s`) => `${n} ${n > 1 ? p : s}`;
+
+/** « 4 occupées · 1 vide · 5 au total » */
+export function libelleBilan(b: Pick<BilanColonne, 'total' | 'occupees' | 'vides'>): string {
+  return `${pluriel(b.occupees, 'occupée')} · ${pluriel(b.vides, 'vide')} · ${b.total} au total`;
+}
+
 /** Emplacements à ENREGISTRER pour une colonne, d'après sa vue (clés actuelles). */
 export function emplacementsDe(c: ColonneVue): (string | null)[] {
   return c.emplacements.map((e) => e.cle);

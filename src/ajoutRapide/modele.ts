@@ -59,6 +59,11 @@ export interface PlanBrouillon {
   hauteurs: Record<string, number>;
   /** Un plan existait déjà pour l'adresse : il est complété, jamais recréé. */
   existant?: boolean;
+  /**
+   * Capacité PHYSIQUE des colonnes du plan existant (même clé que `hauteurs`) :
+   * jamais modifiée par l'ajout rapide (seul CONFIGURER LE PLAN la change).
+   */
+  fixes?: Record<string, number>;
 }
 
 export interface AdresseBrouillon {
@@ -413,7 +418,13 @@ export const planActif = (b: Brouillon) => b.plan?.actif === true;
 
 export function hauteurColonne(b: Brouillon, panneauId: string | null, colonne: number): number {
   if (!b.plan) return 0;
-  return b.plan.hauteurs[cleColonneBrouillon(b.mode === 'colonne' ? null : panneauId, colonne)] ?? b.plan.defaut;
+  const k = cleColonneBrouillon(b.mode === 'colonne' ? null : panneauId, colonne);
+  return b.plan.fixes?.[k] ?? b.plan.hauteurs[k] ?? b.plan.defaut;
+}
+
+/** Colonne d'un plan existant : sa capacité physique n'est pas modifiable ici. */
+export function capaciteFixe(b: Brouillon, panneauId: string | null, colonne: number): boolean {
+  return b.plan?.fixes?.[cleColonneBrouillon(b.mode === 'colonne' ? null : panneauId, colonne)] !== undefined;
 }
 
 export function activerPlan(b: Brouillon, actif: boolean): Brouillon {
@@ -427,6 +438,7 @@ export function definirHauteurParDefaut(b: Brouillon, n: number): Brouillon {
 
 export function definirHauteur(b: Brouillon, panneauId: string | null, colonne: number, n: number): Brouillon {
   const plan = b.plan ?? { actif: true, defaut: 5, hauteurs: {} };
+  if (capaciteFixe(b, panneauId, colonne)) return b;
   return { ...b, plan: { ...plan, hauteurs: { ...plan.hauteurs, [cleColonneBrouillon(panneauId, colonne)]: borne(n, 1, MAX_BOITES_COLONNE) } } };
 }
 

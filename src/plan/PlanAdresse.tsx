@@ -3,13 +3,15 @@ import { enregistrerColonnesPlan, useColonnesPlan } from '../db/boiteStore';
 import { messageErreur } from '../db/messages';
 import type { BoiteVue } from '../services/controle';
 import ConfigurationPlan from './ConfigurationPlan';
-import { configurationInitiale, lignesDepuisConfiguration, type PanneauConfig } from './configuration';
+import { boitesParColonne, configurationInitiale, lignesDepuisConfiguration, type PanneauConfig } from './configuration';
 import FicheBoitePlan from './FicheBoitePlan';
 import {
   ajouterEmplacement,
+  bilanColonne,
   construirePlan,
   deplacer,
   emplacementsDe,
+  libelleBilan,
   liberer,
   lignesDeLAdresse,
   placer,
@@ -84,6 +86,7 @@ export default function PlanAdresse({ tid, adresse, cle, vues, onActionsBoite }:
     return (
       <ConfigurationPlan
         initiale={config}
+        connues={boitesParColonne(vues)}
         creation={!existe}
         busy={busy}
         onAnnuler={() => setConfig(null)}
@@ -115,6 +118,10 @@ export default function PlanAdresse({ tid, adresse, cle, vues, onActionsBoite }:
   }
 
   const aPositionner = plan.panneaux.flatMap((p) => p.colonnes.filter((c) => c.aPositionner.length > 0).map((c) => ({ p, c })));
+  const bilans = plan.panneaux.flatMap((p) => p.colonnes.map((c) => ({ p, c, b: bilanColonne(c) })));
+  const global = bilans.reduce((t, { b }) => ({ total: t.total + b.total, occupees: t.occupees + b.occupees, vides: t.vides + b.vides }), { total: 0, occupees: 0, vides: 0 });
+  const nbAPositionner = bilans.reduce((n, { b }) => n + b.aPositionner, 0);
+  const nomColonne = (p: { panneau: unknown }, c: { colonne: number }) => `${p.panneau !== null ? `Panneau ${String(p.panneau)} · ` : ''}Colonne ${c.colonne}`;
   const sel = courante;
   const libre = sel ? sel.colonne.emplacements.findIndex((e) => e.boite === null && e.cle === null) : -1;
 
@@ -134,6 +141,21 @@ export default function PlanAdresse({ tid, adresse, cle, vues, onActionsBoite }:
         }}
         onDeplacer={(col, de, vers) => void ecrire([{ col, emplacements: deplacer(emplacementsDe(col), de, vers) }])}
       />
+      <details className="plan-bilan">
+        <summary>
+          <span>Cases physiques : {libelleBilan(global)}</span>
+          {nbAPositionner > 0 && <span className="plan-bilan-apos"> · {nbAPositionner} boîte{nbAPositionner > 1 ? 's' : ''} à positionner (hors cases)</span>}
+        </summary>
+        <ul className="plan-bilan-liste">
+          {bilans.map(({ p, c, b }) => (
+            <li key={c.ligne.id}>
+              <span className="plan-bilan-col">{nomColonne(p, c)}</span>
+              <span>{libelleBilan(b)}</span>
+              {b.aPositionner > 0 && <span className="hint"> + {b.aPositionner} à positionner</span>}
+            </li>
+          ))}
+        </ul>
+      </details>
       <div className="plan-actions-barre">
         {annulation && (
           <button
@@ -159,12 +181,22 @@ export default function PlanAdresse({ tid, adresse, cle, vues, onActionsBoite }:
       {aPositionner.length > 0 && (
         <section className="form-card card plan-a-positionner">
           <span className="form-card-title">À positionner</span>
-          <p className="hint">Touchez les noms dans l’ordre réel, de haut en bas : chacun prend le premier emplacement libre de sa colonne.</p>
+          <p className="hint">
+            Boîtes dont la position verticale n’est pas encore connue : elles ne sont pas des cases supplémentaires. Touchez les noms dans l’ordre réel, de haut en bas : chacun prend le premier emplacement vide de sa colonne, sans agrandir la colonne.
+          </p>
           {aPositionner.map(({ p, c }) => (
             <div key={c.ligne.id} className="plan-a-positionner-col">
               <span className="plan-a-positionner-titre">
-                {p.panneau !== null ? `Panneau ${p.panneau} · ` : ''}Colonne {c.colonne}
+                {nomColonne(p, c)} <span className="hint">— {libelleBilan(bilanColonne(c))}</span>
               </span>
+              {bilanColonne(c).excedent > 0 && (
+                <p className="hint is-alerte" role="status">
+                  {bilanColonne(c).excedent > 1
+                    ? `Plus de boîtes que de cases libres : ${bilanColonne(c).excedent} boîtes ne peuvent pas être placées. Elles restent ici`
+                    : 'Plus de boîtes que de cases libres : 1 boîte ne peut pas être placée. Elle reste ici'}
+                  {' '}(rien n’est supprimé) ; si la colonne compte réellement plus de boîtes, modifiez sa capacité (CONFIGURER LE PLAN).
+                </p>
+              )}
               <div className="plan-puces">
                 {c.aPositionner.map((v) => (
                   <button
@@ -175,7 +207,7 @@ export default function PlanAdresse({ tid, adresse, cle, vues, onActionsBoite }:
                     onClick={() => {
                       const e = emplacementsDe(c);
                       if (!e.includes(null)) {
-                        setMessage(`Colonne ${c.colonne} : aucun emplacement libre. Ajoutez-en un (CONFIGURER LE PLAN ou toucher une case).`);
+                        setMessage(`Colonne ${c.colonne} complète (${c.emplacements.length} cases) : la boîte reste à positionner. Si la colonne compte réellement plus de boîtes, modifiez sa capacité (CONFIGURER LE PLAN).`);
                         return;
                       }
                       void ecrire([{ col: c, emplacements: remplirDeHautEnBas(e, [v.cle]) }]);

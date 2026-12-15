@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { MAX_PANNEAU, normaliserPanneau } from '../utils/emplacement';
 import {
   bornerHauteur,
+  colonnesTropPetites,
   erreurConfiguration,
   memeConfiguration,
   memeHauteur,
@@ -18,6 +19,8 @@ interface Props {
   busy: boolean;
   onAnnuler: () => void;
   onValider: (config: PanneauConfig[]) => void;
+  /** Boîtes physiques distinctes déjà connues par colonne (`panneau|colonne`). */
+  connues?: Map<string, number>;
 }
 
 function Pas({ libelle, valeur, min, max, onChange }: { libelle: string; valeur: number; min: number; max: number; onChange: (n: number) => void }) {
@@ -65,19 +68,20 @@ function Apercu({ p }: { p: PanneauConfig }) {
  * configuration pour tous les panneaux, ajout / retrait de colonne et de
  * boîte. Aperçu en direct.
  */
-export default function ConfigurationPlan({ initiale, creation, busy, onAnnuler, onValider }: Props) {
+export default function ConfigurationPlan({ initiale, creation, busy, onAnnuler, onValider, connues }: Props) {
   const [ps, setPs] = useState<PanneauConfig[]>(initiale);
   const [detail, setDetail] = useState<Set<string>>(
     () => new Set(initiale.filter((p) => new Set(p.hauteurs).size > 1).map((p) => p.ref)),
   );
   const erreur = erreurConfiguration(ps);
   const total = totalEmplacements(ps);
+  const tropPetites = connues ? colonnesTropPetites(ps, connues) : [];
   const maj = (ref: string, f: (p: PanneauConfig) => PanneauConfig) => setPs((l) => l.map((p) => (p.ref === ref ? f(p) : p)));
 
   return (
     <div className="plan-config">
       <p className="hint">
-        Indiquez le nombre de colonnes et de boîtes par colonne : tous les emplacements sont créés d’un coup. Les destinataires ne sont ni créés ni modifiés.
+        Indiquez le nombre de colonnes et le nombre TOTAL de boîtes physiques de chaque colonne, boîtes déjà occupées comprises (5 boîtes dont 4 occupées : indiquez 5). Les boîtes existantes prennent place dans ces cases, elles ne s’y ajoutent pas. Les destinataires ne sont ni créés ni modifiés.
       </p>
       {ps.map((p, i) => {
         const reguliere = new Set(p.hauteurs).size <= 1;
@@ -188,6 +192,14 @@ export default function ConfigurationPlan({ initiale, creation, busy, onAnnuler,
         >
           AJOUTER UN PANNEAU
         </button>
+      )}
+      {tropPetites.length > 0 && (
+        <p className="hint is-alerte" role="status">
+          {tropPetites
+            .map((t) => `${t.panneau !== null ? `Panneau ${t.panneau}, c` : 'C'}olonne ${t.colonne} : ${t.boites} boîtes connues pour ${t.capacite} cases`)
+            .join(' · ')}
+          . Les boîtes en trop resteront « à positionner » (rien n’est supprimé).
+        </p>
       )}
       {erreur && (
         <p className="field-error" role="alert">
