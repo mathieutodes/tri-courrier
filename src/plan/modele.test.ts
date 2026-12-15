@@ -1,0 +1,162 @@
+import { describe, expect, it } from 'vitest';
+import { boitesDeLAdresse, cleAdresse } from '../services/controle';
+import type { Boite } from '../types/boite';
+import type { Person } from '../types/person';
+import {
+  ajouterEmplacement,
+  construirePlan,
+  deplacer,
+  emplacementsDe,
+  idPlanColonne,
+  liberer,
+  lignesDeLAdresse,
+  localiserDestinataire,
+  nouvelleColonnePlan,
+  placer,
+  redimensionner,
+  remplirDeHautEnBas,
+  supprimerEmplacement,
+  type PlanColonne,
+} from './modele';
+
+// Données FICTIVES.
+const T = 'aaaaaaaa-0000-4000-8000-000000000001';
+const ADR = '9 Rue Fictive';
+let n = 0;
+function personne(nom: string, champs: Partial<Person> = {}): Person {
+  n++;
+  return {
+    id: `dddddddd-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    nom,
+    prenom: null,
+    adresse: ADR,
+    numeroRue: 9,
+    rueId: null,
+    colonne: 1,
+    panneau: null,
+    logement: null,
+    reexpedition: false,
+    reexpeditionDebut: null,
+    reexpeditionFin: null,
+    remarque: null,
+    ...champs,
+  } as Person;
+}
+function boite(id: string, champs: Partial<Boite> = {}): Boite {
+  return {
+    id,
+    tourneeId: T,
+    adresse: ADR,
+    numeroRue: 9,
+    rueId: null,
+    panneau: null,
+    colonne: 1,
+    logement: null,
+    etat: 'a-verifier',
+    verifieLe: null,
+    signature: null,
+    controleCompletLe: null,
+    nbAjoutes: 0,
+    nbModifies: 0,
+    nbRetires: 0,
+    ...champs,
+  };
+}
+
+describe('déplacement vertical', () => {
+  it('exemple : DUPONT de la position 2 vers la 4', () => {
+    const avant = ['MARTIN', 'DUPONT', 'PETIT', 'ROBERT', 'DURAND'];
+    expect(deplacer(avant, 1, 3)).toEqual(['MARTIN', 'PETIT', 'ROBERT', 'DUPONT', 'DURAND']);
+    expect(avant).toEqual(['MARTIN', 'DUPONT', 'PETIT', 'ROBERT', 'DURAND']); // jamais modifié en place
+  });
+  it('les emplacements vides glissent aussi ; bornes respectées', () => {
+    expect(deplacer(['A', null, 'B'], 0, 2)).toEqual([null, 'B', 'A']);
+    expect(deplacer(['A', 'B'], 0, 99)).toEqual(['B', 'A']);
+    expect(deplacer(['A', 'B'], 5, 0)).toEqual(['A', 'B']);
+  });
+});
+
+describe('modifications de colonne', () => {
+  it('placer, libérer, remplir, ajouter, supprimer, redimensionner', () => {
+    expect(placer([null, 'X', null], 2, 'X')).toEqual([null, null, 'X']);
+    expect(placer(['Y', null], 0, 'X')).toEqual(['Y', null]); // jamais sur une boîte
+    expect(liberer(['X', 'Y'], 0)).toEqual([null, 'Y']);
+    expect(remplirDeHautEnBas([null, 'Y', null, null], ['A', 'B'])).toEqual(['A', 'Y', 'B', null]);
+    expect(ajouterEmplacement(['A'])).toEqual(['A', null]);
+    expect(supprimerEmplacement(['A', 'B', 'C'], 1)).toEqual(['A', 'C']);
+    expect(redimensionner(['A', null], 4).emplacements).toEqual(['A', null, null, null]);
+    expect(redimensionner(['A', null, 'B'], 1)).toEqual({ emplacements: ['A'], retirees: ['B'] });
+  });
+  it('16 colonnes × 5 boîtes = 80 emplacements créés en une fois', () => {
+    const cols = Array.from({ length: 16 }, (_, i) => nouvelleColonnePlan(T, ADR, 2, i + 1, 5));
+    expect(cols.reduce((s, c) => s + c.emplacements.length, 0)).toBe(80);
+    expect(new Set(cols.map((c) => c.id)).size).toBe(16);
+  });
+});
+
+describe('identifiant déterministe', () => {
+  it('même colonne -> même identifiant, quel que soit le téléphone ou la graphie', () => {
+    const a = idPlanColonne(T, '9 rue fictive', 'g1', 3);
+    expect(a).toBe(idPlanColonne(T, '9 RUE FICTIVE', 'G1', 3));
+    expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(a).not.toBe(idPlanColonne(T, ADR, 'G1', 4));
+    expect(a).not.toBe(idPlanColonne(T, ADR, 'G2', 3));
+  });
+});
+
+describe('construction du plan', () => {
+  const martin = personne('MARTIN');
+  const dupont = personne('DUPONT', { boiteId: 'b-partagee' });
+  const dupontB = personne('DUPONT', { prenom: 'Léa', boiteId: 'b-partagee' });
+  const petit = personne('PETIT');
+  const ailleurs = personne('ROBERT', { colonne: 2 });
+  const boites = [boite('b-partagee'), boite('b-vide')];
+  const vues = boitesDeLAdresse(cleAdresse(ADR), [martin, dupont, dupontB, petit, ailleurs], boites);
+  const col1: PlanColonne = { ...nouvelleColonnePlan(T, ADR, null, 1, 4), emplacements: [`implicite:${martin.id}`, 'b-partagee', null, 'b-vide'] };
+
+  it('résout les boîtes, garde ensemble les occupants d’une même boîte, et liste les boîtes à positionner', () => {
+    const plan = construirePlan(lignesDeLAdresse([col1], T, cleAdresse(ADR)), vues);
+    const c = plan.panneaux[0].colonnes[0];
+    expect(c.emplacements.map((e) => e.boite?.occupants.map((o) => o.nom).join('+') ?? null)).toEqual(['MARTIN', 'DUPONT+DUPONT', null, '']);
+    expect(c.aPositionner.map((v) => v.occupants[0].nom)).toEqual(['PETIT']);
+    expect(plan.horsPlan.map((v) => v.occupants[0].nom)).toEqual(['ROBERT']); // colonne 2 absente du plan
+    expect(localiserDestinataire(plan, dupontB.id)?.emplacement.position).toBe(2);
+    expect(localiserDestinataire(plan, petit.id)).toBeNull(); // jamais de position inventée
+  });
+
+  it('suit un destinataire rattaché depuis à une boîte réelle', () => {
+    const rattache = { ...martin, boiteId: 'b-vide' };
+    const v2 = boitesDeLAdresse(cleAdresse(ADR), [rattache, dupont, dupontB, petit], boites);
+    const plan = construirePlan([{ ...col1, emplacements: [`implicite:${martin.id}`, null, null, null] }], v2);
+    expect(plan.panneaux[0].colonnes[0].emplacements[0].boite?.cle).toBe('b-vide');
+  });
+
+  it('boîte changée de colonne ailleurs : retirée de la position (à positionner dans sa colonne)', () => {
+    const deplace = { ...petit, colonne: 2 };
+    const v2 = boitesDeLAdresse(cleAdresse(ADR), [martin, deplace], boites);
+    const col2 = nouvelleColonnePlan(T, ADR, null, 2, 1);
+    const plan = construirePlan(lignesDeLAdresse([{ ...col1, emplacements: [`implicite:${petit.id}`] }, col2], T, cleAdresse(ADR)), v2);
+    expect(plan.panneaux[0].colonnes[0].emplacements[0]).toMatchObject({ boite: null, cle: null });
+    expect(plan.panneaux[0].colonnes[1].aPositionner.map((v) => v.occupants[0].nom)).toEqual(['PETIT']);
+  });
+
+  it('boîte encore inconnue de ce téléphone : son placement est conservé à l’enregistrement', () => {
+    const plan = construirePlan([{ ...col1, emplacements: ['b-pas-encore-recue', null] }], vues);
+    expect(emplacementsDe(plan.panneaux[0].colonnes[0])).toEqual(['b-pas-encore-recue', null]);
+  });
+
+  it('destinataire retiré : son emplacement reste, vide', () => {
+    const plan = construirePlan([{ ...col1, emplacements: ['implicite:inconnu', 'b-vide'] }], vues);
+    expect(emplacementsDe(plan.panneaux[0].colonnes[0])).toEqual([null, 'b-vide']);
+  });
+
+  it('une même boîte n’occupe jamais deux positions', () => {
+    const plan = construirePlan([{ ...col1, emplacements: ['b-vide', 'b-vide'] }], vues);
+    expect(emplacementsDe(plan.panneaux[0].colonnes[0])).toEqual(['b-vide', null]);
+  });
+
+  it('colonnes vides ou d’une autre tournée ignorées', () => {
+    expect(lignesDeLAdresse([{ ...col1, emplacements: [] }], T, cleAdresse(ADR))).toEqual([]);
+    expect(lignesDeLAdresse([{ ...col1, tourneeId: 'autre' }], T, cleAdresse(ADR))).toEqual([]);
+  });
+});

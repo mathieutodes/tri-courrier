@@ -18,6 +18,7 @@ import {
 import {
   cle,
   boiteDepuisLigne,
+  planColonneDepuisLigne,
   destinataireDepuisLigne,
   donneesSync,
   egal,
@@ -100,8 +101,8 @@ export interface OptionsMoteur {
 }
 
 const SEUILS_PAR_DEFAUT: SeuilsSuppression = { suppressions: 20, pourcentage: 10, minimumPourcentage: 5 };
-const ORDRE_CREATION: TableSync[] = ['tournees', 'rues', 'boites', 'destinataires'];
-const ORDRE_SUPPRESSION: TableSync[] = ['destinataires', 'boites', 'rues', 'tournees'];
+const ORDRE_CREATION: TableSync[] = ['tournees', 'rues', 'boites', 'destinataires', 'plan_colonnes'];
+const ORDRE_SUPPRESSION: TableSync[] = ['plan_colonnes', 'destinataires', 'boites', 'rues', 'tournees'];
 /** Historique local : les anomalies déjà traitées sont oubliées en premier. */
 const MAX_CONFLITS_CONSERVES = 5000;
 
@@ -113,6 +114,7 @@ function ecrire(ch: ChangementsLocaux, table: TableSync, ligne: Record<string, u
   if (table === 'tournees') ch.tournees.ecrire.push(tourneeDepuisLigne(ligne));
   else if (table === 'rues') ch.rues.ecrire.push(rueDepuisLigne(ligne));
   else if (table === 'boites') ch.boites.ecrire.push(boiteDepuisLigne(ligne));
+  else if (table === 'plan_colonnes') ch.plan_colonnes.ecrire.push(planColonneDepuisLigne(ligne));
   else ch.destinataires.ecrire.push(destinataireDepuisLigne(ligne));
 }
 
@@ -426,6 +428,13 @@ export class MoteurSync {
       const local = await this.o.depot.lire();
       e.tourneesNonPartagees = local.tournees.map((t) => t.id);
       e.curseur = 0;
+      e.lecturePlans = true;
+      await this.o.meta.enregistrer(e);
+    } else if (!e.lecturePlans) {
+      // Mise à jour vers la version avec PLAN DES BOÎTES : relecture complète
+      // unique (les lignes reçues identiques ne changent rien localement).
+      e.curseur = 0;
+      e.lecturePlans = true;
       await this.o.meta.enregistrer(e);
     }
     if (e.aPurger) e = await this.purger(e);
@@ -488,6 +497,7 @@ export class MoteurSync {
       this.oublierTournees(e, hors);
       const aRetirer = new Set([...locales.tournees.map((t) => t.id).filter(hors), ...(effacee ? [effacee] : [])]);
       for (const b of locales.boites ?? []) if (hors(b.tourneeId)) aRetirer.add(b.tourneeId);
+      for (const l of locales.planColonnes ?? []) if (hors(l.tourneeId)) aRetirer.add(l.tourneeId);
       e.aPurger = {
         tournees: [...aRetirer],
         garder: locales.tournees.some((t) => t.id === nouveau)
@@ -823,9 +833,9 @@ export class MoteurSync {
     const nonPartagees = new Set([...e.tourneesNonPartagees, ...(e.aPurger?.tournees ?? [])]);
     const lignes = new Map<string, Ligne>();
     const tourneeOp = new Map<string, string>();
-    const creations: Record<TableSync, Operation[]> = { tournees: [], rues: [], destinataires: [], boites: [] };
+    const creations: Record<TableSync, Operation[]> = { tournees: [], rues: [], destinataires: [], boites: [], plan_colonnes: [] };
     const modifications: Operation[] = [];
-    const suppressions: Record<TableSync, Operation[]> = { tournees: [], rues: [], destinataires: [], boites: [] };
+    const suppressions: Record<TableSync, Operation[]> = { tournees: [], rues: [], destinataires: [], boites: [], plan_colonnes: [] };
     const retraits = e.retraits ?? {};
     const nouvelOp = (op: Operation, tournee: string) => {
       tourneeOp.set(op.op_id, tournee);

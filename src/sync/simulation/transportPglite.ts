@@ -114,7 +114,7 @@ export class TransportPglite implements ServeurSync, ServeurAcces {
   }
 
   changementsDepuis(curseur: number, limite: number, perimetre: string): Promise<PageChangements> {
-    return this.rpc<PageChangements>('changements_depuis_v3', [curseur, limite, perimetre]);
+    return this.rpc<PageChangements>('changements_depuis_v4', [curseur, limite, perimetre]);
   }
 
   async appliquerOperations(lot: { operations: Operation[]; jetons_suppression: string[] }): Promise<ResultatOperation[]> {

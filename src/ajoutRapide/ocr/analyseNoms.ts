@@ -241,6 +241,8 @@ export interface Candidat extends Interpretation {
   illisible?: boolean;
   /** Position de l'étiquette dans l'image analysée (relecture d'une seule étiquette). */
   quad?: [number, number][];
+  /** Centre vertical de l'étiquette (0 = haut, 1 = bas de l'image analysée, inclinaison corrigée). */
+  yRelatif?: number;
 }
 
 /**

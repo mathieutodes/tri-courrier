@@ -10,6 +10,7 @@ import { ensureRuesLoaded, useRues } from '../db/rueStore';
 import { useTourneeActive } from '../db/tourneeStore';
 import { compterSynchronises, useEtatControleur } from '../sync/controleur';
 import { LIBELLES, statutAffiche } from '../sync/libellesSync';
+import { enregistrerPlanAjoutRapide } from '../plan/enregistrementAjout';
 import EtapeAdresse from '../components/ajoutRapide/EtapeAdresse';
 import EtapeOrganisation from '../components/ajoutRapide/EtapeOrganisation';
 import EtapeRecap from '../components/ajoutRapide/EtapeRecap';
@@ -86,6 +87,7 @@ function Parcours({ tourneeId, onNouveau }: { tourneeId: string; onNouveau: () =
   const [enCours, setEnCours] = useState(false);
   const verrou = useRef(false);
   const [erreur, setErreur] = useState<string | null>(null);
+  const [notePlan, setNotePlan] = useState<string | null>(null);
   const [resultat, setResultat] = useState<ResultatImport | null>(null);
   const tourneeChangee = (tournee?.id ?? '') !== tourneeId;
 
@@ -113,6 +115,17 @@ function Parcours({ tourneeId, onNouveau }: { tourneeId: string; onNouveau: () =
     setErreur(null);
     try {
       const r = await ajoutRapideSynced(tourneeId, versDestinataires(b));
+      // Plan des boîtes (facultatif) : APRÈS les destinataires ; un échec ne
+      // retire jamais un destinataire enregistré.
+      let plan: string | null = null;
+      if (b.plan?.actif) {
+        plan = await enregistrerPlanAjoutRapide(b, tourneeId)
+          .then((n) =>
+            n === null ? null : n > 0 ? `Plan des boîtes enregistré · ${n} nom${n > 1 ? 's' : ''} à positionner (VÉRIFICATION ADRESSE).` : 'Plan des boîtes enregistré.',
+          )
+          .catch((e: unknown) => `Le plan des boîtes n’a pas pu être enregistré (${messageErreur(e)}). Les destinataires le sont : créez le plan depuis VÉRIFICATION ADRESSE.`);
+      }
+      setNotePlan(plan);
       // Enregistrement local complet : le brouillon peut disparaître.
       await terminer().catch(() => {});
       setResultat(r);
@@ -125,7 +138,7 @@ function Parcours({ tourneeId, onNouveau }: { tourneeId: string; onNouveau: () =
   }
 
   if (resultat) {
-    return <CompteRendu resultat={resultat} tourneeNom={tournee?.nom ?? ''} onNouveau={onNouveau} />;
+    return <CompteRendu resultat={resultat} tourneeNom={tournee?.nom ?? ''} onNouveau={onNouveau} notePlan={notePlan} />;
   }
 
   const retour = () => {
@@ -232,7 +245,17 @@ function Parcours({ tourneeId, onNouveau }: { tourneeId: string; onNouveau: () =
   );
 }
 
-function CompteRendu({ resultat: r, tourneeNom, onNouveau }: { resultat: ResultatImport; tourneeNom: string; onNouveau: () => void }) {
+function CompteRendu({
+  resultat: r,
+  tourneeNom,
+  onNouveau,
+  notePlan,
+}: {
+  resultat: ResultatImport;
+  tourneeNom: string;
+  onNouveau: () => void;
+  notePlan: string | null;
+}) {
   const etat = useEtatControleur();
   const [envoyes, setEnvoyes] = useState(0);
   useEffect(() => {
@@ -263,6 +286,7 @@ function CompteRendu({ resultat: r, tourneeNom, onNouveau }: { resultat: Resulta
             <li>Doublons fusionnés (jamais dupliqués) : <strong>{r.fusion.doublonsFusionnes}</strong></li>
             {r.ruesCreated > 0 && <li>Nouvelle rue créée : <strong>{r.ruesCreated}</strong></li>}
             <li>Conflits à vérifier : <strong>{r.fusion.conflits.length}</strong></li>
+            {notePlan && <li>{notePlan}</li>}
             <li>Synchronisation : {sync}</li>
           </ul>
         </div>

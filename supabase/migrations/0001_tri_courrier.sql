@@ -185,6 +185,40 @@ create table tri.boites (
 create index boites_seq on tri.boites (seq);
 create index boites_tournee on tri.boites (tournee_id);
 
+-- PLAN DES BOÎTES (facultatif) : ordre PHYSIQUE des boîtes d'une colonne
+-- d'un panneau d'une adresse, de haut en bas. Une ligne par colonne ;
+-- `emplacements` contient, pour chaque position, la clé d'une boîte
+-- (identifiant de boîte, ou « implicite:<destinataire> ») ou null (vide).
+-- L'ordre complet d'une colonne est écrit d'un bloc : jamais deux boîtes à la
+-- même position, jamais un ordre partiel. Aucune boîte ni aucun destinataire
+-- n'est créé, modifié ou supprimé par le plan.
+create function tri.emplacements_valides(p jsonb) returns boolean
+language sql immutable set search_path = '' as $$
+  select jsonb_typeof(p) = 'array' and jsonb_array_length(p) <= 40 and not exists (
+    select 1 from jsonb_array_elements(p) e
+    where not (jsonb_typeof(e) = 'null'
+               or (jsonb_typeof(e) = 'string' and char_length(e #>> '{}') between 1 and 80
+                   and (e #>> '{}') !~ '[[:cntrl:]]'))
+  )
+$$;
+
+create table tri.plan_colonnes (
+  id uuid primary key,
+  tournee_id uuid not null references tri.tournees (id),
+  adresse text not null check (length(btrim(adresse)) between 1 and 300),
+  panneau text check (panneau is null or (char_length(panneau) between 1 and 50 and panneau !~ '[[:cntrl:]]')),
+  colonne integer not null check (colonne between 1 and 16),
+  designation text check (designation is null or (char_length(designation) between 1 and 60 and designation !~ '[[:cntrl:]]')),
+  emplacements jsonb not null default '[]'::jsonb check (tri.emplacements_valides(emplacements)),
+  cree_le timestamptz not null default now(),
+  version bigint not null default 1,
+  seq bigint not null,
+  modifie_le timestamptz not null default now(),
+  supprime_le timestamptz
+);
+create index plan_colonnes_seq on tri.plan_colonnes (seq);
+create index plan_colonnes_tournee on tri.plan_colonnes (tournee_id);
+
 create table tri.destinataires (
   id uuid primary key,
   tournee_id uuid not null references tri.tournees (id),
@@ -237,7 +271,7 @@ create table tri.fusions (
 -- jamais réapparaître une fiche.
 create table tri.pierres_tombales (
   table_nom text not null constraint pierres_tombales_table_nom_check
-    check (table_nom in ('tournees', 'rues', 'destinataires', 'boites')),
+    check (table_nom in ('tournees', 'rues', 'destinataires', 'boites', 'plan_colonnes')),
   id uuid not null,
   tournee_id uuid,
   seq bigint not null,
@@ -317,6 +351,7 @@ alter table tri.suppressions enable row level security;
 alter table tri.autorisations_suppression enable row level security;
 alter table tri.invitations enable row level security;
 alter table tri.boites enable row level security;
+alter table tri.plan_colonnes enable row level security;
 alter table tri.fusions enable row level security;
 alter table tri.journal_retraits enable row level security;
 alter table tri.activite enable row level security;
@@ -393,6 +428,10 @@ create trigger destinataires_tournee before update on tri.destinataires
 create trigger boites_horodater before insert or update on tri.boites
   for each row execute function tri.horodater();
 create trigger boites_tournee before update on tri.boites
+  for each row execute function tri.tournee_immuable();
+create trigger plan_colonnes_horodater before insert or update on tri.plan_colonnes
+  for each row execute function tri.horodater();
+create trigger plan_colonnes_tournee before update on tri.plan_colonnes
   for each row execute function tri.tournee_immuable();
 
 -- Cloisonnement : la boîte d'un destinataire appartient à SA tournée. Une
@@ -516,6 +555,7 @@ language sql stable security definer set search_path = '' as $$
       when 'rues' then (select tournee_id from tri.rues where id = p_id)
       when 'destinataires' then (select tournee_id from tri.destinataires where id = p_id)
       when 'boites' then (select tournee_id from tri.boites where id = p_id)
+      when 'plan_colonnes' then (select tournee_id from tri.plan_colonnes where id = p_id)
     end,
     (select tournee_id from tri.pierres_tombales where table_nom = p_table and id = p_id)
   )
@@ -854,6 +894,12 @@ language sql immutable set search_path = '' as $$
       "verification": ["etat", "verifie_le", "signature", "nb_ajoutes", "nb_modifies", "nb_retires"],
       "controle": ["controle_complet_le"]
     }'::jsonb
+    when 'plan_colonnes' then '{
+      "adresse": ["adresse"],
+      "emplacement": ["panneau", "colonne"],
+      "designation": ["designation"],
+      "emplacements": ["emplacements"]
+    }'::jsonb
   end
 $$;
 
@@ -878,6 +924,8 @@ begin
     select to_jsonb(d) into v from tri.destinataires d where id = p_id;
   elsif p_table = 'boites' then
     select to_jsonb(b) into v from tri.boites b where id = p_id;
+  elsif p_table = 'plan_colonnes' then
+    select to_jsonb(p) into v from tri.plan_colonnes p where id = p_id;
   else
     raise exception 'table-inconnue';
   end if;
@@ -908,7 +956,10 @@ end $$;
 -- `tri.exiger_acces()` met à jour la date de dernier accès de l'appareil.
 -- Lecture commune : `p_tournee` NULL = toutes (ADMIN). Le périmètre est
 -- TOUJOURS fourni par `tri.perimetre()`, jamais par le téléphone.
-create function tri.changements(p_curseur bigint, p_limite integer, p_boites boolean, p_tournee uuid) returns jsonb
+-- `p_plans` : plan des boîtes, transmis UNIQUEMENT aux versions qui le
+-- connaissent (changements_depuis_v4) ; les autres ne reçoivent jamais
+-- cette table (elles la prendraient pour des destinataires).
+create function tri.changements(p_curseur bigint, p_limite integer, p_boites boolean, p_tournee uuid, p_plans boolean) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   v_limite integer := least(greatest(coalesce(p_limite, 500), 1), 1000);
@@ -923,8 +974,11 @@ begin
       where seq > p_curseur and (p_tournee is null or tournee_id = p_tournee)
     union all select 'boites', id, seq from tri.boites
       where p_boites and seq > p_curseur and (p_tournee is null or tournee_id = p_tournee)
+    union all select 'plan_colonnes', id, seq from tri.plan_colonnes
+      where p_plans and seq > p_curseur and (p_tournee is null or tournee_id = p_tournee)
     union all select table_nom, id, seq from tri.pierres_tombales
-      where seq > p_curseur and (p_boites or table_nom <> 'boites') and (p_tournee is null or tournee_id = p_tournee)
+      where seq > p_curseur and (p_boites or table_nom <> 'boites') and (p_plans or table_nom <> 'plan_colonnes')
+        and (p_tournee is null or tournee_id = p_tournee)
   ), page as (
     select * from ch order by seq limit v_limite
   )
@@ -938,6 +992,11 @@ begin
     'termine', v_n < v_limite
   );
 end $$;
+
+create function tri.changements(p_curseur bigint, p_limite integer, p_boites boolean, p_tournee uuid) returns jsonb
+language sql security definer set search_path = '' as $$
+  select tri.changements(p_curseur, p_limite, p_boites, p_tournee, false)
+$$;
 
 -- Anciennes versions de l'application : même périmètre. Sans tournée, une
 -- erreur SANS verrouillage ('tournee-requise') : ces versions gardent leurs
@@ -996,6 +1055,32 @@ begin
     );
   end if;
   return v_res || tri.changements(p_curseur, p_limite, true, case when v_perimetre <> 'tout' then v_perimetre::uuid end);
+end $$;
+
+-- Version 4 : version 3 + PLAN DES BOÎTES (table plan_colonnes).
+create function public.changements_depuis_v4(p_curseur bigint, p_limite integer, p_perimetre text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_perimetre text;
+  v_res jsonb;
+begin
+  perform tri.exiger_acces();
+  v_perimetre := tri.perimetre();
+  v_res := jsonb_build_object(
+    'perimetre', v_perimetre,
+    'tournee', (select jsonb_build_object('id', id, 'nom', nom, 'cree_le', cree_le)
+                from tri.tournees where id = tri.tournee_affectee())
+  );
+  if v_perimetre = 'aucun' or p_perimetre is distinct from v_perimetre then
+    return v_res || jsonb_build_object(
+      'changement_perimetre', true,
+      -- Ancienne tournée EFFACÉE définitivement : rien ne doit en rester.
+      'effacee', exists (select 1 from tri.pierres_tombales
+                         where table_nom = 'tournees' and motif = 'effacement' and id = tri.uuid_ou_null(p_perimetre)),
+      'changements', '[]'::jsonb, 'curseur', p_curseur, 'termine', true
+    );
+  end if;
+  return v_res || tri.changements(p_curseur, p_limite, true, case when v_perimetre <> 'tout' then v_perimetre::uuid end, true);
 end $$;
 
 -- -----------------------------------------------------------------------------
@@ -1123,6 +1208,8 @@ begin
     select to_jsonb(r) into v_actuel from tri.rues r where id = v_id for update;
   elsif v_table = 'boites' then
     select to_jsonb(b) into v_actuel from tri.boites b where id = v_id for update;
+  elsif v_table = 'plan_colonnes' then
+    select to_jsonb(p) into v_actuel from tri.plan_colonnes p where id = v_id for update;
   else
     select to_jsonb(d) into v_actuel from tri.destinataires d where id = v_id for update;
   end if;
@@ -1138,6 +1225,23 @@ begin
         insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, valeur_ecartee, message, op_id)
           values (v_table, v_id, v_tournee, 'modification-sur-supprime', v_valeurs, 'Création d’une fiche déjà supprimée', v_op_id);
         return jsonb_build_object('statut', 'refuse-supprime');
+      end if;
+      if v_table = 'plan_colonnes' then
+        -- Même colonne créée sur deux téléphones (identifiant déterministe) :
+        -- traitée comme une modification de l'ordre complet. La dernière
+        -- reçue par le serveur gagne ; l'autre est conservée (anomalies).
+        v_champs := '["designation", "emplacements"]'::jsonb;
+        v_cur := tri.sous_ensemble(v_actuel, v_champs);
+        v_ap := tri.sous_ensemble(to_jsonb(jsonb_populate_record(null::tri.plan_colonnes, v_actuel || v_valeurs)), v_champs);
+        if v_ap <> v_cur then
+          insert into tri.conflits (table_nom, enregistrement_id, tournee_id, type, groupe, valeur_retenue, valeur_ecartee, op_id)
+            values (v_table, v_id, v_tournee, 'meme-champ', 'emplacements', v_ap, v_cur, v_op_id);
+          update tri.plan_colonnes
+            set designation = v_ap ->> 'designation', emplacements = coalesce(v_ap -> 'emplacements', '[]'::jsonb)
+            where id = v_id;
+          return jsonb_build_object('statut', 'conflit-resolu', 'conflits', jsonb_build_array(
+            jsonb_build_object('groupe', 'emplacements', 'retenue', v_ap, 'ecartee', v_cur)));
+        end if;
       end if;
       return jsonb_build_object('statut', 'deja-applique');
     end if;
@@ -1160,6 +1264,10 @@ begin
              coalesce(b.etat, 'a-verifier'), b.verifie_le, b.signature, b.controle_complet_le,
              coalesce(b.nb_ajoutes, 0), coalesce(b.nb_modifies, 0), coalesce(b.nb_retires, 0), 0
       from jsonb_populate_record(null::tri.boites, v_valeurs) b;
+    elsif v_table = 'plan_colonnes' then
+      insert into tri.plan_colonnes (id, tournee_id, adresse, panneau, colonne, designation, emplacements, seq)
+      select v_id, p.tournee_id, p.adresse, p.panneau, p.colonne, p.designation, coalesce(p.emplacements, '[]'::jsonb), 0
+      from jsonb_populate_record(null::tri.plan_colonnes, v_valeurs) p;
     else
       insert into tri.destinataires (
         id, tournee_id, nom, prenom, adresse, numero_rue, rue_id, colonne, panneau, logement, rfx,
@@ -1187,6 +1295,7 @@ begin
     if v_table = 'tournees' then
       update tri.destinataires set supprime_le = v_maintenant where tournee_id = v_id and supprime_le is null;
       update tri.boites set supprime_le = v_maintenant where tournee_id = v_id and supprime_le is null;
+      update tri.plan_colonnes set supprime_le = v_maintenant where tournee_id = v_id and supprime_le is null;
       update tri.rues set supprime_le = v_maintenant where tournee_id = v_id and supprime_le is null;
       update tri.tournees set supprime_le = v_maintenant where id = v_id;
     elsif v_table = 'rues' then
@@ -1215,6 +1324,8 @@ begin
         update tri.destinataires set boite_id = v_id where boite_id = v_id and supprime_le is null;
       end if;
       update tri.boites set supprime_le = v_maintenant where id = v_id;
+    elsif v_table = 'plan_colonnes' then
+      update tri.plan_colonnes set supprime_le = v_maintenant where id = v_id;
     else
       update tri.destinataires set supprime_le = v_maintenant where id = v_id;
     end if;
@@ -1246,6 +1357,9 @@ begin
     elsif v_table = 'boites' then
       v_ap := tri.sous_ensemble(to_jsonb(jsonb_populate_record(null::tri.boites, v_actuel || v_apres)), v_champs);
       v_av := tri.sous_ensemble(to_jsonb(jsonb_populate_record(null::tri.boites, v_actuel || v_avant)), v_champs);
+    elsif v_table = 'plan_colonnes' then
+      v_ap := tri.sous_ensemble(to_jsonb(jsonb_populate_record(null::tri.plan_colonnes, v_actuel || v_apres)), v_champs);
+      v_av := tri.sous_ensemble(to_jsonb(jsonb_populate_record(null::tri.plan_colonnes, v_actuel || v_avant)), v_champs);
     else
       v_ap := tri.sous_ensemble(v_actuel || v_apres, v_champs);
       v_av := tri.sous_ensemble(v_actuel || v_avant, v_champs);
@@ -1274,6 +1388,12 @@ begin
         nb_modifies = r.nb_modifies, nb_retires = r.nb_retires
       from jsonb_populate_record(null::tri.boites, v_actuel || v_patch) r
       where b.id = v_id;
+    elsif v_table = 'plan_colonnes' then
+      update tri.plan_colonnes p set
+        adresse = r.adresse, panneau = r.panneau, colonne = r.colonne, designation = r.designation,
+        emplacements = coalesce(r.emplacements, '[]'::jsonb)
+      from jsonb_populate_record(null::tri.plan_colonnes, v_actuel || v_patch) r
+      where p.id = v_id;
     else
       update tri.destinataires d set
         nom = r.nom, prenom = r.prenom, adresse = r.adresse, numero_rue = r.numero_rue, rue_id = r.rue_id,
@@ -1355,6 +1475,7 @@ begin
     select 'destinataires', id, tournee_id, 0, now(), 'effacement' from tri.destinataires where tournee_id = p_tournee
     union all select 'rues', id, tournee_id, 0, now(), 'effacement' from tri.rues where tournee_id = p_tournee
     union all select 'boites', id, tournee_id, 0, now(), 'effacement' from tri.boites where tournee_id = p_tournee
+    union all select 'plan_colonnes', id, tournee_id, 0, now(), 'effacement' from tri.plan_colonnes where tournee_id = p_tournee
     union all select 'tournees', id, id, 0, now(), 'effacement' from tri.tournees where id = p_tournee
     on conflict (table_nom, id) do nothing;
   -- Toutes les pierres tombales de la tournée (y compris d'anciennes purges)
@@ -1363,10 +1484,11 @@ begin
   update tri.pierres_tombales p
     set motif = 'effacement', supprime_le = now(), seq = nextval('tri.seq_modifications')
     from (select table_nom, id from tri.pierres_tombales where tournee_id = p_tournee
-          order by case table_nom when 'destinataires' then 0 when 'boites' then 1 when 'rues' then 2 else 3 end) o
+          order by case table_nom when 'plan_colonnes' then 0 when 'destinataires' then 0 when 'boites' then 1 when 'rues' then 2 else 3 end) o
     where p.table_nom = o.table_nom and p.id = o.id;
   delete from tri.destinataires where tournee_id = p_tournee;
   delete from tri.boites where tournee_id = p_tournee;
+  delete from tri.plan_colonnes where tournee_id = p_tournee;
   delete from tri.rues where tournee_id = p_tournee;
   delete from tri.journal_retraits where tournee_id = p_tournee;
   delete from tri.tournees where id = p_tournee;
@@ -1416,7 +1538,7 @@ begin
     -- Opération mal formée (identifiants invalides, table inconnue) :
     -- refusée SEULE, sans bloquer le reste du lot.
     if v_op_id is null or tri.uuid_ou_null(v_op ->> 'id') is null
-       or coalesce(v_op ->> 'table', '') not in ('tournees', 'rues', 'destinataires', 'boites') then
+       or coalesce(v_op ->> 'table', '') not in ('tournees', 'rues', 'destinataires', 'boites', 'plan_colonnes') then
       v_resultats := v_resultats || jsonb_build_array(jsonb_build_object(
         'op_id', v_op ->> 'op_id', 'statut', 'refuse', 'message', 'operation-invalide', 'ligne', null
       ));
@@ -1614,6 +1736,7 @@ begin
     update tri.rues set supprime_le = null where tournee_id = p_id and supprime_le = v_supprime;
     update tri.destinataires set supprime_le = null where tournee_id = p_id and supprime_le = v_supprime;
     update tri.boites set supprime_le = null where tournee_id = p_id and supprime_le = v_supprime;
+    update tri.plan_colonnes set supprime_le = null where tournee_id = p_id and supprime_le = v_supprime;
   else
     raise exception 'table-inconnue';
   end if;
@@ -1642,6 +1765,10 @@ begin
     where b.supprime_le < v_limite on conflict do nothing;
   delete from tri.boites where supprime_le < v_limite;
   insert into tri.pierres_tombales (table_nom, id, tournee_id, seq, supprime_le)
+    select 'plan_colonnes', p.id, p.tournee_id, p.seq, p.supprime_le from tri.plan_colonnes p
+    where p.supprime_le < v_limite on conflict do nothing;
+  delete from tri.plan_colonnes where supprime_le < v_limite;
+  insert into tri.pierres_tombales (table_nom, id, tournee_id, seq, supprime_le)
     select 'rues', r.id, r.tournee_id, r.seq, r.supprime_le from tri.rues r
     where r.supprime_le < v_limite and not exists (select 1 from tri.destinataires d where d.rue_id = r.id)
     on conflict do nothing;
@@ -1653,11 +1780,13 @@ begin
       and not exists (select 1 from tri.rues r where r.tournee_id = t.id)
       and not exists (select 1 from tri.destinataires d where d.tournee_id = t.id)
       and not exists (select 1 from tri.boites b where b.tournee_id = t.id)
+      and not exists (select 1 from tri.plan_colonnes p where p.tournee_id = t.id)
     on conflict do nothing;
   delete from tri.tournees t where t.supprime_le < v_limite
     and not exists (select 1 from tri.rues r where r.tournee_id = t.id)
     and not exists (select 1 from tri.destinataires d where d.tournee_id = t.id)
-    and not exists (select 1 from tri.boites b where b.tournee_id = t.id);
+    and not exists (select 1 from tri.boites b where b.tournee_id = t.id)
+    and not exists (select 1 from tri.plan_colonnes p where p.tournee_id = t.id);
   get diagnostics v_t = row_count;
   delete from tri.conflits where le < v_limite;
   delete from tri.operations where recu_le < v_limite;
@@ -1693,6 +1822,7 @@ begin
     'public.choisir_tournee(uuid)',
     'public.admin_affecter_tournee(uuid, uuid)',
     'public.changements_depuis_v3(bigint, integer, text)',
+    'public.changements_depuis_v4(bigint, integer, text)',
     'public.admin_ouvrir_session(text)',
     'public.admin_fermer_session()',
     'public.admin_creer_invitation(text)',

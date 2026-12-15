@@ -14,7 +14,8 @@ import {
   type TourneeRestauree,
 } from './database';
 import { DataLayerError } from './errors';
-import { restaurerBoites } from './boiteStore';
+import { restaurerBoites, restaurerColonnesPlan } from './boiteStore';
+import { idPlanColonne } from '../plan/identifiant';
 import { migrerStatuts } from '../services/migrationStatuts';
 
 /**
@@ -244,6 +245,8 @@ export async function restaurerSauvegarde(donnees: DonneesCompletes): Promise<vo
     await restaurerSurBaseVierge(donnees);
     // Boîtes aux lettres (identifiants conservés, comme les destinataires).
     await restaurerBoites(donnees.boites ?? []);
+    // Plan des boîtes (identifiants et clés conservés).
+    await restaurerColonnesPlan(donnees.planColonnes ?? []);
     // Ancienne sauvegarde : mentions RFX / FSD converties en statuts.
     await migrerStatuts().catch(() => {});
   } finally {
@@ -262,7 +265,12 @@ export async function restaurerACoteSynced(
   donnees: DonneesCompletes,
   date = new Date(),
 ): Promise<TourneeRestauree[]> {
-  const correspondances = { idTournee: new Map<string, string>(), idRue: new Map<string, string>(), idBoite: new Map<string, string>() };
+  const correspondances = {
+    idTournee: new Map<string, string>(),
+    idRue: new Map<string, string>(),
+    idBoite: new Map<string, string>(),
+    idDestinataire: new Map<string, string>(),
+  };
   const resultat = await restaurerACote(donnees, date, correspondances);
   // Boîtes aux lettres : nouveaux identifiants, rattachées aux nouvelles tournées et rues.
   await restaurerBoites(
@@ -272,6 +280,22 @@ export async function restaurerACoteSynced(
       tourneeId: correspondances.idTournee.get(b.tourneeId) as string,
       rueId: b.rueId === null ? null : (correspondances.idRue.get(b.rueId) ?? null),
     })),
+  );
+  // Plan des boîtes : rattaché aux nouvelles tournées, boîtes et destinataires
+  // (mêmes positions physiques, nouvelles clés).
+  const cleRestauree = (c: string | null): string | null => {
+    if (c === null) return null;
+    if (c.startsWith('implicite:')) {
+      const p = correspondances.idDestinataire.get(c.slice('implicite:'.length));
+      return p ? `implicite:${p}` : null;
+    }
+    return correspondances.idBoite.get(c) ?? null;
+  };
+  await restaurerColonnesPlan(
+    (donnees.planColonnes ?? []).map((l) => {
+      const tourneeId = correspondances.idTournee.get(l.tourneeId) as string;
+      return { ...l, id: idPlanColonne(tourneeId, l.adresse, l.panneau, l.colonne), tourneeId, emplacements: l.emplacements.map(cleRestauree) };
+    }),
   );
   await migrerStatuts().catch(() => {});
   await chargerTournees();

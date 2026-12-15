@@ -14,6 +14,9 @@ const { mockDeletePersonSynced, mockDefinirRfx } = vi.hoisted(() => ({
 vi.mock('../db/personStore', () => ({
   deletePersonSynced: mockDeletePersonSynced,
   definirRfxSynced: mockDefinirRfx,
+
+  // Plan des boîtes : destinataires non chargés -> aucun plan affiché.
+  usePersonsState: () => ({ tourneeId: null, persons: [], statut: 'chargement', erreur: null }),
 }));
 
 function person(overrides: Partial<Person>): Person {

@@ -1,5 +1,6 @@
 import type { DonneesCompletes } from '../db/empreintes';
 import { canonicalJSON } from '../db/integrity';
+import type { PlanColonne } from '../plan/modele';
 import type { Boite, EtatBoite } from '../types/boite';
 import type { Person } from '../types/person';
 import type { Rue } from '../types/rue';
@@ -12,8 +13,8 @@ import { normaliserPanneau } from '../utils/emplacement';
  * serveur (snake_case) ; seuls les champs SYNCHRONISÉS sont comparés.
  */
 
-export type TableSync = 'tournees' | 'rues' | 'destinataires' | 'boites';
-export const TABLES: TableSync[] = ['tournees', 'rues', 'boites', 'destinataires'];
+export type TableSync = 'tournees' | 'rues' | 'destinataires' | 'boites' | 'plan_colonnes';
+export const TABLES: TableSync[] = ['tournees', 'rues', 'boites', 'destinataires', 'plan_colonnes'];
 
 export type Ligne = Record<string, unknown> & { id: string };
 
@@ -56,6 +57,7 @@ export const CHAMPS: Record<TableSync, string[]> = {
     'nb_modifies',
     'nb_retires',
   ],
+  plan_colonnes: ['id', 'tournee_id', 'adresse', 'panneau', 'colonne', 'designation', 'emplacements'],
 };
 
 /**
@@ -85,6 +87,15 @@ export const GROUPES: Record<TableSync, Record<string, string[]>> = {
     verification: ['etat', 'verifie_le', 'signature', 'nb_ajoutes', 'nb_modifies', 'nb_retires'],
     controle: ['controle_complet_le'],
   },
+  // Plan des boîtes : l'ORDRE PHYSIQUE complet d'une colonne est un seul
+  // groupe. Un déplacement remplace tout l'ordre de la colonne : jamais deux
+  // boîtes à la même position, jamais un ordre mêlant deux téléphones.
+  plan_colonnes: {
+    adresse: ['adresse'],
+    emplacement: ['panneau', 'colonne'],
+    designation: ['designation'],
+    emplacements: ['emplacements'],
+  },
 };
 
 export function cle(table: TableSync, id: string): string {
@@ -105,6 +116,7 @@ export function donneesSync(table: TableSync, ligne: Record<string, unknown>): L
   const out: Record<string, unknown> = {};
   for (const c of CHAMPS[table]) {
     if (c === 'panneau') out[c] = normaliserPanneau(ligne[c]);
+    else if (c === 'emplacements') out[c] = emplacementsDepuis(ligne[c]);
     else out[c] = table === 'boites' && CHAMPS_DATE_HEURE.has(c) ? dateIso(ligne[c]) : valeurChamp(ligne, c);
   }
   return out as Ligne;
@@ -201,6 +213,36 @@ export function ligneBoite(b: Boite): Ligne {
   };
 }
 
+export function lignePlanColonne(l: PlanColonne): Ligne {
+  return {
+    id: l.id,
+    tournee_id: l.tourneeId,
+    adresse: l.adresse,
+    panneau: l.panneau,
+    colonne: l.colonne,
+    designation: l.designation,
+    emplacements: l.emplacements,
+  };
+}
+
+/** Emplacements reçus : tableau de clés (texte) ou `null`, toujours. */
+function emplacementsDepuis(v: unknown): (string | null)[] {
+  if (!Array.isArray(v)) return [];
+  return v.map((e) => (typeof e === 'string' && e !== '' ? e : null));
+}
+
+export function planColonneDepuisLigne(l: Record<string, unknown>): PlanColonne {
+  return {
+    id: String(l.id),
+    tourneeId: String(l.tournee_id),
+    adresse: String(l.adresse ?? ''),
+    panneau: normaliserPanneau(l.panneau),
+    colonne: Number(l.colonne),
+    designation: typeof l.designation === 'string' && l.designation !== '' ? l.designation : null,
+    emplacements: emplacementsDepuis(l.emplacements),
+  };
+}
+
 const ETATS_BOITE: EtatBoite[] = ['a-verifier', 'confirme', 'modifie'];
 
 /** Dates serveur (timestamptz) normalisées en ISO pour comparaison stable. */
@@ -269,5 +311,8 @@ export function lignesLocales(d: DonneesCompletes): Map<string, { table: TableSy
     m.set(cle('destinataires', p.id), { table: 'destinataires', ligne: ligneDestinataire(p) });
   }
   for (const b of d.boites ?? []) m.set(cle('boites', b.id), { table: 'boites', ligne: ligneBoite(b) });
+  for (const l of d.planColonnes ?? []) {
+    m.set(cle('plan_colonnes', l.id), { table: 'plan_colonnes', ligne: lignePlanColonne(l) });
+  }
   return m;
 }

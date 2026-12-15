@@ -1,6 +1,12 @@
 import { useRef, useState } from 'react';
 import {
   ajouterNomSaisi,
+  changerBoiteCourante,
+  definirPositionEntree,
+  hauteurColonne,
+  memeBoiteQuePrecedent,
+  planActif,
+  positionCourante,
   ajouterNomsDetectes,
   ajouterPanneau,
   allerA,
@@ -92,7 +98,8 @@ export default function EtapeSaisie({ brouillon: b, maj, onTerminer }: Props) {
       verrou.current = false;
     });
     setMessage(null);
-    if (appliquer(ajouterNomSaisi(b))) setMessage(`${b.saisie.nom.trim()} ajouté · ${libelleEmplacement(b, actif)}`);
+    const boite = planActif(b) && positionCourante(b) <= hauteurColonne(b, actif.panneauId, actif.colonne) ? ` · boîte ${positionCourante(b)}` : '';
+    if (appliquer(ajouterNomSaisi(b))) setMessage(`${b.saisie.nom.trim()} ajouté · ${libelleEmplacement(b, actif)}${boite}`);
     nomRef.current?.focus();
   }
 
@@ -226,6 +233,16 @@ export default function EtapeSaisie({ brouillon: b, maj, onTerminer }: Props) {
 
       {erreur && <p className="field-error" role="alert">{erreur}</p>}
 
+      {mode === 'manuel' && planActif(b) && (
+        <BoiteCourante
+          position={positionCourante(b)}
+          total={hauteurColonne(b, actif.panneauId, actif.colonne)}
+          peutRegrouper={noms.some((e) => typeof e.position === 'number')}
+          onSens={(sens) => maj((x) => changerBoiteCourante(x, sens))}
+          onMemeBoite={() => maj((x) => memeBoiteQuePrecedent(x))}
+        />
+      )}
+
       {mode === 'manuel' && (
         <form className="card ar-carte" onSubmit={ajouter} noValidate>
           <label className="field">
@@ -322,6 +339,8 @@ export default function EtapeSaisie({ brouillon: b, maj, onTerminer }: Props) {
         }}
         onDecaler={(id, sens) => maj((x) => decalerEntree(x, id, sens))}
         onRetirer={(id) => maj((x) => retirerEntree(x, id))}
+        boites={planActif(b) ? hauteurColonne(b, actif.panneauId, actif.colonne) : 0}
+        onPosition={(id, p) => maj((x) => definirPositionEntree(x, id, p))}
       />
 
       <div className="ar-navigation">
@@ -361,7 +380,11 @@ function ListeNoms({
   onEditer,
   onDecaler,
   onRetirer,
+  boites,
+  onPosition,
 }: {
+  boites: number;
+  onPosition: (id: string, position: number | null) => void;
   brouillon: Brouillon;
   noms: EntreeBrouillon[];
   titre: string;
@@ -392,7 +415,23 @@ function ListeNoms({
             </li>
           ) : (
             <li key={e.id} className="ar-nom">
-              <span className="ar-nom-rang">{i + 1}</span>
+              {boites > 0 ? (
+                <select
+                  className="ar-nom-boite"
+                  aria-label={`Boîte de ${e.nom}`}
+                  value={typeof e.position === 'number' ? e.position : ''}
+                  onChange={(ev) => onPosition(e.id, ev.target.value === '' ? null : Number(ev.target.value))}
+                >
+                  <option value="">—</option>
+                  {Array.from({ length: boites }, (_, k) => (
+                    <option key={k} value={k + 1}>
+                      B{k + 1}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="ar-nom-rang">{i + 1}</span>
+              )}
               <span className="ar-nom-texte">
                 <strong>{e.nom}</strong> {e.prenom}
                 <span className="ar-badges">
@@ -499,5 +538,49 @@ function EditionNom({
         </button>
       </div>
     </form>
+  );
+}
+
+/** Plan des boîtes : boîte que prendra le prochain nom, de haut en bas. */
+function BoiteCourante({
+  position,
+  total,
+  peutRegrouper,
+  onSens,
+  onMemeBoite,
+}: {
+  position: number;
+  total: number;
+  peutRegrouper: boolean;
+  onSens: (sens: -1 | 1) => void;
+  onMemeBoite: () => void;
+}) {
+  const pleine = position > total;
+  return (
+    <div className="card ar-carte ar-boite-courante" role="group" aria-label="Boîte courante">
+      <div className="ar-boite-ligne">
+        <button type="button" className="btn btn-secondary ar-boite-btn" aria-label="Boîte précédente" disabled={position <= 1} onClick={() => onSens(-1)}>
+          ◀
+        </button>
+        <span className="ar-boite-texte" aria-live="polite">
+          {pleine ? (
+            'Colonne remplie : les noms suivants seront à positionner'
+          ) : (
+            <>
+              Boîte <strong>{position}</strong> / {total}
+              <small>de haut en bas</small>
+            </>
+          )}
+        </span>
+        <button type="button" className="btn btn-secondary ar-boite-btn" disabled={pleine} onClick={() => onSens(1)}>
+          BOÎTE VIDE ▶
+        </button>
+      </div>
+      {peutRegrouper && (
+        <button type="button" className="link-btn" onClick={onMemeBoite}>
+          Même boîte que le nom précédent
+        </button>
+      )}
+    </div>
   );
 }

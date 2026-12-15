@@ -4280,3 +4280,599 @@ input[type='range'] {
     font-size: 12px;
   }
 }
+
+/* =========================================================================
+   PLAN DES BOÎTES AUX LETTRES (facultatif)
+   Rectangles horizontaux évoquant de vraies boîtes ; repères de colonnes et
+   de positions collants ; surlignage jaune #FFD500 de la boîte recherchée.
+   ========================================================================= */
+.plan-bascule {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  margin-top: var(--s-3);
+  padding: 2px;
+  border-radius: 10px;
+  background: rgba(118, 118, 128, 0.12);
+}
+.plan-bascule button {
+  min-height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--c-texte);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+.plan-bascule button.is-actif {
+  background: var(--c-carte);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  border-radius: 18px;
+  background: var(--verre-fond-dense);
+  border: 1px solid var(--verre-contour);
+  box-shadow: inset 0 1px 0 var(--verre-bord), var(--verre-ombre);
+  padding: 10px 0 10px;
+  min-width: 0;
+}
+.plan.is-plein-ecran {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  border-radius: 0;
+  border: 0;
+  background: var(--c-fond);
+  padding: calc(var(--safe-top) + 8px) var(--safe-right) calc(var(--safe-bottom) + 8px) var(--safe-left);
+}
+.plan-barre {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: 0 12px;
+}
+.plan-titres {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.plan-titre {
+  font-size: 16px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.plan-sous-titre {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.plan-outils {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.plan-outil {
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--border-soft);
+  background: var(--c-carte);
+  color: var(--c-texte);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1;
+}
+.plan-outil.is-actif {
+  background: var(--c-jaune);
+  color: var(--c-sur-jaune);
+}
+.plan-onglets {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 0 12px 2px;
+  scrollbar-width: none;
+}
+.plan-onglet {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--c-carte);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-texte);
+}
+.plan-onglet.is-actif {
+  background: var(--c-texte);
+  color: #fff;
+  border-color: transparent;
+}
+
+.plan-zone {
+  position: relative;
+  overflow: auto;
+  max-height: min(62vh, 560px);
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  /* Défilement natif dans les deux sens ; le pincement est géré par le plan. */
+  touch-action: pan-x pan-y;
+}
+.plan.is-compact .plan-zone {
+  max-height: 260px;
+}
+.plan.is-plein-ecran .plan-zone {
+  flex: 1;
+  max-height: none;
+}
+.plan-grille {
+  position: relative;
+  display: grid;
+  column-gap: var(--plan-ecart);
+  row-gap: var(--plan-ecart);
+  width: max-content;
+  padding: 0 12px 6px 0;
+}
+.plan-coin,
+.plan-entete,
+.plan-num {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  /* Opaque : les boîtes défilent DESSOUS sans transparaître. */
+  --plan-repere-fond: #fff;
+  background: var(--plan-repere-fond);
+}
+.plan.is-plein-ecran .plan-coin,
+.plan.is-plein-ecran .plan-entete,
+.plan.is-plein-ecran .plan-num {
+  --plan-repere-fond: var(--c-fond);
+}
+/* L'espace entre repères et boîtes est couvert lui aussi. */
+.plan-entete {
+  box-shadow: 0 var(--plan-ecart) 0 var(--plan-repere-fond);
+}
+.plan-num {
+  box-shadow: var(--plan-ecart) 0 0 var(--plan-repere-fond);
+}
+.plan-coin {
+  box-shadow: var(--plan-ecart) var(--plan-ecart) 0 var(--plan-repere-fond);
+}
+/* Repères toujours visibles pendant le défilement. */
+.plan-entete {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  color: var(--c-texte);
+  font-size: 13px;
+}
+.plan-num {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+}
+.plan-coin {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 3;
+}
+
+.plan-case {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(60, 60, 67, 0.22);
+  background: var(--c-carte);
+  box-shadow: inset 0 -3px 0 rgba(60, 60, 67, 0.08), 0 1px 2px rgba(0, 0, 0, 0.06);
+  color: var(--c-texte);
+  font: inherit;
+  font-size: var(--plan-police);
+  line-height: 1.15;
+  text-align: left;
+  overflow: hidden;
+  transition: transform 160ms cubic-bezier(0.25, 1, 0.5, 1), box-shadow 160ms ease;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+/* Fente de boîte aux lettres, discrète. */
+.plan-case::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  width: 34%;
+  height: 2px;
+  transform: translateX(-50%);
+  border-radius: 2px;
+  background: rgba(60, 60, 67, 0.14);
+}
+.plan-case.is-vide {
+  background: transparent;
+  border-style: dashed;
+  box-shadow: none;
+}
+.plan-case.is-vide::before {
+  display: none;
+}
+.plan-case.is-boite-vide,
+.plan-case.is-inconnue {
+  background: rgba(118, 118, 128, 0.08);
+}
+.plan-case.is-cible {
+  background: #ffd500;
+  border-color: rgba(0, 0, 0, 0.35);
+  color: #000;
+  box-shadow: 0 0 0 3px rgba(255, 213, 0, 0.45), 0 6px 16px -6px rgba(0, 0, 0, 0.35);
+  z-index: 1;
+}
+.plan-case.is-saisie {
+  box-shadow: 0 14px 28px -10px rgba(0, 0, 0, 0.45);
+  border-color: var(--c-texte);
+}
+.plan.is-edition .plan-case {
+  cursor: grab;
+}
+.plan-zone.is-glisse .plan-case {
+  cursor: grabbing;
+}
+.plan-nom {
+  display: block;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.plan-case.is-multi .plan-nom {
+  font-size: 0.86em;
+}
+.plan-case.is-multi-3 .plan-nom {
+  font-size: 0.76em;
+}
+.plan-sans-nom {
+  color: var(--text-secondary);
+  font-style: italic;
+  font-size: 0.86em;
+}
+.plan-plus {
+  font-size: 0.74em;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+.plan-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 3px;
+  border-radius: 4px;
+  font-size: 0.68em;
+  font-weight: 800;
+  vertical-align: 1px;
+}
+.plan-tag.is-rfx {
+  background: var(--c-texte);
+  color: #fff;
+}
+.plan-tag.is-reexp {
+  background: var(--c-rouge);
+  color: #fff;
+}
+.plan-aide {
+  margin: 0;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.plan-adresse {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.plan-actions-barre {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+.plan-actions-barre .btn {
+  flex: 1 1 auto;
+}
+.plan-a-positionner-col + .plan-a-positionner-col {
+  margin-top: var(--s-3);
+}
+.plan-a-positionner-titre {
+  display: block;
+  margin: var(--s-2) 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.plan-puces {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.plan-puce {
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-soft);
+  background: var(--c-carte);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--c-texte);
+  text-align: left;
+}
+.plan-puce:active {
+  background: var(--c-jaune-doux);
+}
+.plan-hors-liste {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.plan-hors-liste li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+.plan-monter-descendre {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s-2);
+  margin: var(--s-3) 0;
+}
+.plan-confirmation {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.plan-fiche-occupant {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 4px;
+}
+.plan-fiche-nom {
+  font-weight: 650;
+}
+.plan-fiche-statut {
+  font-size: 13px;
+  font-weight: 700;
+}
+.plan-fiche-statut.is-rfx {
+  color: var(--c-texte);
+}
+.plan-fiche-statut.is-reexp {
+  color: var(--c-rouge);
+}
+.plan-fiche-detail {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* Configuration */
+.plan-config {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.plan-config-panneau {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.plan-config-ligne {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+.plan-config-champ {
+  flex: 0 0 90px;
+  margin: 0;
+}
+.plan-config-champ.is-large {
+  flex: 1 1 auto;
+}
+.plan-config-libelle {
+  font-size: 15px;
+  font-weight: 600;
+}
+.plan-config-colonnes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.plan-pas {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 10px;
+  background: rgba(118, 118, 128, 0.12);
+  padding: 2px;
+}
+.plan-pas-btn {
+  width: 40px;
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--c-texte);
+}
+.plan-pas-btn:disabled {
+  opacity: 0.3;
+}
+.plan-pas-valeur {
+  width: 44px;
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--c-carte);
+  text-align: center;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.plan-apercu {
+  display: flex;
+  gap: 3px;
+  overflow-x: auto;
+  padding: 6px 2px;
+}
+.plan-apercu-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.plan-apercu-num {
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+.plan-apercu-boite {
+  width: 16px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--c-carte);
+  border: 1px solid rgba(60, 60, 67, 0.35);
+}
+.plan-config-total {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.plan-config-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+.plan-invite {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+/* Sous un résultat de recherche */
+.result-plan {
+  flex: 0 0 auto;
+}
+
+/* Ajout rapide : boîte courante du plan */
+.ar-boite-courante {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ar-boite-ligne {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.ar-boite-btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+}
+.ar-boite-texte {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  font-size: 16px;
+}
+.ar-boite-texte small {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.ar-nom-boite {
+  flex: 0 0 auto;
+  min-width: 52px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--c-carte);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+/* Ajout rapide : plan superposé sur la photo */
+.ar-plan-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.ar-plan-trait {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  border-top: 1px dashed rgba(10, 132, 255, 0.85);
+}
+.ar-plan-num {
+  position: absolute;
+  left: 3px;
+  transform: translateY(-50%);
+  font-size: 10px;
+  font-weight: 800;
+  color: #0a84ff;
+  text-shadow: 0 0 2px #fff, 0 0 2px #fff;
+}
+.ar-plan-limite {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 22px;
+  margin-top: -11px;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ns-resize;
+}
+.ar-plan-limite::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  top: 10px;
+  height: 2px;
+  border-radius: 2px;
+  background: #0a84ff;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8);
+}
+.ar-position {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s-2);
+}
+.ar-position-champ {
+  flex: 1 1 160px;
+  margin: 0;
+}

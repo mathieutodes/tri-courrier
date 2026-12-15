@@ -16,7 +16,8 @@ export interface AnomalieClassee extends ConflitLocal {
   situation: SituationAnomalie;
 }
 
-const texte = (v: unknown): string => (v === null || v === undefined || v === false ? '' : String(v));
+const texte = (v: unknown): string =>
+  v === null || v === undefined || v === false ? '' : Array.isArray(v) ? JSON.stringify(v) : String(v);
 const memeValeur = (a: unknown, b: unknown) => {
   if (texte(a) === texte(b)) return true;
   const [x, y] = [texte(a), texte(b)];
@@ -36,7 +37,7 @@ function empreinte(table: TableSync, v: Record<string, unknown>): string {
 export function classerAnomalies(conflits: ConflitLocal[], base: Record<string, EntreeBase>): AnomalieClassee[] {
   const connues = new Set<string>();
   for (const b of Object.values(base)) {
-    if (b.table === 'boites') continue;
+    if (b.table === 'boites' || b.table === 'plan_colonnes') continue;
     const e = empreinte(b.table, b.ligne);
     connues.add(e);
     connues.add(`${texte(b.ligne.tournee_id)} ${e}`);
@@ -59,7 +60,7 @@ export function classerAnomalies(conflits: ConflitLocal[], base: Record<string, 
     if (serveur) return 'non-synchronisee';
     // Fiche inconnue du serveur : complète, elle reste récupérable.
     const complete = typeof v.nom === 'string' && (table !== 'destinataires' || 'adresse' in v);
-    if (table === 'boites') return 'adresse' in v ? 'non-synchronisee' : 'obsolete';
+    if (table === 'boites' || table === 'plan_colonnes') return 'adresse' in v ? 'non-synchronisee' : 'obsolete';
     if (!complete) return 'obsolete';
     // Même tournée exigée, sauf si cette tournée n'existe pas sur le serveur.
     const t = texte(v.tournee_id) || (c.tourneeId ?? '');

@@ -1,3 +1,4 @@
+import type { PlanColonne } from '../plan/modele';
 import type { Boite } from '../types/boite';
 import type { DonneesCompletes } from '../db/empreintes';
 import type { Person } from '../types/person';
@@ -177,6 +178,7 @@ export interface ChangementsLocaux {
   rues: { ecrire: (Rue & { tourneeId: string })[]; supprimer: string[] };
   destinataires: { ecrire: (Person & { tourneeId: string })[]; supprimer: string[] };
   boites: { ecrire: Boite[]; supprimer: string[] };
+  plan_colonnes: { ecrire: PlanColonne[]; supprimer: string[] };
 }
 
 export function changementsVides(): ChangementsLocaux {
@@ -185,6 +187,7 @@ export function changementsVides(): ChangementsLocaux {
     rues: { ecrire: [], supprimer: [] },
     destinataires: { ecrire: [], supprimer: [] },
     boites: { ecrire: [], supprimer: [] },
+    plan_colonnes: { ecrire: [], supprimer: [] },
   };
 }
 
@@ -286,6 +289,12 @@ export interface EtatPersistant {
   transmises?: number;
   /** Curseur des anomalies, par périmètre. */
   curseursConflits?: Record<string, number>;
+  /**
+   * Lecture avec le PLAN DES BOÎTES (changements_depuis_v4) déjà faite depuis
+   * le début. Absent (version antérieure) : une relecture complète, unique,
+   * récupère les plans créés pendant que ce téléphone ne les recevait pas.
+   */
+  lecturePlans?: boolean;
 }
 
 export function etatInitial(): EtatPersistant {

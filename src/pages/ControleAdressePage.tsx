@@ -25,6 +25,16 @@ import { dateFr } from '../services/exportListes';
 import type { Person } from '../types/person';
 import { MAX_PANNEAU, emplacementVide, validerEmplacement } from '../utils/emplacement';
 import { BackIcon, ExportIcon, PlusIcon } from '../components/icons';
+import PlanAdresse from '../plan/PlanAdresse';
+
+const CLE_AFFICHAGE = 'tri-courrier.affichage-adresse';
+function lireAffichage(cle: string): 'liste' | 'plan' {
+  try {
+    return sessionStorage.getItem(`${CLE_AFFICHAGE}:${cle}`) === 'plan' ? 'plan' : 'liste';
+  } catch {
+    return 'liste';
+  }
+}
 
 function emplacementTexte(v: EmplacementSaisi): string {
   const parts = [
@@ -60,6 +70,16 @@ export default function ControleAdressePage({ cle }: { cle: string }) {
   const [cleSource, setCleSource] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Liste (contrôle) ou PLAN DES BOÎTES : choix gardé pour cette adresse.
+  const [affichage, setAffichage] = useState<'liste' | 'plan'>(() => lireAffichage(cle));
+  function afficher(a: 'liste' | 'plan') {
+    setAffichage(a);
+    try {
+      sessionStorage.setItem(`${CLE_AFFICHAGE}:${cle}`, a);
+    } catch {
+      /* navigation privée : choix non mémorisé */
+    }
+  }
 
   useEffect(() => {
     ensurePersonsLoaded();
@@ -171,6 +191,14 @@ export default function ControleAdressePage({ cle }: { cle: string }) {
         <div className="barre" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
           <span style={{ width: `${pct}%` }} />
         </div>
+        <div className="plan-bascule" role="tablist" aria-label="Affichage">
+          <button type="button" role="tab" aria-selected={affichage === 'liste'} className={affichage === 'liste' ? 'is-actif' : ''} onClick={() => afficher('liste')}>
+            LISTE
+          </button>
+          <button type="button" role="tab" aria-selected={affichage === 'plan'} className={affichage === 'plan' ? 'is-actif' : ''} onClick={() => afficher('plan')}>
+            PLAN DES BOÎTES
+          </button>
+        </div>
         {source && (
           <div className="fusion-bandeau" role="status">
             <span>Sélectionnez la boîte avec laquelle fusionner</span>
@@ -189,7 +217,17 @@ export default function ControleAdressePage({ cle }: { cle: string }) {
         )}
         {!pret && <p className="empty-note">Chargement…</p>}
 
-        {complet && (
+        {affichage === 'plan' && pret && !source && (
+          <PlanAdresse
+            tid={tid}
+            cle={cle}
+            adresse={vues[0]?.adresse ?? adresse?.adresse ?? ''}
+            vues={vues}
+            onActionsBoite={(c) => setFeuille({ mode: 'actions', cle: c })}
+          />
+        )}
+
+        {affichage === 'liste' && complet && (
           <div className="form-card card recap">
             <span className="form-card-title">Contrôle terminé</span>
             <p className="etat-base-ligne">
@@ -219,7 +257,7 @@ export default function ControleAdressePage({ cle }: { cle: string }) {
           </div>
         )}
 
-        {sections.map(([titre, boites]) => (
+        {(affichage === 'liste' || source) && sections.map(([titre, boites]) => (
           <section key={titre} className="panneau-section">
             <h2 className="reglages-titre">{titre}</h2>
             <div className="boites-grille">
@@ -252,7 +290,7 @@ export default function ControleAdressePage({ cle }: { cle: string }) {
           </section>
         ))}
 
-        {pret && !source && (
+        {pret && !source && affichage === 'liste' && (
           <button type="button" className="btn btn-secondary btn-block" onClick={() => setFeuille({ mode: 'ajouter' })}>
             <PlusIcon size={18} /> AJOUTER UNE BOÎTE
           </button>

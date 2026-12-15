@@ -1033,7 +1033,12 @@ export async function restaurerACote(
   donnees: DonneesCompletes,
   date = new Date(),
   /** Rempli avec les correspondances ancien -> nouvel identifiant (boîtes aux lettres). */
-  correspondances?: { idTournee: Map<string, string>; idRue: Map<string, string>; idBoite: Map<string, string> },
+  correspondances?: {
+    idTournee: Map<string, string>;
+    idRue: Map<string, string>;
+    idBoite: Map<string, string>;
+    idDestinataire?: Map<string, string>;
+  },
 ): Promise<TourneeRestauree[]> {
   exigerEcrituresAutorisees();
   return transaction(['tournees', 'persons', 'rues'], 'readwrite', async (tx) => {
@@ -1080,9 +1085,11 @@ export async function restaurerACote(
     }
     for (const p of donnees.destinataires) {
       const tourneeId = idTournee.get(p.tourneeId) as string;
+      const nouvelId = newId();
+      correspondances?.idDestinataire?.set(p.id, nouvelId);
       const nouvelle = {
         ...p,
-        id: newId(),
+        id: nouvelId,
         tourneeId,
         rueId: p.rueId === null ? null : (idRue.get(p.rueId) ?? null),
         ...(p.boiteId ? { boiteId: nouvelleBoite(p.boiteId) } : {}),

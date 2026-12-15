@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   colonnesDe,
   erreurNom,
+  hauteurColonne,
+  planActif,
   libelleEmplacement,
   type Brouillon,
   type DonneesNom,
@@ -16,11 +18,12 @@ import { paddleDisponible, ReservePaddle, tailleTelechargement, telechargerPaddl
 import { usePersons } from '../../db/personStore';
 import { cleAdresse } from '../../services/controle';
 import { AppareilPhotoIcon, ImageIcon, PlusIcon, RotationIcon } from '../icons';
+import { LIMITES_PAR_DEFAUT, limitesDesBoites, proposerPositions, type LimitesColonne, type PropositionPosition } from '../../plan/ocr';
 
 interface Props {
   brouillon: Brouillon;
   actif: Emplacement;
-  onAjouter: (noms: (DonneesNom & Emplacement)[]) => boolean;
+  onAjouter: (noms: (DonneesNom & Emplacement & { position?: number | null })[]) => boolean;
   onSaisieManuelle: () => void;
 }
 
@@ -87,6 +90,28 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
   const inputImport = useRef<HTMLInputElement>(null);
 
   const pid = modeColonne ? null : panneauId;
+  // PLAN DES BOÎTES (facultatif) : limites des boîtes de chaque colonne sur la
+  // photo, et position retenue de chaque étiquette.
+  const planOn = planActif(b);
+  const [limitesPlan, setLimitesPlan] = useState<Record<number, LimitesColonne>>({});
+  const [choixPositions, setChoixPositions] = useState<Record<string, number | null>>({});
+  const hauteurPlan = (col: number) => hauteurColonne(b, pid, col);
+  const propositions = useMemo(
+    () =>
+      planOn
+        ? proposerPositions(
+            candidats.filter((c) => !c.ecarte && !c.colonneIncertaine).map((c) => ({ id: c.id, colonne: c.colonne, yRelatif: c.yRelatif })),
+            new Map(Array.from({ length: colonnesDe(b, pid) }, (_, i) => [i + 1, hauteurColonne(b, pid, i + 1)])),
+            new Map(Object.entries(limitesPlan).map(([k, v]) => [Number(k), v])),
+          )
+        : new Map<string, PropositionPosition>(),
+    [planOn, candidats, b, pid, limitesPlan],
+  );
+  const positionRetenue = (id: string): number | null => {
+    if (id in choixPositions) return choixPositions[id];
+    const p = propositions.get(id);
+    return p && !p.incertaine ? p.position : null;
+  };
 
   // Destinataires DÉJÀ ENREGISTRÉS à cette adresse, dans cette tournée : seule
   // source des suggestions de correction (jamais appliquées d'office).
@@ -171,6 +196,7 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
     photo.current = null;
     setImage(null);
     setCandidats([]);
+    setChoixPositions({});
     setReglages(REGLAGES_INITIAUX);
     setPhase({ kind: 'cible' });
   }
@@ -303,7 +329,9 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
     }
     // Ordre physique : colonne (ordre du panneau), puis ordre de lecture.
     const ordre = [...retenus].sort((x, y) => x.colonne - y.colonne);
-    const ok = onAjouter(ordre.map((c) => ({ nom: c.nom, prenom: c.prenom, panneauId: pid, colonne: c.colonne })));
+    const ok = onAjouter(
+      ordre.map((c) => ({ nom: c.nom, prenom: c.prenom, panneauId: pid, colonne: c.colonne, ...(planOn ? { position: positionRetenue(c.id) } : {}) })),
+    );
     if (ok) nettoyer();
   }
 
@@ -418,6 +446,7 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
         avancee={avancee?.disponible ?? false}
         onAnalyser={() => void analyser()}
         onAnnuler={nettoyer}
+        plan={planOn ? { hauteur: hauteurPlan, limites: limitesPlan, setLimites: setLimitesPlan } : null}
       />
     );
   }
@@ -514,6 +543,16 @@ export default function ScanPanneau({ brouillon: b, actif, onAjouter, onSaisieMa
       onRelire={image ? (id) => void relire(id) : null}
       alerte={alerte}
       ameliore={reglages.ameliorer}
+      positions={
+        planOn
+          ? {
+              boites: hauteurPlan,
+              proposition: (id) => propositions.get(id),
+              retenue: positionRetenue,
+              choisir: (id, p) => setChoixPositions((x) => ({ ...x, [id]: p })),
+            }
+          : null
+      }
       onValider={() => {
         setAlerte(null);
         valider();
@@ -582,7 +621,25 @@ function EtatHorsConnexion({
 // Préparation : orientation, recadrage, limites des colonnes, amélioration
 // ---------------------------------------------------------------------------
 
-type Poignee = { type: 'coin'; coin: 'hg' | 'hd' | 'bg' | 'bd' } | { type: 'separateur'; index: number };
+type Poignee =
+  | { type: 'coin'; coin: 'hg' | 'hd' | 'bg' | 'bd' }
+  | { type: 'separateur'; index: number }
+  | { type: 'plan'; colonne: number; bord: 'haut' | 'bas' };
+
+/** Plan des boîtes : emplacements superposés sur la photo, limites ajustables. */
+export interface PlanPhoto {
+  hauteur: (colonne: number) => number;
+  limites: Record<number, LimitesColonne>;
+  setLimites: (f: (l: Record<number, LimitesColonne>) => Record<number, LimitesColonne>) => void;
+}
+
+/** Position d'une étiquette : choix du facteur, sinon proposition SÛRE uniquement. */
+export interface PositionsPhoto {
+  boites: (colonne: number) => number;
+  proposition: (id: string) => PropositionPosition | undefined;
+  retenue: (id: string) => number | null;
+  choisir: (id: string, position: number | null) => void;
+}
 
 function Preparation({
   photo,
@@ -599,7 +656,9 @@ function Preparation({
   avancee,
   onAnalyser,
   onAnnuler,
+  plan,
 }: {
+  plan: PlanPhoto | null;
   photo: HTMLCanvasElement;
   reglages: Reglages;
   setReglages: (f: (r: Reglages) => Reglages) => void;
@@ -652,6 +711,15 @@ function Preparation({
       if (poignee.coin.includes('b')) h = Math.max(0.08, fy - y);
       else h = bas - y;
       setRecadrage({ x, y, l, h });
+    } else if (poignee.type === 'plan') {
+      if (!plan) return;
+      const rel = Math.min(1, Math.max(0, (fy - rc.y) / rc.h));
+      const { colonne, bord } = poignee;
+      plan.setLimites((l) => {
+        const v = l[colonne] ?? LIMITES_PAR_DEFAUT;
+        const n = bord === 'haut' ? { ...v, haut: Math.min(rel, v.bas - 0.05) } : { ...v, bas: Math.max(rel, v.haut + 0.05) };
+        return { ...l, [colonne]: n };
+      });
     } else {
       const i = poignee.index;
       setSeparateurs((s) => {
@@ -684,6 +752,11 @@ function Preparation({
       <p className="ar-detail">
         Recadrez avec les coins, puis placez les limites des colonnes (traits jaunes). Les colonnes peuvent avoir des largeurs différentes.
       </p>
+      {plan && (
+        <p className="ar-detail">
+          Plan des boîtes : ajustez dans chaque colonne le haut de la première boîte et le bas de la dernière (traits bleus). Les positions proposées en découlent et restent à vérifier.
+        </p>
+      )}
       <div className="ar-photo" ref={zone} onPointerMove={deplacer} onPointerUp={() => setPoignee(null)} onPointerCancel={() => setPoignee(null)}>
         <canvas ref={affichage} className="ar-photo-image" aria-label="Aperçu de la photo" />
         <div className="ar-masque" style={{ left: 0, top: 0, right: 0, height: `${rc.y * 100}%` }} />
@@ -716,6 +789,47 @@ function Preparation({
               <span className="ar-separateur-poignee" />
             </div>
           ))}
+          {plan &&
+            limites.slice(0, -1).map((g, i) => {
+              const col = zonesColonnes[i];
+              const n = plan.hauteur(col);
+              const lim = plan.limites[col] ?? LIMITES_PAR_DEFAUT;
+              const traits = limitesDesBoites(lim, n);
+              return (
+                <div key={`p${i}`} className="ar-plan-zone" style={{ left: `${g * 100}%`, width: `${(limites[i + 1] - g) * 100}%` }}>
+                  {traits.map((t, k) =>
+                    k === 0 || k === traits.length - 1 ? null : <span key={k} className="ar-plan-trait" style={{ top: `${t * 100}%` }} />,
+                  )}
+                  {Array.from({ length: n }, (_, k) => (
+                    <span key={`b${k}`} className="ar-plan-num" style={{ top: `${((traits[k] + traits[k + 1]) / 2) * 100}%` }}>
+                      {k + 1}
+                    </span>
+                  ))}
+                  {(['haut', 'bas'] as const).map((bord) => (
+                    <div
+                      key={bord}
+                      className={`ar-plan-limite is-${bord}`}
+                      style={{ top: `${lim[bord] * 100}%` }}
+                      role="slider"
+                      tabIndex={0}
+                      aria-label={`Colonne ${col} : ${bord === 'haut' ? 'haut de la première boîte' : 'bas de la dernière boîte'}`}
+                      aria-valuenow={Math.round(lim[bord] * 100)}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      onPointerDown={saisir({ type: 'plan', colonne: col, bord })}
+                      onKeyDown={(e) => {
+                        const d = e.key === 'ArrowUp' ? -0.01 : e.key === 'ArrowDown' ? 0.01 : 0;
+                        if (!d) return;
+                        plan.setLimites((l) => {
+                          const v = l[col] ?? LIMITES_PAR_DEFAUT;
+                          return { ...l, [col]: bord === 'haut' ? { ...v, haut: Math.max(0, Math.min(v.bas - 0.05, v.haut + d)) } : { ...v, bas: Math.min(1, Math.max(v.haut + 0.05, v.bas + d)) } };
+                        });
+                      }}
+                    />
+                  ))}
+                </div>
+              );
+            })}
           {(['hg', 'hd', 'bg', 'bd'] as const).map((coin) => (
             <span key={coin} className={`ar-coin ar-coin-${coin}`} onPointerDown={saisir({ type: 'coin', coin })} aria-hidden="true" />
           ))}
@@ -844,7 +958,9 @@ function Verification({
   onRelancer,
   onReprendre,
   onAnnuler,
+  positions,
 }: {
+  positions: PositionsPhoto | null;
   brouillon: Brouillon;
   panneauId: string | null;
   colonnesOrdre: number[];
@@ -926,6 +1042,7 @@ function Verification({
           </select>
         </label>
       </div>
+      {positions && !aPlacerIci && <PositionCandidat c={c} positions={positions} />}
       {c.propositions && c.propositions.length > 1 && (
         <div className="ar-propositions" role="group" aria-label="Lectures proposées">
           <span className="ar-detail">Lectures possibles :</span>
@@ -1069,6 +1186,34 @@ function Verification({
           Annuler ce scan
         </button>
       </div>
+    </div>
+  );
+}
+
+/** Boîte d'une étiquette (plan) : jamais retenue sans certitude ou confirmation. */
+function PositionCandidat({ c, positions }: { c: Candidat; positions: PositionsPhoto }) {
+  const n = positions.boites(c.colonne);
+  const prop = positions.proposition(c.id);
+  const retenue = positions.retenue(c.id);
+  return (
+    <div className="ar-position">
+      <label className="field ar-position-champ">
+        <span className="field-label">Boîte (de haut en bas)</span>
+        <select className="input" value={retenue ?? ''} onChange={(e) => positions.choisir(c.id, e.target.value === '' ? null : Number(e.target.value))}>
+          <option value="">À positionner plus tard</option>
+          {Array.from({ length: n }, (_, k) => (
+            <option key={k} value={k + 1}>
+              Boîte {k + 1}
+            </option>
+          ))}
+        </select>
+      </label>
+      {retenue === null && prop?.position && (
+        <button type="button" className="btn btn-secondary" onClick={() => positions.choisir(c.id, prop.position)}>
+          Boîte {prop.position} ? Confirmer
+        </button>
+      )}
+      {retenue !== null && prop?.partagee && retenue === prop.position && <p className="ar-indice">Même boîte qu’une autre étiquette : boîte à plusieurs noms.</p>}
     </div>
   );
 }

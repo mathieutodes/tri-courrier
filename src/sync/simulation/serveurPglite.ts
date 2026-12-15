@@ -65,6 +65,7 @@ const FONCTIONS = new Set([
   'choisir_tournee',
   'admin_affecter_tournee',
   'changements_depuis_v3',
+  'changements_depuis_v4',
   'admin_ouvrir_session',
   'admin_fermer_session',
   'admin_creer_invitation',

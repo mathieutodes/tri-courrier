@@ -1,5 +1,7 @@
 import { lireToutesLesDonnees, type DonneesCompletes } from '../db/database';
-import { lireToutesLesBoites } from '../db/boiteStore';
+import { lireToutesLesBoites, lireToutesLesColonnesPlan } from '../db/boiteStore';
+import { MAX_DESIGNATION, MAX_EMPLACEMENTS_COLONNE } from '../plan/identifiant';
+import type { PlanColonne } from '../plan/modele';
 import { canonicalJSON, empreinte } from '../db/integrity';
 import type { Boite, EtatBoite } from '../types/boite';
 import { empreinteDonnees, trierDonnees as trier } from '../db/empreintes';
@@ -34,6 +36,11 @@ import { horodatage } from './importExport';
  *   numeroRue, rueId, panneau, colonne, logement, etat, verifieLe, signature,
  *   controleCompletLe, nbAjoutes, nbModifies, nbRetires }],
  *   empreinteBoites: FNV-1a des boîtes triées par identifiant.
+ * Ajout rétrocompatible (plan des boîtes), présent seulement s'il existe un plan :
+ *   planColonnes: [{ id, tourneeId, adresse, panneau, colonne, designation,
+ *   emplacements: (clé de boîte | null)[] }], empreintePlans: FNV-1a des
+ *   colonnes triées par identifiant. Ordre PHYSIQUE uniquement : les exports
+ *   alphabétiques (PDF, Excel) ne l'utilisent pas.
  */
 export const FORMAT_SAUVEGARDE_COMPLETE = 'tri-courrier-sauvegarde-complete';
 export const VERSION_SAUVEGARDE_COMPLETE = 1;
@@ -69,6 +76,11 @@ export function resumer(d: DonneesCompletes): ResumeSauvegarde {
 }
 
 const trierBoites = (b: Boite[] | undefined): Boite[] => [...(b ?? [])].sort((x, y) => x.id.localeCompare(y.id));
+const trierPlans = (l: PlanColonne[] | undefined): PlanColonne[] => [...(l ?? [])].sort((x, y) => x.id.localeCompare(y.id));
+
+export function empreintePlans(lignes: PlanColonne[]): string {
+  return empreinte(trierPlans(lignes));
+}
 
 export function empreinteBoites(boites: Boite[]): string {
   return empreinte(trierBoites(boites));
@@ -77,6 +89,7 @@ export function empreinteBoites(boites: Boite[]): string {
 export function serialiserSauvegarde(d: DonneesCompletes, date = new Date()): string {
   const t = trier(d);
   const boites = trierBoites(d.boites);
+  const plans = trierPlans(d.planColonnes);
   return JSON.stringify(
     {
       format: FORMAT_SAUVEGARDE_COMPLETE,
@@ -89,6 +102,7 @@ export function serialiserSauvegarde(d: DonneesCompletes, date = new Date()): st
       boites,
       empreinte: empreinteDonnees(t),
       empreinteBoites: empreinteBoites(boites),
+      ...(plans.length > 0 ? { planColonnes: plans, empreintePlans: empreintePlans(plans) } : {}),
     },
     null,
     2,
@@ -320,6 +334,40 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
       nbRetires: b.nbRetires as number,
     });
   });
+  // Plan des boîtes (facultatif : absent des anciennes sauvegardes).
+  const plans: PlanColonne[] = [];
+  const idsPlans = new Set<string>();
+  if (o.planColonnes !== undefined && !Array.isArray(o.planColonnes)) erreurs.push('Plan des boîtes illisible.');
+  (Array.isArray(o.planColonnes) ? o.planColonnes : []).forEach((v, i) => {
+    const l = objet(v);
+    const ref = `Colonne de plan n°${i + 1}`;
+    if (!l || !estId(l.id)) return void erreurs.push(`${ref} : identifiant manquant.`);
+    if (idsPlans.has(l.id)) return void erreurs.push(`${ref} : identifiant en double.`);
+    const emplacementsOk =
+      Array.isArray(l.emplacements) &&
+      l.emplacements.length <= MAX_EMPLACEMENTS_COLONNE &&
+      l.emplacements.every((e) => e === null || (typeof e === 'string' && e.length >= 1 && e.length <= 80));
+    const problemes = [
+      estId(l.tourneeId) && idsTournees.has(l.tourneeId as string) ? null : 'rattachée à aucune tournée de la sauvegarde',
+      typeof l.adresse === 'string' && l.adresse.trim() !== '' ? null : 'adresse manquante',
+      estPanneauValide(l.panneau) ? null : 'panneau invalide',
+      entier(l.colonne) && l.colonne >= MIN_COLONNE && l.colonne <= MAX_COLONNE ? null : 'colonne invalide',
+      l.designation === null || (typeof l.designation === 'string' && l.designation.length <= MAX_DESIGNATION) ? null : 'désignation invalide',
+      emplacementsOk ? null : 'emplacements invalides',
+    ].filter(Boolean);
+    if (problemes.length > 0) return void erreurs.push(`${ref} : ${problemes.join(', ')}.`);
+    idsPlans.add(l.id);
+    plans.push({
+      id: l.id,
+      tourneeId: l.tourneeId as string,
+      adresse: l.adresse as string,
+      panneau: normaliserPanneau(l.panneau),
+      colonne: l.colonne as number,
+      designation: l.designation as string | null,
+      emplacements: l.emplacements as (string | null)[],
+    });
+  });
+
   for (const p of destinataires) {
     const t = p.boiteId ? boiteTournee.get(p.boiteId) : undefined;
     if (t !== undefined && t !== p.tourneeId) {
@@ -336,10 +384,15 @@ export function analyserSauvegarde(texte: string): AnalyseSauvegarde {
     if (o.boites !== undefined && o.empreinteBoites !== empreinteBoites(boites)) {
       erreurs.push('Empreinte des boîtes aux lettres incorrecte : le fichier a été modifié ou est incomplet.');
     }
+    if (o.planColonnes !== undefined && o.empreintePlans !== empreintePlans(plans)) {
+      erreurs.push('Empreinte du plan des boîtes incorrecte : le fichier a été modifié ou est incomplet.');
+    }
   }
 
   const ok = erreurs.length === 0;
-  const donnees = ok ? { ...trier({ tournees, rues, destinataires }), boites: trierBoites(boites) } : null;
+  const donnees = ok
+    ? { ...trier({ tournees, rues, destinataires }), boites: trierBoites(boites), ...(plans.length > 0 ? { planColonnes: trierPlans(plans) } : {}) }
+    : null;
   return {
     ok,
     erreurs: erreurs.slice(0, MAX_ERREURS_AFFICHEES),
@@ -363,8 +416,10 @@ export interface SauvegardeGeneree {
  * doit redonner exactement les données lues. Sinon : erreur, pas de fichier.
  */
 export async function genererSauvegardeComplete(date = new Date()): Promise<SauvegardeGeneree> {
-  const [base, boites] = await Promise.all([lireToutesLesDonnees(), lireToutesLesBoites()]);
-  const donnees: DonneesCompletes = { ...trier(base), boites: trierBoites(boites) };
+  const [base, boites, plans] = await Promise.all([lireToutesLesDonnees(), lireToutesLesBoites(), lireToutesLesColonnesPlan()]);
+  // Colonnes vides (retirées du plan) : rien à sauvegarder.
+  const actives = trierPlans(plans.filter((l) => l.emplacements.length > 0));
+  const donnees: DonneesCompletes = { ...trier(base), boites: trierBoites(boites), ...(actives.length > 0 ? { planColonnes: actives } : {}) };
   const json = serialiserSauvegarde(donnees, date);
   const verif = analyserSauvegarde(json);
   if (!verif.ok || !verif.donnees || canonicalJSON(verif.donnees) !== canonicalJSON(donnees)) {

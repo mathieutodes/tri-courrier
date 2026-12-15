@@ -331,7 +331,7 @@ export default function AnomaliesSync({ onBack }: Props) {
               </label>
               <span className="form-card-title">{TITRES[g]}</span>
               <p className="etat-base-ligne">
-                {c.table === 'destinataires' ? 'Fiche' : c.table === 'rues' ? 'Rue' : c.table === 'boites' ? 'Boîte' : 'Tournée'} · « {nomTournee(c.tourneeId)} »
+                {c.table === 'destinataires' ? 'Fiche' : c.table === 'rues' ? 'Rue' : c.table === 'boites' ? 'Boîte' : c.table === 'plan_colonnes' ? 'Plan des boîtes' : 'Tournée'} · « {nomTournee(c.tourneeId)} »
                 {g === 'hors-tournee'
                   ? ` · ${operationEcartee(c.valeurEcartee).action} non appliqué(e), à vérifier.`
                   : c.message

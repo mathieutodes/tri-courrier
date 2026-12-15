@@ -350,7 +350,9 @@ export async function analyserHybride(options: {
     const rang = new Map(colonnes.map((c, i) => [c, i]));
     lectures.sort((a, b) => (rang.get(a.colonne) ?? 0) - (rang.get(b.colonne) ?? 0) || a.y - b.y);
     return {
-      candidats: lectures.map((l) => versCandidat(l, image, existants, moteur)),
+      // Hauteur relative (inclinaison corrigée) : proposition de position dans
+      // la colonne pour le PLAN DES BOÎTES. Aucune incidence sur la lecture.
+      candidats: lectures.map((l) => ({ ...versCandidat(l, image, existants, moteur), yRelatif: l.y / dims.hauteur })),
       moteur,
       avis,
       qualite,

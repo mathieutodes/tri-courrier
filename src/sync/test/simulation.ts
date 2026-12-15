@@ -49,6 +49,9 @@ export class DepotMemoire implements DepotLocal {
     d.destinataires = d.destinataires.filter((p) => !dSup.has(p.id) && !tSup.has(p.tourneeId));
     const bSup = new Set(c.boites.supprimer);
     d.boites = (d.boites ?? []).filter((b) => !bSup.has(b.id) && !tSup.has(b.tourneeId));
+    d.planColonnes = remplacer(d.planColonnes ?? [], c.plan_colonnes.ecrire);
+    const pSup = new Set(c.plan_colonnes.supprimer);
+    d.planColonnes = d.planColonnes.filter((l) => !pSup.has(l.id) && !tSup.has(l.tourneeId));
     // Mêmes règles que la base de l'application : aucune relation entre tournées.
     const rapport = verifierRelations({
       tournees: d.tournees as never,

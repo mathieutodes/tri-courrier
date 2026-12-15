@@ -1,3 +1,4 @@
+import type { PlanColonne } from '../plan/modele';
 import type { Boite } from '../types/boite';
 import type { Person } from '../types/person';
 import type { Rue } from '../types/rue';
@@ -17,6 +18,8 @@ export interface DonneesCompletes {
   destinataires: (Person & { tourneeId: string })[];
   /** Boîtes aux lettres (base séparée) : hors empreintes et sauvegardes. */
   boites?: Boite[];
+  /** Plan des boîtes (même base séparée) : hors empreintes, sauvegardé à part. */
+  planColonnes?: PlanColonne[];
 }
 
 const parId = <T extends { id: string }>(a: T, b: T) => a.id.localeCompare(b.id);

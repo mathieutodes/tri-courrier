@@ -42,6 +42,23 @@ export interface EntreeBrouillon {
   reexpedition: boolean;
   remarque: string;
   source: 'manuel' | 'photo';
+  /**
+   * PLAN DES BOÎTES (facultatif) : boîte physique dans la colonne, 1 = en
+   * haut. Plusieurs noms à la même position : une seule boîte. Absent ou
+   * `null` : position inconnue (« à positionner » dans le plan).
+   */
+  position?: number | null;
+}
+
+/** Plan des boîtes créé pendant l'ajout rapide (facultatif). */
+export interface PlanBrouillon {
+  actif: boolean;
+  /** Boîtes par colonne par défaut. */
+  defaut: number;
+  /** Boîtes d'une colonne précise : clé `panneauId|colonne` (voir `cleColonneBrouillon`). */
+  hauteurs: Record<string, number>;
+  /** Un plan existait déjà pour l'adresse : il est complété, jamais recréé. */
+  existant?: boolean;
 }
 
 export interface AdresseBrouillon {
@@ -75,8 +92,15 @@ export interface Brouillon {
   /** Nombre de colonnes en mode « par colonne ». */
   colonnes: number;
   entrees: EntreeBrouillon[];
-  actif: { panneauId: string | null; colonne: number };
+  actif: {
+    panneauId: string | null;
+    colonne: number;
+    /** Plan : prochaine boîte à remplir (absent : la suivante de la dernière remplie). */
+    position?: number;
+  };
   saisie: SaisieEnCours;
+  /** Absent : brouillon antérieur, ou plan non demandé. */
+  plan?: PlanBrouillon;
   majLe: string;
 }
 
@@ -307,6 +331,7 @@ export function panneauSuivant(b: Brouillon): PanneauBrouillon | null {
 
 export function allerA(b: Brouillon, e: Emplacement): Brouillon {
   const max = colonnesDe(b, e.panneauId);
+  // Changement de colonne : la prochaine boîte est recalculée pour cette colonne.
   return { ...b, actif: { panneauId: b.mode === 'colonne' ? null : e.panneauId, colonne: borne(e.colonne, 1, Math.max(1, max)) } };
 }
 
@@ -364,18 +389,91 @@ function nouvelleEntree(d: DonneesNom, e: Emplacement, source: EntreeBrouillon['
 export function ajouterNomSaisi(b: Brouillon): Resultat {
   const erreur = erreurNom(b.saisie);
   if (erreur) return refus(erreur);
-  const e = nouvelleEntree(b.saisie, { panneauId: b.mode === 'colonne' ? null : b.actif.panneauId, colonne: b.actif.colonne }, 'manuel');
-  return ok({ ...b, entrees: [...b.entrees, e], saisie: { ...SAISIE_VIDE, optionsOuvertes: b.saisie.optionsOuvertes } });
+  const lieu = { panneauId: b.mode === 'colonne' ? null : b.actif.panneauId, colonne: b.actif.colonne };
+  const e = nouvelleEntree(b.saisie, lieu, 'manuel');
+  if (!planActif(b)) return ok({ ...b, entrees: [...b.entrees, e], saisie: { ...SAISIE_VIDE, optionsOuvertes: b.saisie.optionsOuvertes } });
+  // Plan : le nom prend la boîte courante, puis on passe à la boîte du dessous.
+  const position = positionCourante(b);
+  const n = hauteurColonne(b, lieu.panneauId, lieu.colonne);
+  return ok({
+    ...b,
+    entrees: [...b.entrees, { ...e, position: position <= n ? position : null }],
+    actif: { ...b.actif, position: Math.min(n + 1, position + 1) },
+    saisie: { ...SAISIE_VIDE, optionsOuvertes: b.saisie.optionsOuvertes },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Plan des boîtes (facultatif)
+// ---------------------------------------------------------------------------
+
+export const MAX_BOITES_COLONNE = 40;
+export const cleColonneBrouillon = (panneauId: string | null, colonne: number) => `${panneauId ?? ''}|${colonne}`;
+export const planActif = (b: Brouillon) => b.plan?.actif === true;
+
+export function hauteurColonne(b: Brouillon, panneauId: string | null, colonne: number): number {
+  if (!b.plan) return 0;
+  return b.plan.hauteurs[cleColonneBrouillon(b.mode === 'colonne' ? null : panneauId, colonne)] ?? b.plan.defaut;
+}
+
+export function activerPlan(b: Brouillon, actif: boolean): Brouillon {
+  return { ...b, plan: { defaut: 5, hauteurs: {}, ...b.plan, actif } };
+}
+
+/** Même nombre de boîtes pour toutes les colonnes. */
+export function definirHauteurParDefaut(b: Brouillon, n: number): Brouillon {
+  return { ...b, plan: { actif: true, ...b.plan, defaut: borne(n, 1, MAX_BOITES_COLONNE), hauteurs: {} } };
+}
+
+export function definirHauteur(b: Brouillon, panneauId: string | null, colonne: number, n: number): Brouillon {
+  const plan = b.plan ?? { actif: true, defaut: 5, hauteurs: {} };
+  return { ...b, plan: { ...plan, hauteurs: { ...plan.hauteurs, [cleColonneBrouillon(panneauId, colonne)]: borne(n, 1, MAX_BOITES_COLONNE) } } };
+}
+
+/** Positions déjà attribuées dans la colonne active. */
+function positionsDeLaColonne(b: Brouillon): number[] {
+  return entreesDe(b, b.mode === 'colonne' ? null : b.actif.panneauId, b.actif.colonne)
+    .map((e) => e.position)
+    .filter((p): p is number => typeof p === 'number');
+}
+
+/** Boîte à remplir par le prochain nom (1 = en haut). */
+export function positionCourante(b: Brouillon): number {
+  if (typeof b.actif.position === 'number') return b.actif.position;
+  const deja = positionsDeLaColonne(b);
+  return deja.length > 0 ? Math.max(...deja) + 1 : 1;
+}
+
+/** Boîte suivante (boîte vide : on la passe) ou précédente (correction). */
+export function changerBoiteCourante(b: Brouillon, sens: -1 | 1): Brouillon {
+  const n = hauteurColonne(b, b.actif.panneauId, b.actif.colonne);
+  return { ...b, actif: { ...b.actif, position: borne(positionCourante(b) + sens, 1, n + 1) } };
+}
+
+/** Le prochain nom ira dans la même boîte que le nom précédent de la colonne. */
+export function memeBoiteQuePrecedent(b: Brouillon): Brouillon {
+  const lieu = b.mode === 'colonne' ? null : b.actif.panneauId;
+  const derniere = [...entreesDe(b, lieu, b.actif.colonne)].reverse().find((e) => typeof e.position === 'number');
+  return derniere ? { ...b, actif: { ...b.actif, position: derniere.position as number } } : b;
+}
+
+/** Corrige la position d'un nom (`null` : à positionner plus tard). */
+export function definirPositionEntree(b: Brouillon, id: string, position: number | null): Brouillon {
+  return { ...b, entrees: b.entrees.map((e) => (e.id === id ? { ...e, position } : e)) };
 }
 
 /** Noms validés après la reconnaissance photographique (ordre conservé). */
-export function ajouterNomsDetectes(b: Brouillon, noms: (DonneesNom & Emplacement)[]): Resultat {
+export function ajouterNomsDetectes(b: Brouillon, noms: (DonneesNom & Emplacement & { position?: number | null })[]): Resultat {
   for (const n of noms) {
     const erreur = erreurNom(n);
     if (erreur) return refus(`${n.nom || '(sans nom)'} : ${erreur}`);
     if (n.colonne < 1 || n.colonne > colonnesDe(b, n.panneauId)) return refus(`${n.nom} : colonne ${n.colonne} inexistante.`);
   }
-  const ajout = noms.map((n) => nouvelleEntree(n, { panneauId: b.mode === 'colonne' ? null : n.panneauId, colonne: n.colonne }, 'photo'));
+  const ajout = noms.map((n) => ({
+    ...nouvelleEntree(n, { panneauId: b.mode === 'colonne' ? null : n.panneauId, colonne: n.colonne }, 'photo'),
+    // Position CONFIRMÉE sur la vérification de la photo (jamais une proposition incertaine).
+    ...(planActif(b) && typeof n.position === 'number' ? { position: n.position } : {}),
+  }));
   return ok({ ...b, entrees: [...b.entrees, ...ajout] });
 }
 
@@ -410,7 +508,8 @@ export function deplacerEntree(b: Brouillon, id: string, vers: Emplacement): Res
   if (vers.colonne < 1 || vers.colonne > colonnesDe(b, pid)) return refus('Cette colonne n’existe pas.');
   const e = b.entrees.find((x) => x.id === id);
   if (!e || (e.panneauId === pid && e.colonne === vers.colonne)) return ok(b);
-  return ok({ ...b, entrees: [...b.entrees.filter((x) => x.id !== id), { ...e, panneauId: pid, colonne: vers.colonne }] });
+  // Nouvelle colonne : sa position dans l'ancienne n'a plus de sens.
+  return ok({ ...b, entrees: [...b.entrees.filter((x) => x.id !== id), { ...e, panneauId: pid, colonne: vers.colonne, ...(e.position !== undefined ? { position: null } : {}) }] });
 }
 
 /** Monte / descend un nom dans sa colonne (ordre physique). */

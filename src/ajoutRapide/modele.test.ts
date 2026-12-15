@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  activerPlan,
+  changerBoiteCourante,
+  definirHauteur,
+  definirHauteurParDefaut,
+  definirPositionEntree,
+  memeBoiteQuePrecedent,
+  positionCourante,
   ajouterNomSaisi,
   ajouterNomsDetectes,
   ajouterPanneau,
@@ -184,5 +191,46 @@ describe('Noms détectés sur photographie', () => {
     expect(groupes).toHaveLength(1);
     expect(groupes[0]).toHaveLength(2);
     expect(b.entrees).toHaveLength(3);
+  });
+});
+
+describe('Plan des boîtes pendant l’ajout rapide', () => {
+  const avecNom = (b: Brouillon, nom: string) => {
+    const r = ajouterNomSaisi({ ...b, saisie: { ...b.saisie, nom } });
+    if (r.erreur !== undefined) throw new Error(r.erreur);
+    return r.brouillon;
+  };
+  it('sans plan : brouillon inchangé (aucune position)', () => {
+    const b = avecNom(brouillonVide('T'), 'MARTIN');
+    expect(b.entrees[0].position).toBeUndefined();
+    expect(b.plan).toBeUndefined();
+  });
+  it('positions de haut en bas : boîte vide passée, deux noms dans une boîte, retour arrière, correction', () => {
+    let b = definirHauteurParDefaut(activerPlan(brouillonVide('T'), true), 5);
+    b = avecNom(b, 'MARTIN'); // boîte 1
+    b = changerBoiteCourante(b, 1); // boîte 2 vide
+    b = avecNom(b, 'PETIT'); // boîte 3
+    b = memeBoiteQuePrecedent(b);
+    b = avecNom(b, 'PETIT-DURAND'); // boîte 3 aussi
+    b = avecNom(b, 'ROBERT'); // boîte 4
+    expect(b.entrees.map((e) => [e.nom, e.position])).toEqual([
+      ['MARTIN', 1],
+      ['PETIT', 3],
+      ['PETIT-DURAND', 3],
+      ['ROBERT', 4],
+    ]);
+    expect(positionCourante(b)).toBe(5);
+    b = changerBoiteCourante(b, -1);
+    expect(positionCourante(b)).toBe(4);
+    b = definirPositionEntree(b, b.entrees[3].id, 5);
+    expect(b.entrees[3].position).toBe(5);
+  });
+  it('colonne pleine : les noms suivants restent à positionner ; hauteur propre à une colonne', () => {
+    let b = definirHauteur(activerPlan(brouillonVide('T'), true), brouillonVide('T').panneaux[0].id, 1, 1);
+    b = { ...b, actif: { ...b.actif, panneauId: b.panneaux[0].id } };
+    b = definirHauteur(b, b.panneaux[0].id, 1, 1);
+    b = avecNom(b, 'A');
+    b = avecNom(b, 'B');
+    expect(b.entrees.map((e) => e.position)).toEqual([1, null]);
   });
 });

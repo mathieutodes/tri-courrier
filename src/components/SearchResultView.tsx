@@ -5,6 +5,7 @@ import { definirRfxSynced } from '../db/personStore';
 import { messageErreur } from '../db/messages';
 import { formatReexpeditionPeriode, isReexpeditionActive } from '../utils/reexpedition';
 import { useToday } from '../utils/useToday';
+import PlanResultat from '../plan/PlanResultat';
 import {
   BackIcon,
   MailboxIcon,
@@ -244,6 +245,8 @@ export default function SearchResultView({ person, onNewSearch, depuisListe }: P
         )}
       </div>
 
+      {/* PLAN DES BOÎTES (facultatif) : boîte surlignée, jamais avec RFX actif. */}
+      <PlanResultat person={person} rfx={rfx} />
       {person.remarque !== null && person.remarque.trim() !== '' && (
         <div className="remarque-block result-card-shell card card-hero">
           <span className="avatar avatar-blue avatar-lg remarque-icon" aria-hidden="true">

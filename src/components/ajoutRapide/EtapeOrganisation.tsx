@@ -1,5 +1,19 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useColonnesPlan } from '../../db/boiteStore';
+import { lignesDeLAdresse } from '../../plan/modele';
+import { clePanneau } from '../../plan/identifiant';
+import { cleAdresse } from '../../services/controle';
+import { parsePanneau } from '../../utils/emplacement';
 import {
+  activerPlan,
+  cleColonneBrouillon,
+  definirHauteur,
+  definirHauteurParDefaut,
+  emplacements,
+  hauteurColonne,
+  libelleEmplacement,
+  MAX_BOITES_COLONNE,
+  planActif,
   appliquerMemeNombre,
   changerMode,
   definirColonnes,
@@ -30,6 +44,26 @@ interface Props {
 export default function EtapeOrganisation({ brouillon: b, maj, onCommencer }: Props) {
   const [refus, setRefus] = useState<string | null>(null);
   const erreur = erreurOrganisation(b);
+  const plans = useColonnesPlan();
+  const existantes = useMemo(
+    () => (b.adresse ? lignesDeLAdresse(plans, b.tourneeId, cleAdresse(b.adresse.adresse)) : []),
+    [plans, b.tourneeId, b.adresse],
+  );
+
+  /** Plan facultatif ; un plan existant est repris (hauteurs) et complété. */
+  function basculerPlan(actif: boolean) {
+    maj((x) => {
+      const y = activerPlan(x, actif);
+      if (!actif || existantes.length === 0 || !y.plan) return y;
+      const hauteurs: Record<string, number> = {};
+      for (const e of emplacements(y)) {
+        const panneau = e.panneauId === null ? null : parsePanneau(y.panneaux.find((p) => p.id === e.panneauId)?.nom ?? '').value;
+        const l = existantes.find((l) => l.colonne === e.colonne && clePanneau(l.panneau) === clePanneau(panneau));
+        if (l) hauteurs[cleColonneBrouillon(e.panneauId, e.colonne)] = l.emplacements.length;
+      }
+      return { ...y, plan: { ...y.plan, hauteurs: { ...hauteurs, ...y.plan.hauteurs }, existant: true } };
+    });
+  }
 
   function appliquer(r: Resultat) {
     if (r.erreur !== undefined) {
@@ -115,6 +149,44 @@ export default function EtapeOrganisation({ brouillon: b, maj, onCommencer }: Pr
           <span className="ar-detail">Aucun panneau ne sera attribué aux destinataires.</span>
         </div>
       )}
+
+      <div className="card ar-carte">
+        <label className="checkbox-row checkbox-row-neutral">
+          <input type="checkbox" checked={planActif(b)} onChange={(e) => basculerPlan(e.target.checked)} />
+          <span>{existantes.length > 0 ? 'Compléter le plan des boîtes de cette adresse' : 'Créer aussi le plan des boîtes (facultatif)'}</span>
+        </label>
+        {existantes.length > 0 && <span className="ar-detail">Un plan existe déjà : il est repris et complété, jamais recréé ni écrasé.</span>}
+        {planActif(b) && b.plan && (
+          <>
+            <div className="ar-ligne-reglage">
+              <span className="ar-reglage-libelle">Boîtes par colonne</span>
+              <Compteur
+                valeur={b.plan.defaut}
+                min={1}
+                max={MAX_BOITES_COLONNE}
+                libelle="Boîtes par colonne"
+                onChange={(n) => maj((x) => definirHauteurParDefaut(x, n))}
+              />
+            </div>
+            <details className="ar-options">
+              <summary>Colonnes de hauteurs différentes</summary>
+              {emplacements(b).map((e) => (
+                <div key={cleColonneBrouillon(e.panneauId, e.colonne)} className="ar-ligne-reglage">
+                  <span className="ar-reglage-libelle">{libelleEmplacement(b, e)}</span>
+                  <Compteur
+                    valeur={hauteurColonne(b, e.panneauId, e.colonne)}
+                    min={1}
+                    max={MAX_BOITES_COLONNE}
+                    libelle={`Boîtes : ${libelleEmplacement(b, e)}`}
+                    onChange={(n) => maj((x) => definirHauteur(x, e.panneauId, e.colonne, n))}
+                  />
+                </div>
+              ))}
+            </details>
+            <span className="ar-detail">Pendant la saisie, chaque nom prend la boîte suivante, de haut en bas. Vous pourrez passer une boîte vide ou mettre plusieurs noms dans la même boîte.</span>
+          </>
+        )}
+      </div>
 
       <p className="ar-resume" aria-live="polite">{resumeOrganisation(b)}</p>
       {refus && <p className="field-error" role="alert">{refus}</p>}

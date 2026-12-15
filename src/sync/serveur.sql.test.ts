@@ -1,5 +1,6 @@
 import { loadEnv } from 'vite';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import migration0014 from '../../supabase/migrations/0014_plan_boites.sql?raw';
 import migration0013 from '../../supabase/migrations/0013_ajout_rapide_rues.sql?raw';
 import migration0012 from '../../supabase/migrations/0012_statut_rfx.sql?raw';
 import migration0011 from '../../supabase/migrations/0011_panneau_texte_libre.sql?raw';
@@ -1127,5 +1128,126 @@ describe('Ajout rapide : création de rue par un facteur (migration 0013)', () =
     await s.pg.exec(migration0013);
     expect(await photo()).toEqual(avant);
     await expect(s.rpc(null, 'appliquer_operations', [JSON.stringify({ operations: [] })], 'anon')).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe('Plan des boîtes (migration 0014)', () => {
+  // D'autres tests rejouent d'anciennes migrations : 0014 est rejouable.
+  beforeEach(async () => {
+    await s.pg.exec(migration0014);
+  });
+  const P1 = 'eeeeeeee-0000-4000-8000-000000000001';
+  const P2 = 'eeeeeeee-0000-4000-8000-000000000002';
+  const creerColonne = (id: string, tournee_id: string, emplacements: (string | null)[], extra: Record<string, unknown> = {}) => ({
+    op_id: opId(),
+    type: 'creer',
+    table: 'plan_colonnes',
+    id,
+    valeurs: { id, tournee_id, adresse: '37 Rue Fictive', panneau: 2, colonne: 1, designation: 'Hall A', emplacements, ...extra },
+  });
+  type Page = { changements: { table: string; ligne: Record<string, unknown> }[] };
+
+  it('facteur : crée et réordonne une colonne de SA tournée ; ordre complet écrit d’un bloc', async () => {
+    await preparerBase();
+    const res = await lot(FACTEUR, [creerColonne(P1, T1, ['A', 'B', null, 'C'])]);
+    expect(res[0].statut).toBe('applique');
+    expect(res[0].ligne).toMatchObject({ panneau: 2, colonne: 1, emplacements: ['A', 'B', null, 'C'] });
+    const r2 = await lot(FACTEUR, [modifier('plan_colonnes', P1, { emplacements: ['A', 'B', null, 'C'] }, { emplacements: ['B', null, 'C', 'A'] })]);
+    expect(r2[0].statut).toBe('applique');
+    expect(await s.admin('select emplacements from tri.plan_colonnes where id = $1', [P1])).toEqual([{ emplacements: ['B', null, 'C', 'A'] }]);
+  });
+
+  it('isolation : colonne d’une autre tournée refusée, jamais révélée ; suppression réservée à l’administrateur', async () => {
+    await preparerBase();
+    await lot(TEL1, [creerColonne(P2, T2, ['SECRET'])]);
+    const res = await lot(FACTEUR, [
+      creerColonne(P1, T2, ['X']),
+      modifier('plan_colonnes', P2, { emplacements: ['SECRET'] }, { emplacements: [null] }),
+    ]);
+    expect(res.map((r) => r.message)).toEqual(['tournee-non-autorisee', 'tournee-non-autorisee']);
+    await lot(FACTEUR, [creerColonne(P1, T1, ['A'])]);
+    expect((await lot(FACTEUR, [supprimer('plan_colonnes', P1)]))[0].message).toBe('admin-requis');
+    const page = JSON.stringify(await s.rpc(FACTEUR, 'changements_depuis_v4', [0, 1000, T1]));
+    expect(page).not.toContain('SECRET');
+    expect(page).toContain(P1);
+  });
+
+  it('données invalides refusées (colonne, taille, contenu)', async () => {
+    await preparerBase();
+    const res = await lot(FACTEUR, [
+      creerColonne(P1, T1, ['A'], { colonne: 17 }),
+      creerColonne(P2, T1, Array.from({ length: 41 }, () => null)),
+      creerColonne(destId(90), T1, [12] as never),
+    ]);
+    expect(res.map((r) => r.statut)).toEqual(['refuse', 'refuse', 'refuse']);
+    expect(await s.admin('select count(*)::int as n from tri.plan_colonnes')).toEqual([{ n: 0 }]);
+  });
+
+  it('même colonne réordonnée sur deux téléphones : un seul ordre cohérent retenu, l’autre conservé', async () => {
+    await preparerBase();
+    await inscrire(TEL2);
+    await lot(FACTEUR, [creerColonne(P1, T1, ['A', 'B', 'C'])]);
+    const base = { emplacements: ['A', 'B', 'C'] };
+    await lot(FACTEUR, [modifier('plan_colonnes', P1, base, { emplacements: ['B', 'A', 'C'] })]);
+    const r = await lot(TEL2, [modifier('plan_colonnes', P1, base, { emplacements: ['A', 'C', 'B'] })]);
+    expect(r[0].statut).toBe('conflit-resolu');
+    expect(await s.admin('select emplacements from tri.plan_colonnes where id = $1', [P1])).toEqual([{ emplacements: ['A', 'C', 'B'] }]);
+    expect(await s.admin(`select valeur_ecartee from tri.conflits where table_nom = 'plan_colonnes'`)).toEqual([
+      { valeur_ecartee: { emplacements: ['B', 'A', 'C'] } },
+    ]);
+  });
+
+  it('même colonne CRÉÉE sur deux téléphones (identifiant déterministe) : jamais perdue en silence', async () => {
+    await preparerBase();
+    await inscrire(TEL2);
+    await lot(FACTEUR, [creerColonne(P1, T1, ['A', null])]);
+    expect((await lot(TEL2, [creerColonne(P1, T1, ['A', null])]))[0].statut).toBe('deja-applique');
+    const r = await lot(TEL2, [creerColonne(P1, T1, [null, 'A'])]);
+    expect(r[0].statut).toBe('conflit-resolu');
+    expect(await s.admin(`select valeur_ecartee -> 'emplacements' as e from tri.conflits where table_nom = 'plan_colonnes'`)).toEqual([{ e: ['A', null] }]);
+  });
+
+  it('anciennes versions (v1, v2, v3) : ne reçoivent JAMAIS le plan', async () => {
+    await preparerBase();
+    await lot(FACTEUR, [creerColonne(P1, T1, ['A'])]);
+    await connecterAdmin(TEL1);
+    await lot(TEL1, [supprimer('plan_colonnes', P1)]);
+    for (const [f, args] of [
+      ['changements_depuis', [0, 1000]],
+      ['changements_depuis_v2', [0, 1000]],
+      ['changements_depuis_v3', [0, 1000, T1]],
+    ] as const) {
+      const page = (await s.rpc(FACTEUR, f, [...args])) as Page;
+      expect(page.changements.some((c) => c.table === 'plan_colonnes')).toBe(false);
+    }
+    const v4 = (await s.rpc(FACTEUR, 'changements_depuis_v4', [0, 1000, T1])) as Page;
+    expect(v4.changements.filter((c) => c.table === 'plan_colonnes').map((c) => c.ligne.supprime)).toEqual([true]);
+  });
+
+  it('tournée supprimée puis restaurée, puis effacée définitivement : le plan suit la tournée', async () => {
+    await preparerBase();
+    await lot(FACTEUR, [creerColonne(P1, T1, ['A'])]);
+    await lot(TEL1, [supprimer('tournees', T1)]);
+    expect(await s.admin('select supprime_le is not null as s from tri.plan_colonnes')).toEqual([{ s: true }]);
+    await s.rpc(TEL1, 'restaurer', ['tournees', T1]);
+    expect(await s.admin('select supprime_le is null as actif from tri.plan_colonnes')).toEqual([{ actif: true }]);
+    expect(await s.rpc(TEL1, 'admin_supprimer_tournee_definitivement', [T1])).toMatchObject({ statut: 'efface' });
+    expect(await s.admin('select count(*)::int as n from tri.plan_colonnes')).toEqual([{ n: 0 }]);
+    expect(await s.admin(`select motif from tri.pierres_tombales where table_nom = 'plan_colonnes'`)).toEqual([{ motif: 'effacement' }]);
+  });
+
+  it('migration rejouable, aucune donnée existante modifiée ; aucun accès direct', async () => {
+    await preparerBase();
+    await lot(TEL1, [creerDest(destId(91), T1)]);
+    await lot(FACTEUR, [creerColonne(P1, T1, ['A'])]);
+    const photo = () =>
+      s.admin(`select (select jsonb_agg(d order by id) from tri.destinataires d) as d, (select jsonb_agg(r order by id) from tri.rues r) as r,
+                      (select jsonb_agg(p order by id) from tri.plan_colonnes p) as p`);
+    const avant = await photo();
+    await s.pg.exec(migration0014);
+    await s.pg.exec(migration0014);
+    expect(await photo()).toEqual(avant);
+    await expect(s.requeteClient(FACTEUR, 'select * from tri.plan_colonnes')).rejects.toThrow(/permission denied/);
+    await expect(s.rpc(null, 'changements_depuis_v4', [0, 10, T1], 'anon')).rejects.toThrow(/permission denied/);
   });
 });
