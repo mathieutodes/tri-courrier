@@ -20,8 +20,13 @@ export interface PageChangements {
   changements: ChangementServeur[];
   curseur: number;
   termine: boolean;
-  /** Périmètre décidé par le SERVEUR : 'tout' (ADMIN), tournée, ou 'aucun'. */
+  /**
+   * Périmètre décidé par le SERVEUR : 'tout' (ADMIN), 'rouleur' (toutes les
+   * tournées, droits d'un facteur), tournée, ou 'aucun'.
+   */
   perimetre: string;
+  /** Rôle du téléphone (absent : serveur antérieur, donc facteur). */
+  role?: RoleTelephone;
   /** Tournée d'affectation de ce téléphone (même pendant une session ADMIN). */
   tournee: { id: string; nom: string; cree_le: string } | null;
   /** Le périmètre annoncé n'est plus le bon : aucune donnée n'a été transmise. */
@@ -35,7 +40,16 @@ export interface TourneeProposee {
   nom: string;
 }
 
-export type ReponseTournees = { ok: boolean; raison?: string; tournees?: TourneeProposee[] };
+/** Rôle d'un téléphone inscrit, attribué par le SERVEUR (invitation ou ADMIN). */
+export type RoleTelephone = 'facteur' | 'rouleur';
+
+export type ReponseTournees = {
+  ok: boolean;
+  raison?: string;
+  tournees?: TourneeProposee[];
+  /** Rôle de l'invitation (absent : serveur antérieur, donc facteur). */
+  role?: RoleTelephone;
+};
 
 export type Operation =
   | { op_id: string; type: 'creer'; table: TableSync; id: string; valeurs: Ligne }
@@ -98,6 +112,8 @@ export interface AppareilServeur {
   actuel: boolean;
   /** Plus de 90 jours sans contact : accès expiré. */
   inactif?: boolean;
+  /** Absent : serveur antérieur (facteur). */
+  role?: RoleTelephone;
   tournee_id?: string | null;
   tournee_nom?: string | null;
   tournee_supprimee?: boolean;
@@ -114,15 +130,17 @@ export interface ServeurAcces {
   etatAcces(): Promise<EtatAccesServeur>;
   /** Tournées proposées au détenteur d'une invitation valide (jamais consommée ici). */
   tourneesPourInscription(jeton: string): Promise<ReponseTournees>;
-  /** Inscription ET affectation, atomiques. */
-  inscrireAppareil(jeton: string, tourneeId: string): Promise<{ ok: boolean; raison?: string }>;
+  /** Inscription ET affectation, atomiques (`null` : invitation de rouleur, aucune tournée). */
+  inscrireAppareil(jeton: string, tourneeId: string | null): Promise<{ ok: boolean; raison?: string }>;
   /** Téléphone déjà inscrit mais sans tournée : liste, puis choix unique. */
   tourneesAChoisir(): Promise<ReponseTournees>;
   choisirTournee(tourneeId: string): Promise<{ ok: boolean; raison?: string }>;
   affecterTournee(userId: string, tourneeId: string): Promise<void>;
+  /** ADMIN : change le rôle d'un téléphone (facteur : tournée obligatoire), sans réinscription. */
+  definirRole(userId: string, role: RoleTelephone, tourneeId: string | null): Promise<void>;
   ouvrirSessionAdmin(motDePasse: string): Promise<{ ok: boolean; raison?: string; admin_jusqua?: string }>;
   fermerSessionAdmin(): Promise<void>;
-  creerInvitation(libelle: string): Promise<{ jeton: string; expire_le: string }>;
+  creerInvitation(libelle: string, role?: RoleTelephone): Promise<{ jeton: string; expire_le: string }>;
   /** Cette invitation précise (empreinte SHA-256 de son jeton) a-t-elle servi ? */
   invitationUtilisee(empreinte: string): Promise<boolean>;
   listerAppareils(): Promise<AppareilServeur[]>;
@@ -321,6 +339,14 @@ export interface EtatPersistant {
   /** Dernier périmètre indiqué par le serveur (absent : version antérieure). */
   perimetre?: string;
   tourneeAffectee?: string | null;
+  /** Dernier rôle indiqué par le serveur (absent : facteur, ou serveur antérieur). */
+  role?: RoleTelephone;
+  /**
+   * Tournées dont TOUTES les données ont été reçues au moins une fois. Une
+   * tournée absente de la liste n'est jamais présentée comme vide : elle est
+   * « pas encore téléchargée ». Absent (version antérieure) : tout est reçu.
+   */
+  tourneesTelechargees?: string[];
   /** Une session ADMIN a eu accès à tout depuis le dernier nettoyage. */
   etaitAdmin?: boolean;
   /** Nettoyage local décidé mais peut-être interrompu (repris au démarrage). */

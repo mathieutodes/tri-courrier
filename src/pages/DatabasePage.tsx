@@ -17,7 +17,7 @@ import AnomaliesSync from '../components/AnomaliesSync';
 import TelephonesAdmin from '../components/TelephonesAdmin';
 import { BandeauAdmin, DemandeAdmin } from '../components/PorteAdmin';
 import TourneeSelector from '../components/TourneeSelector';
-import { synchroniserMaintenant, useEtatControleur } from '../sync/controleur';
+import { estTelechargee, synchroniserMaintenant, useEtatControleur } from '../sync/controleur';
 import { LIBELLES, statutAffiche } from '../sync/libellesSync';
 import {
   addRueSynced,
@@ -160,7 +160,10 @@ export default function DatabasePage({
   // Téléphone de facteur : SA tournée, et rien tant qu'elle n'est pas établie
   // (fin de session ADMIN, éventuellement hors connexion).
   const facteurRelie = sync.mode !== 'local' && sync.acces === 'inscrit' && sync.relie && !admin;
-  const perimetreSur = !sync.perimetreEnCours && (!facteurRelie || (sync.tourneeFixe !== null && sync.tourneeFixe === tid));
+  // ROULEUR : toutes les tournées (périmètre décidé par le serveur).
+  const perimetreSur =
+    !sync.perimetreEnCours && (!facteurRelie || sync.rouleur || (sync.tourneeFixe !== null && sync.tourneeFixe === tid));
+  const telechargee = estTelechargee(sync, tid);
   const pret = perimetreSur && personsState.statut === 'pret' && personsState.tourneeId === tid;
   const persons = useMemo(() => (pret ? personsState.persons : []), [pret, personsState.persons]);
   const rues = useRues();
@@ -806,12 +809,19 @@ export default function DatabasePage({
           )}
           {personsState.statut !== 'erreur' && !pret && (
             <li className="empty-row" role="status">
-              {facteurRelie && !sync.perimetreEnCours && sync.tourneeFixe === null
+              {facteurRelie && !sync.perimetreEnCours && sync.tourneeFixe === null && !sync.rouleur
                 ? 'La tournée de ce téléphone doit être confirmée par le serveur : connectez-vous à Internet.'
                 : 'Chargement des destinataires…'}
             </li>
           )}
-          {pret && persons.length === 0 && (
+          {pret && !telechargee && (
+            <li className="empty-row avis-telechargement" role="status">
+              {sync.sync.statut === 'hors-connexion'
+                ? `La tournée « ${nomTournee} » n’est pas encore téléchargée sur ce téléphone : connectez-vous à Internet pour la recevoir.`
+                : `La tournée « ${nomTournee} » est en cours de téléchargement : la liste n’est pas encore complète.`}
+            </li>
+          )}
+          {pret && telechargee && persons.length === 0 && (
             <li className="empty-row">Aucun destinataire dans la tournée « {nomTournee} ».</li>
           )}
           {pret && persons.length > 0 && filtered.length === 0 && (

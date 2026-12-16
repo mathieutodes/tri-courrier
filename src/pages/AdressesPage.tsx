@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import AvisTelechargement from '../components/AvisTelechargement';
+import { useTourneeTelechargee } from '../sync/controleur';
 import { ensurePersonsLoaded, usePersonsState } from '../db/personStore';
 import { ensureRuesLoaded, useRues } from '../db/rueStore';
 import { useBoites } from '../db/boiteStore';
@@ -26,6 +28,7 @@ export default function AdressesPage() {
   }, []);
 
   const pret = personsState.statut === 'pret' && personsState.tourneeId === tid;
+  const telechargee = useTourneeTelechargee(tid);
   const adresses = useMemo(
     () =>
       pret
@@ -79,12 +82,13 @@ export default function AdressesPage() {
             onChange={(e) => setRecherche(e.target.value)}
           />
         </div>
+        <AvisTelechargement tourneeId={tid} nom={tournee?.nom} />
         {!pret ? (
           <p className="empty-note" role="status">
             Chargement…
           </p>
         ) : filtrees.length === 0 ? (
-          <p className="empty-note">Aucune adresse.</p>
+          telechargee && <p className="empty-note">Aucune adresse.</p>
         ) : (
           <ul className="adresses-liste">
             {filtrees.map((a) => {

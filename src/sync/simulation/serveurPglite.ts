@@ -11,6 +11,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import migration from '../../../supabase/migrations/0001_tri_courrier.sql?raw';
+import migration0016 from '../../../supabase/migrations/0016_role_rouleur.sql?raw';
 
 const ENVIRONNEMENT_SUPABASE = `
   create schema extensions;
@@ -87,6 +88,8 @@ const FONCTIONS = new Set([
   'admin_fusionner_destinataires',
   'admin_annuler_fusion_destinataires',
   'admin_fusions_destinataires',
+  'admin_creer_invitation_role',
+  'admin_definir_role',
 ]);
 
 type Requete = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
@@ -135,6 +138,9 @@ export async function ouvrirServeurNavigateur(dataDir = 'idb://tri-courrier-serv
     await pg.exec(ENVIRONNEMENT_SUPABASE);
     await pg.exec(migration);
     await pg.query(`select tri.definir_mot_de_passe_admin($1)`, [MOT_DE_PASSE_ADMIN_TEST]);
+  } else {
+    // Serveur simulé créé par une version antérieure : migration additive, rejouable.
+    await pg.exec(migration0016);
   }
   return envelopper(pg);
 }

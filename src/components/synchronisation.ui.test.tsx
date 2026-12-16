@@ -28,7 +28,12 @@ const mocks = vi.hoisted(() => ({
   ]),
   alertesActivite: vi.fn(async () => [] as { user_id: string; libelle: string | null; nombre: number }[]),
   affecterTournee: vi.fn(async () => {}),
-  preparerInscription: vi.fn(async () => [{ id: 'T1', nom: 'Tournée 21' }]),
+  definirRoleTelephone: vi.fn(async () => {}),
+  estTelechargee: vi.fn(
+    (e: { tourneesTelechargees: string[] | null }, id: string | null | undefined) =>
+      e.tourneesTelechargees === null || (!!id && e.tourneesTelechargees.includes(id)),
+  ),
+  preparerInscription: vi.fn(async () => ({ role: 'facteur', tournees: [{ id: 'T1', nom: 'Tournée 21' }] })),
   appliquerSaisieEcartee: vi.fn(async () => {}),
   revoquerAppareil: vi.fn(async () => {}),
   revoquerTousLesAutres: vi.fn(async () => {}),
@@ -68,6 +73,8 @@ beforeEach(() => {
     lienRecu: null,
     tourneeFixe: null,
     choixTourneeRequis: false,
+    rouleur: false,
+    tourneesTelechargees: null,
     sync: { ...SYNC },
   };
   mockTournees = { tournees: [{ id: 'T1', nom: 'Tournée 21', creeLe: '' }], activeId: 'T1', statut: 'pret', erreur: null };
@@ -117,7 +124,7 @@ describe('Téléphones et alertes (ADMIN)', () => {
 
     fireEvent.change(screen.getByLabelText('Nom du téléphone'), { target: { value: 'Téléphone 3' } });
     fireEvent.click(screen.getByRole('button', { name: 'CRÉER UN LIEN D’INSCRIPTION' }));
-    await waitFor(() => expect(mocks.creerLienInscription).toHaveBeenCalledWith('Téléphone 3'));
+    await waitFor(() => expect(mocks.creerLienInscription).toHaveBeenCalledWith('Téléphone 3', 'facteur'));
     expect(((await screen.findByLabelText('Lien d’inscription')) as HTMLInputElement).value).toContain('#/inscription/');
 
     fireEvent.click(screen.getByRole('button', { name: 'Retirer l’accès' }));
@@ -316,6 +323,57 @@ describe('Tournée du téléphone', () => {
     fireEvent.change(screen.getByLabelText('Nouvelle tournée'), { target: { value: 'T2' } });
     fireEvent.click(screen.getAllByText('CHANGER DE TOURNÉE').at(-1)!);
     await waitFor(() => expect(mocks.affecterTournee).toHaveBeenCalledWith('u2', 'T2'));
+  });
+});
+
+describe('Rôle ROULEUR', () => {
+  it('sélecteur libre pour le rouleur ; tournée pas encore téléchargée signalée', () => {
+    mockEtat = { ...mockEtat, rouleur: true, tourneesTelechargees: ['T1'] };
+    mockTournees = { ...mockTournees, tournees: [{ id: 'T1', nom: 'Tournée 21', creeLe: '' }, { id: 'T2', nom: 'Tournée 22', creeLe: '' }] };
+    render(<TourneeSelector />);
+    const options = within(screen.getByRole('combobox')).getAllByRole('option').map((o) => o.textContent);
+    expect(options).toEqual(['Tournée 21', 'Tournée 22 (pas encore téléchargée)']);
+  });
+
+  it('ADMIN → Téléphones : invitation ROULEUR, rôle affiché, changements de rôle confirmés', async () => {
+    mockTournees = { ...mockTournees, tournees: [{ id: 'T1', nom: 'Tournée 21', creeLe: '' }, { id: 'T2', nom: 'Tournée 22', creeLe: '' }] };
+    const liste = [
+      { user_id: 'u1', libelle: 'Téléphone 1', autorise_le: '', dernier_acces: '2027-03-05T09:07:00.000Z', admin: true, revoque: false, actuel: true },
+      { user_id: 'u2', libelle: 'Téléphone 2', autorise_le: '', dernier_acces: '2027-03-05T09:07:00.000Z', admin: false, revoque: false, actuel: false, role: 'facteur', tournee_id: 'T1', tournee_nom: 'Tournée 21' },
+      { user_id: 'u3', libelle: 'Rouleur 3', autorise_le: '', dernier_acces: '2027-03-05T09:07:00.000Z', admin: false, revoque: false, actuel: false, role: 'rouleur' },
+    ] as never;
+    // Liste relue après chaque action (création de lien, changement de rôle).
+    for (let i = 0; i < 4; i++) mocks.listerAppareils.mockResolvedValueOnce(liste);
+    render(<TelephonesAdmin onBack={() => {}} />);
+    await screen.findByText('Rouleur 3');
+    expect(screen.getAllByText('Rôle : FACTEUR')).toHaveLength(2);
+    expect(screen.getByText('Rôle : ROULEUR')).not.toBeNull();
+    expect(screen.getByText('Tournées : toutes')).not.toBeNull();
+    // Le rouleur n'a pas de tournée à changer.
+    expect(screen.getAllByText('CHANGER DE TOURNÉE')).toHaveLength(2);
+
+    // Invitation : type d'accès ROULEUR.
+    fireEvent.click(screen.getByRole('radio', { name: 'ROULEUR' }));
+    fireEvent.change(screen.getByLabelText('Nom du téléphone'), { target: { value: 'Remplaçant' } });
+    fireEvent.click(screen.getByRole('button', { name: 'CRÉER UN LIEN D’INSCRIPTION' }));
+    await waitFor(() => expect(mocks.creerLienInscription).toHaveBeenCalledWith('Remplaçant', 'rouleur'));
+    expect(await screen.findByText('Accès : ROULEUR (toutes les tournées)')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'FERMER' }));
+
+    // FACTEUR -> ROULEUR : confirmation demandée, rien avant.
+    fireEvent.click(screen.getAllByText('PASSER EN ROULEUR')[1]);
+    expect(screen.getByText('Passer « Téléphone 2 » en ROULEUR ?')).not.toBeNull();
+    expect(mocks.definirRoleTelephone).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'CONFIRMER' }));
+    await waitFor(() => expect(mocks.definirRoleTelephone).toHaveBeenCalledWith('u2', 'rouleur', null));
+
+    // ROULEUR -> FACTEUR : tournée obligatoire.
+    fireEvent.click(await screen.findByText('PASSER EN FACTEUR'));
+    const confirmer = screen.getByRole('button', { name: 'CONFIRMER' }) as HTMLButtonElement;
+    expect(confirmer.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Tournée du facteur'), { target: { value: 'T2' } });
+    fireEvent.click(confirmer);
+    await waitFor(() => expect(mocks.definirRoleTelephone).toHaveBeenLastCalledWith('u3', 'facteur', 'T2'));
   });
 });
 

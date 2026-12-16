@@ -5137,3 +5137,22 @@ input[type='range'] {
   min-width: 6.5em;
   font-weight: 600;
 }
+
+/* Rôle ROULEUR : mention discrète sous le sélecteur de tournée. */
+.mode-rouleur {
+  display: block;
+  margin: 4px 0 0 16px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-2);
+}
+
+/* Tournée pas encore téléchargée : information, jamais une liste vide. */
+.avis-telechargement {
+  color: var(--text-2);
+}
+
+.role-choix {
+  margin: 4px 0 2px;
+}

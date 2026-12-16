@@ -1,6 +1,11 @@
 import { useState } from 'react';
-import type { TourneeProposee } from '../sync/contrats';
-import { fermerInvitationRecue, inscrireAvecLienColle, preparerInscription, useEtatControleur } from '../sync/controleur';
+import {
+  fermerInvitationRecue,
+  inscrireAvecLienColle,
+  preparerInscription,
+  useEtatControleur,
+  type InscriptionProposee,
+} from '../sync/controleur';
 import ChoixTournee from './ChoixTournee';
 import { estApplicationInstallee, plateforme } from '../utils/plateforme';
 
@@ -16,7 +21,7 @@ export default function InvitationRecue() {
   const s = useEtatControleur();
   const [copie, setCopie] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [choix, setChoix] = useState<{ lien: string; tournees: TourneeProposee[] } | null>(null);
+  const [choix, setChoix] = useState<{ lien: string; tournees: InscriptionProposee } | null>(null);
   if (!s.lienRecu) return null;
   const lien = s.lienRecu;
   const systeme = plateforme();
@@ -46,7 +51,7 @@ export default function InvitationRecue() {
     }
   }
 
-  async function inscrire(tourneeId: string) {
+  async function inscrire(tourneeId: string | null) {
     setBusy(true);
     try {
       const r = await inscrireAvecLienColle(lien, tourneeId);
@@ -105,7 +110,14 @@ export default function InvitationRecue() {
             />
           </>
         )}
-        {tournees && <ChoixTournee tournees={tournees} busy={busy} onValider={(id) => void inscrire(id)} />}
+        {tournees && (
+          <ChoixTournee
+            tournees={tournees.tournees}
+            role={tournees.role}
+            busy={busy}
+            onValider={(id) => void inscrire(id)}
+          />
+        )}
         {s.messageInscription && !guideIphone && (
           <p className={s.messageInscription.ok ? 'hint' : 'field-error'} role="status">
             {s.messageInscription.texte}

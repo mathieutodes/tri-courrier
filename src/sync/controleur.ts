@@ -42,6 +42,7 @@ import {
   type EtatPersistant,
   type MetaSync,
   type ServeurAcces,
+  type RoleTelephone,
   type ServeurSync,
   type TourneeProposee,
 } from './contrats';
@@ -92,6 +93,17 @@ export interface EtatControleur {
   /** Téléphone inscrit sans tournée : aucune donnée accessible avant ce choix. */
   choixTourneeRequis: boolean;
   /**
+   * Téléphone ROULEUR (hors session ADMIN) : toutes les tournées, droits d'un
+   * facteur, sélecteur de tournée libre. Décidé par le SERVEUR.
+   */
+  rouleur: boolean;
+  /**
+   * Tournées entièrement reçues du serveur (ou propres au téléphone). `null` :
+   * aucune restriction (mode local, version antérieure). Une tournée absente
+   * n'est jamais présentée comme vide : « pas encore téléchargée ».
+   */
+  tourneesTelechargees: string[] | null;
+  /**
    * Session ADMIN tout juste terminée : la tournée de ce téléphone n'est pas
    * encore réappliquée, aucune liste ne doit être montrée d'ici là.
    */
@@ -122,6 +134,8 @@ const ETAT_INITIAL: EtatControleur = {
   lienRecu: null,
   tourneeFixe: null,
   choixTourneeRequis: false,
+  rouleur: false,
+  tourneesTelechargees: null,
   sync: SYNC_INITIAL,
 };
 
@@ -310,11 +324,14 @@ export function jetonDepuisTexte(texte: string): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
-/** Inscription VALIDÉE (« jeton|tournée »), en attente du réseau. */
+/** Repère d'une inscription de ROULEUR (aucune tournée) en attente du réseau. */
+const SANS_TOURNEE = 'rouleur';
+
+/** Inscription VALIDÉE (« jeton|tournée » ou « jeton|rouleur »), en attente du réseau. */
 function reprendreInscription(valeur: string): void {
   const [jeton, tourneeId] = valeur.split('|');
   if (tourneeId) {
-    void inscrireAvecJeton(jeton, tourneeId);
+    void inscrireAvecJeton(jeton, tourneeId === SANS_TOURNEE ? null : tourneeId);
     return;
   }
   // Validée par une version antérieure, sans tournée : à choisir.
@@ -330,12 +347,19 @@ const MESSAGES_INSCRIPTION: Record<string, string> = {
   'tournee-invalide': 'Cette tournée n’existe plus. Choisissez-en une autre : l’invitation n’a pas été utilisée.',
 };
 
+/** Invitation valide : son rôle (attribué par l'ADMIN) et, pour un facteur, les tournées à choisir. */
+export interface InscriptionProposee {
+  role: RoleTelephone;
+  tournees: TourneeProposee[];
+}
+
 /**
- * Première étape de l'inscription : tournées proposées par le serveur
- * (identifiants et noms seulement). L'invitation n'est PAS utilisée.
+ * Première étape de l'inscription : rôle de l'invitation et tournées
+ * proposées par le serveur (identifiants et noms seulement). L'invitation
+ * n'est PAS utilisée. Un ROULEUR n'a aucune tournée à choisir.
  * `null` : impossible, `messageInscription` l'explique.
  */
-export async function preparerInscription(texte: string): Promise<TourneeProposee[] | null> {
+export async function preparerInscription(texte: string): Promise<InscriptionProposee | null> {
   const jeton = jetonDepuisTexte(texte);
   let erreur = 'La synchronisation n’est pas configurée sur ce téléphone.';
   if (!jeton) {
@@ -343,9 +367,10 @@ export async function preparerInscription(texte: string): Promise<TourneePropose
   } else if (serveur) {
     try {
       const r = await serveur.tourneesPourInscription(jeton);
-      if (r.ok && r.tournees && r.tournees.length > 0) {
+      const role: RoleTelephone = r.role === 'rouleur' ? 'rouleur' : 'facteur';
+      if (r.ok && (role === 'rouleur' || (r.tournees && r.tournees.length > 0))) {
         maj({ messageInscription: null });
-        return r.tournees;
+        return { role, tournees: role === 'rouleur' ? [] : (r.tournees ?? []) };
       }
       erreur = r.ok
         ? 'Aucune tournée n’existe encore : l’administrateur doit d’abord en créer une.'
@@ -361,8 +386,8 @@ export async function preparerInscription(texte: string): Promise<TourneePropose
   return null;
 }
 
-/** Seconde étape : inscription et affectation, validées ensemble par le serveur. */
-export async function inscrireAvecLienColle(texte: string, tourneeId: string): Promise<{ ok: boolean; texte: string }> {
+/** Seconde étape : inscription et affectation (`null` : rouleur), validées ensemble par le serveur. */
+export async function inscrireAvecLienColle(texte: string, tourneeId: string | null): Promise<{ ok: boolean; texte: string }> {
   const jeton = jetonDepuisTexte(texte);
   if (!jeton) {
     const m = { ok: false, texte: 'Ce texte n’est pas un lien d’inscription Tri Courrier.' };
@@ -391,6 +416,25 @@ export async function choisirTournee(tourneeId: string): Promise<void> {
 /** ADMIN : réaffecte un téléphone, sans réinscription. */
 export function affecterTournee(userId: string, tourneeId: string): Promise<void> {
   return exigerServeur().affecterTournee(userId, tourneeId);
+}
+
+/**
+ * ADMIN : change le rôle d'un téléphone (facteur : tournée obligatoire),
+ * sans réinscription ; le téléphone l'applique à sa prochaine synchronisation.
+ */
+export function definirRoleTelephone(userId: string, role: RoleTelephone, tourneeId: string | null): Promise<void> {
+  return exigerServeur().definirRole(userId, role, tourneeId);
+}
+
+/** Vrai si la tournée est entièrement reçue (sinon : ne jamais conclure « aucun »). */
+export function useTourneeTelechargee(tourneeId: string | null | undefined): boolean {
+  return estTelechargee(useEtatControleur(), tourneeId);
+}
+
+/** Tournée entièrement reçue (sinon : « pas encore téléchargée », jamais « vide »). */
+export function estTelechargee(e: Pick<EtatControleur, 'tourneesTelechargees'>, tourneeId: string | null | undefined): boolean {
+  if (e.tourneesTelechargees === null) return true;
+  return !!tourneeId && e.tourneesTelechargees.includes(tourneeId);
 }
 
 function lancerPlanificateur(): void {
@@ -474,9 +518,15 @@ async function actualiserEtatPersistantMaintenant(): Promise<EtatPersistant | nu
   // ADMIN terminée hors connexion, la tournée d'affectation connue s'applique.
   const facteur = etat.acces === 'inscrit' && !etat.admin.actif;
   const p = e.perimetre;
+  // ROULEUR : toutes les tournées (aussi juste après une session ADMIN
+  // terminée hors connexion, d'après le dernier rôle indiqué par le serveur).
+  const rouleur = facteur && (p === 'rouleur' || (p === 'tout' && e.role === 'rouleur'));
   const choixTourneeRequis = facteur && p === 'aucun';
-  const tourneeFixe = facteur && p && p !== 'aucun' ? (p === 'tout' ? (e.tourneeAffectee ?? null) : p) : null;
-  maj({ choixTourneeRequis, tourneeFixe });
+  const tourneeFixe =
+    facteur && !rouleur && p && p !== 'aucun' ? (p === 'tout' ? (e.tourneeAffectee ?? null) : p) : null;
+  const tourneesTelechargees =
+    relie && etat.acces === 'inscrit' && e.tourneesTelechargees ? [...e.tourneesTelechargees, ...utiles] : null;
+  maj({ choixTourneeRequis, tourneeFixe, rouleur, tourneesTelechargees });
   let filtre: ((t: Tournee) => boolean) | null = null;
   let cleFiltre = 'libre';
   if (choixTourneeRequis) {
@@ -536,14 +586,14 @@ async function devenirInscrit(adminJusqua: string | null): Promise<void> {
  * Inscription par lien individuel. En l'absence de réseau, le lien est gardé
  * et l'inscription est retentée automatiquement au retour de la connexion.
  */
-export async function inscrireAvecJeton(jeton: string, tourneeId: string): Promise<{ ok: boolean; texte: string }> {
+export async function inscrireAvecJeton(jeton: string, tourneeId: string | null): Promise<{ ok: boolean; texte: string }> {
   if (!serveur) return { ok: false, texte: 'La synchronisation n’est pas configurée sur ce téléphone.' };
   let r: { ok: boolean; raison?: string };
   try {
     r = await serveur.inscrireAppareil(jeton, tourneeId);
   } catch (e) {
     if (e instanceof ErreurServeur && e.code === 'reseau') {
-      ecrireStockage(CLE_INSCRIPTION_EN_ATTENTE, `${jeton}|${tourneeId}`);
+      ecrireStockage(CLE_INSCRIPTION_EN_ATTENTE, `${jeton}|${tourneeId ?? SANS_TOURNEE}`);
       if (!reessaiInscription && typeof window !== 'undefined') {
         reessaiInscription = () => {
           window.removeEventListener('online', reessaiInscription as () => void);
@@ -572,7 +622,13 @@ export async function inscrireAvecJeton(jeton: string, tourneeId: string): Promi
     return m;
   }
   await devenirInscrit(etat.admin.jusqua);
-  const m = { ok: true, texte: 'Téléphone inscrit : votre tournée va se synchroniser automatiquement.' };
+  const m = {
+    ok: true,
+    texte:
+      tourneeId === null
+        ? 'Téléphone inscrit en mode ROULEUR : les tournées vont se télécharger automatiquement.'
+        : 'Téléphone inscrit : votre tournée va se synchroniser automatiquement.',
+  };
   maj({ messageInscription: m });
   return m;
 }
@@ -674,8 +730,9 @@ async function empreinteSha256(texte: string): Promise<string> {
  */
 export async function creerLienInscription(
   libelle: string,
+  role: RoleTelephone = 'facteur',
 ): Promise<{ lien: string; expire_le: string; empreinte: string }> {
-  const { jeton, expire_le } = await exigerServeur().creerInvitation(libelle);
+  const { jeton, expire_le } = await exigerServeur().creerInvitation(libelle, role);
   const base = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
   return { lien: `${base}${PREFIXE_LIEN}${jeton}`, expire_le, empreinte: await empreinteSha256(jeton) };
 }

@@ -8,6 +8,7 @@ import {
   type Operation,
   type PageChangements,
   type ReponseTournees,
+  type RoleTelephone,
   type ResultatOperation,
   type ServeurSync,
   type FusionHistorique,
@@ -234,7 +235,7 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
   }
 
   /** Inscription par lien individuel (la session anonyme est créée au besoin). */
-  async inscrireAppareil(jeton: string, tourneeId: string) {
+  async inscrireAppareil(jeton: string, tourneeId: string | null) {
     await this.ouvrirSession();
     return this.rpc<{ ok: boolean; raison?: string }>('inscrire_appareil_tournee', { p_jeton: jeton, p_tournee: tourneeId });
   }
@@ -256,6 +257,10 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
     await this.rpc<unknown>('admin_affecter_tournee', { p_user_id: userId, p_tournee: tourneeId });
   }
 
+  async definirRole(userId: string, role: RoleTelephone, tourneeId: string | null): Promise<void> {
+    await this.rpc<unknown>('admin_definir_role', { p_user_id: userId, p_role: role, p_tournee: tourneeId });
+  }
+
   async ouvrirSessionAdmin(motDePasse: string) {
     await this.ouvrirSession();
     return this.rpc<{ ok: boolean; raison?: string; admin_jusqua?: string }>('admin_ouvrir_session', {
@@ -267,8 +272,12 @@ export class ClientSupabase implements ServeurSync, ServeurAcces {
     await this.rpc('admin_fermer_session', {});
   }
 
-  creerInvitation(libelle: string) {
-    return this.rpc<{ jeton: string; expire_le: string }>('admin_creer_invitation', { p_libelle: libelle });
+  creerInvitation(libelle: string, role: RoleTelephone = 'facteur') {
+    // Facteur : fonction d'origine (aussi disponible sur un serveur antérieur).
+    if (role === 'facteur') {
+      return this.rpc<{ jeton: string; expire_le: string }>('admin_creer_invitation', { p_libelle: libelle });
+    }
+    return this.rpc<{ jeton: string; expire_le: string }>('admin_creer_invitation_role', { p_libelle: libelle, p_role: role });
   }
 
   invitationUtilisee(empreinte: string) {

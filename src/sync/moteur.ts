@@ -427,6 +427,7 @@ export class MoteurSync {
       // les tournées déjà présentes restent locales (choix ultérieur).
       const local = await this.o.depot.lire();
       e.tourneesNonPartagees = local.tournees.map((t) => t.id);
+      e.tourneesTelechargees = [];
       e.curseur = 0;
       e.lecturePlans = true;
       await this.o.meta.enregistrer(e);
@@ -460,7 +461,8 @@ export class MoteurSync {
    * Le SERVEUR a changé ce que ce téléphone peut consulter.
    *  - 'aucun' : tout reste en place (l'application se verrouille et demande
    *    de choisir une tournée) ; rien n'est envoyé ni supprimé.
-   *  - 'tout' (ADMIN) : relecture complète.
+   *  - 'tout' (ADMIN) ou 'rouleur' (toutes les tournées, droits d'un
+   *    facteur) : relecture complète, rien n'est retiré.
    *  - une tournée : les saisies non envoyées des AUTRES tournées sont mises
    *    de côté, puis leurs données retirées du téléphone. La dernière version
    *    connue du serveur est oubliée dans la MÊME écriture d'état : ce retrait
@@ -469,6 +471,9 @@ export class MoteurSync {
   private async changerPerimetre(e: EtatPersistant, page: PageChangements): Promise<EtatPersistant> {
     const ancien = e.perimetre;
     const nouveau = page.perimetre;
+    if (page.role) e.role = page.role;
+    // Tournées déjà entièrement reçues (version antérieure : celles connues).
+    const dejaRecues = e.tourneesTelechargees ?? this.tourneesConnues(e);
     // Version antérieure de l'application : elle avait tout lu jusque-là.
     if (ancien === undefined) e.curseursConflits = { tout: e.dernierConflitServeur };
     e.tourneeAffectee = page.tournee?.id ?? null;
@@ -487,7 +492,7 @@ export class MoteurSync {
       await this.o.meta.enregistrer(e);
       return e.aPurger ? this.purger(e) : e;
     }
-    if (nouveau !== 'aucun' && nouveau !== 'tout') {
+    if (nouveau !== 'aucun' && nouveau !== 'tout' && nouveau !== 'rouleur') {
       if (!page.tournee) throw new ErreurServeur('autre', 'Réponse du serveur incomplète.');
       const locales = await this.o.depot.lire();
       const nonPartagees = new Set(e.tourneesNonPartagees);
@@ -509,6 +514,10 @@ export class MoteurSync {
     if (nouveau === 'tout') e.etaitAdmin = true;
     if (nouveau !== 'aucun') {
       e.curseur = 0; // relecture complète du nouveau périmètre
+      // Seules les tournées encore accessibles ET déjà reçues restent
+      // « téléchargées » ; les autres le seront à la fin de cette relecture.
+      e.tourneesTelechargees =
+        nouveau === 'tout' || nouveau === 'rouleur' ? dejaRecues : dejaRecues.filter((t) => t === nouveau);
       if (ancien && ancien !== 'aucun') {
         e.curseursConflits = { ...(e.curseursConflits ?? {}), [ancien]: e.dernierConflitServeur };
       }
@@ -537,6 +546,13 @@ export class MoteurSync {
     delete e.aPurger;
     await this.o.meta.enregistrer(e);
     return e;
+  }
+
+  /** Tournées du serveur connues de ce téléphone (dernière version reçue). */
+  private tourneesConnues(e: EtatPersistant): string[] {
+    return Object.values(e.base)
+      .filter((b) => b.table === 'tournees')
+      .map((b) => String(b.ligne.id));
   }
 
   /** Oublie tout ce que l'état de synchronisation connaît de ces tournées. */
@@ -666,6 +682,7 @@ export class MoteurSync {
         continue;
       }
       e.tourneeAffectee = page.tournee?.id ?? null;
+      if (page.role) e.role = page.role;
       if (page.changements.length > 0) {
         const lignes = lignesLocales(await this.o.depot.lire());
         const ch = changementsVides();
@@ -793,6 +810,9 @@ export class MoteurSync {
         if (changementsNonVides(ch)) await this.o.depot.appliquer(ch);
       }
       e.curseur = page.curseur;
+      // Lecture complète jusqu'au dernier changement : toutes les tournées
+      // connues sont désormais entièrement reçues.
+      if (page.termine) e.tourneesTelechargees = this.tourneesConnues(e);
       await this.o.meta.enregistrer(e);
       if (page.termine) return e;
     }

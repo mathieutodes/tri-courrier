@@ -9,6 +9,8 @@ export interface Invitation {
   nom: string;
   /** Identifie CETTE invitation auprès du serveur (jamais son jeton). */
   empreinte: string;
+  /** Type d'accès (absent : facteur). */
+  role?: 'facteur' | 'rouleur';
 }
 
 const INTERVALLE_DETECTION = 4000;
@@ -88,6 +90,7 @@ export default function InvitationCreee({
       <div className="modal invitation" role="dialog" aria-label="Invitation créée">
         <p className="modal-text">Invitation créée</p>
         {invitation.nom && <p className="invitation-nom">{invitation.nom}</p>}
+        <p className="hint">Accès : {invitation.role === 'rouleur' ? 'ROULEUR (toutes les tournées)' : 'FACTEUR (une tournée)'}</p>
 
         {inscrit ? (
           <p className="invitation-succes" role="status">

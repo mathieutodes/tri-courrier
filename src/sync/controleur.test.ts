@@ -4,7 +4,7 @@ import { addPerson, createTournee, getPersons, importerDansTournee, listTournees
 import { listerCopiesSecurite } from '../db/backupStore';
 import { __resetPersonStoreForTests } from '../db/personStore';
 import { __resetRueStoreForTests } from '../db/rueStore';
-import { __resetTourneeStoreForTests, chargerTournees, getEtatTournees } from '../db/tourneeStore';
+import { __resetTourneeStoreForTests, changerTournee, chargerTournees, getEtatTournees } from '../db/tourneeStore';
 import {
   __moteurPourTests,
   __resetControleurForTests,
@@ -394,7 +394,7 @@ describe('Tournée du téléphone', () => {
     await tourneePrincipale();
     await lancerApplication();
     const jeton = await lien();
-    expect((await preparerInscription(jeton))?.map((t) => t.nom)).toEqual(['Tournée 21', 'Tournée 22']);
+    expect((await preparerInscription(jeton))?.tournees.map((t) => t.nom)).toEqual(['Tournée 21', 'Tournée 22']);
     expect(await inscrireAvecLienColle(jeton, t1)).toMatchObject({ ok: true });
     await attendreSynchro();
     await vi.waitFor(() => expect(getEtatControleur()).toMatchObject({ tourneeFixe: t1, choixTourneeRequis: false }));
@@ -431,5 +431,46 @@ describe('Tournée du téléphone', () => {
     await choisirTournee(t1);
     await vi.waitFor(() => expect(getEtatTournees().tournees.map((t) => t.id)).toEqual([t1]));
     expect(getEtatControleur()).toMatchObject({ choixTourneeRequis: false, tourneeFixe: t1 });
+  });
+});
+
+describe('Téléphone ROULEUR (application)', () => {
+  it('inscription sans tournée, toutes les tournées visibles et sélectionnables, tournée mémorisée, hors connexion', async () => {
+    const t1 = await tourneeServeur('Tournée 21');
+    const t2 = await tourneeServeur('Tournée 22');
+    admin.depot.ajouter(uuid('d'), t1, { nom: 'DE T1' });
+    admin.depot.ajouter(uuid('d'), t2, { nom: 'DE T2' });
+    await admin.sync();
+    await tourneePrincipale();
+    await lancerApplication();
+    const { jeton } = await admin.reseau.creerInvitation('Rouleur fictif', 'rouleur');
+    expect(await preparerInscription(jeton)).toEqual({ role: 'rouleur', tournees: [] });
+    // Avant la première synchronisation : rien n'est présenté comme téléchargé.
+    expect(await inscrireAvecLienColle(jeton, null)).toMatchObject({ ok: true, texte: expect.stringMatching(/ROULEUR/) });
+    await attendreSynchro();
+    await vi.waitFor(() => expect(getEtatControleur()).toMatchObject({ rouleur: true, tourneeFixe: null, choixTourneeRequis: false }));
+    expect(getEtatTournees().tournees.map((t) => t.id).sort()).toEqual([t1, t2].sort());
+    expect([...(getEtatControleur().tourneesTelechargees ?? [])]).toEqual(expect.arrayContaining([t1, t2]));
+    // Les données restent isolées par tournée.
+    expect((await getPersons(t1)).map((p) => p.nom)).toEqual(['DE T1']);
+    expect((await getPersons(t2)).map((p) => p.nom)).toEqual(['DE T2']);
+    await changerTournee(t2);
+    expect(getEtatTournees().activeId).toBe(t2);
+
+    // Relance de l'application HORS CONNEXION : rôle, tournées et dernière
+    // tournée choisie retrouvés.
+    reseau.horsLigne = true;
+    await lancerApplication();
+    expect(getEtatControleur()).toMatchObject({ rouleur: true, tourneeFixe: null, acces: 'inscrit' });
+    expect(getEtatTournees().activeId).toBe(t2);
+    expect(getEtatTournees().tournees.map((t) => t.id).sort()).toEqual([t1, t2].sort());
+
+    // L'ADMIN le repasse FACTEUR : appliqué à la prochaine synchronisation.
+    await admin.reseau.definirRole(ceTelephone, 'facteur', t1);
+    reseau.horsLigne = false;
+    await attendreSynchro();
+    await vi.waitFor(() => expect(getEtatControleur()).toMatchObject({ rouleur: false, tourneeFixe: t1 }));
+    await vi.waitFor(() => expect(getEtatTournees().tournees.map((t) => t.id)).toEqual([t1]));
+    expect(getEtatTournees().activeId).toBe(t1);
   });
 });

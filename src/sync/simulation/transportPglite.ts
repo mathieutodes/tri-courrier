@@ -8,6 +8,7 @@ import {
   type Operation,
   type PageChangements,
   type ReponseTournees,
+  type RoleTelephone,
   type ResultatOperation,
   type ServeurSync,
   type FusionHistorique,
@@ -61,7 +62,7 @@ export class TransportPglite implements ServeurSync, ServeurAcces {
     return this.rpc<EtatAccesServeur>('etat_acces', []);
   }
 
-  inscrireAppareil(jeton: string, tourneeId: string) {
+  inscrireAppareil(jeton: string, tourneeId: string | null) {
     return this.rpc<{ ok: boolean; raison?: string }>('inscrire_appareil_tournee', [jeton, tourneeId]);
   }
 
@@ -81,6 +82,10 @@ export class TransportPglite implements ServeurSync, ServeurAcces {
     await this.rpc<unknown>('admin_affecter_tournee', [userId, tourneeId]);
   }
 
+  async definirRole(userId: string, role: RoleTelephone, tourneeId: string | null): Promise<void> {
+    await this.rpc<unknown>('admin_definir_role', [userId, role, tourneeId]);
+  }
+
   ouvrirSessionAdmin(motDePasse: string) {
     return this.rpc<{ ok: boolean; raison?: string; admin_jusqua?: string }>('admin_ouvrir_session', [motDePasse]);
   }
@@ -89,8 +94,9 @@ export class TransportPglite implements ServeurSync, ServeurAcces {
     await this.rpc('admin_fermer_session', []);
   }
 
-  creerInvitation(libelle: string) {
-    return this.rpc<{ jeton: string; expire_le: string }>('admin_creer_invitation', [libelle]);
+  creerInvitation(libelle: string, role: RoleTelephone = 'facteur') {
+    if (role === 'facteur') return this.rpc<{ jeton: string; expire_le: string }>('admin_creer_invitation', [libelle]);
+    return this.rpc<{ jeton: string; expire_le: string }>('admin_creer_invitation_role', [libelle, role]);
   }
 
   invitationUtilisee(empreinte: string) {

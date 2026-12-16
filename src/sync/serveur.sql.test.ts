@@ -953,7 +953,7 @@ describe('Affectation des téléphones : une tournée par facteur, isolation cô
     await preparerDeux();
     const jeton = await invitation('Léa');
     const l = await s.rpc(INTRUS, 'tournees_pour_inscription', [jeton]);
-    expect(l).toEqual({ ok: true, tournees: [{ id: T1, nom: 'Tournée 21' }, { id: T2, nom: 'Tournée 22' }] });
+    expect(l).toEqual({ ok: true, role: 'facteur', tournees: [{ id: T1, nom: 'Tournée 21' }, { id: T2, nom: 'Tournée 22' }] });
     expect(await s.rpc(INTRUS, 'tournees_pour_inscription', ['faux'])).toEqual({ ok: false, raison: 'lien-invalide' });
     // Tournée inexistante : rien n'est inscrit, l'invitation reste utilisable.
     expect(await s.rpc(INTRUS, 'inscrire_appareil_tournee', [jeton, destId(99)])).toEqual({ ok: false, raison: 'tournee-invalide' });

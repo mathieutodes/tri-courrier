@@ -58,7 +58,9 @@ export default function FormulaireDestinataire({
 }: Props) {
   const tournee = useTourneeActive();
   const { tournees } = useTourneesState();
-  const { tourneeFixe } = useEtatControleur();
+  // Facteur : SA tournée. Rouleur : la tournée ACTIVE choisie à l'accueil
+  // (jamais une autre par erreur depuis ce formulaire).
+  const { tourneeFixe, rouleur } = useEtatControleur();
   // Ajout dans une AUTRE tournée que celle de l'ouverture : son identifiant,
   // ses rues et ses destinataires changent ensemble, jamais mélangés.
   const [autre, setAutre] = useState<{ id: string; rues: Rue[]; persons: Person[] } | null>(null);
@@ -175,7 +177,7 @@ export default function FormulaireDestinataire({
                 id: destinationId,
                 tournees,
                 onChange: (id) => void choisirDestination(id),
-                verrouillee: !!tourneeFixe,
+                verrouillee: !!tourneeFixe || rouleur,
               }
         }
       />

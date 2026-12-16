@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import type { TourneeProposee } from '../sync/contrats';
-import { inscrireAvecLienColle, preparerInscription, useEtatControleur } from '../sync/controleur';
+import { inscrireAvecLienColle, preparerInscription, useEtatControleur, type InscriptionProposee } from '../sync/controleur';
 import ChoixTournee from './ChoixTournee';
 
 /**
@@ -12,7 +11,7 @@ export default function InscriptionParLien() {
   const s = useEtatControleur();
   const [texte, setTexte] = useState('');
   const [busy, setBusy] = useState(false);
-  const [tournees, setTournees] = useState<TourneeProposee[] | null>(null);
+  const [tournees, setTournees] = useState<InscriptionProposee | null>(null);
   if (s.mode === 'local' || s.acces === 'inscrit') return null;
 
   async function preparer() {
@@ -24,7 +23,7 @@ export default function InscriptionParLien() {
     }
   }
 
-  async function valider(tourneeId: string) {
+  async function valider(tourneeId: string | null) {
     setBusy(true);
     try {
       const r = await inscrireAvecLienColle(texte, tourneeId);
@@ -54,7 +53,7 @@ export default function InscriptionParLien() {
         }}
       />
       {tournees ? (
-        <ChoixTournee tournees={tournees} busy={busy} onValider={(id) => void valider(id)} />
+        <ChoixTournee tournees={tournees.tournees} role={tournees.role} busy={busy} onValider={(id) => void valider(id)} />
       ) : (
       <button
         type="button"

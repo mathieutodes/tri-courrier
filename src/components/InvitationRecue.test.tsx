@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 const m = vi.hoisted(() => ({
   etat: { acces: 'non-inscrit', lienRecu: 'https://x.test/#/inscription/0a1b2c3d4e5f6071', messageInscription: null },
   inscrireAvecLienColle: vi.fn(async () => ({ ok: true, texte: '' })),
-  preparerInscription: vi.fn(async () => [{ id: 'T1', nom: 'Tournée 21' }, { id: 'T2', nom: 'Tournée 22' }]),
+  preparerInscription: vi.fn(async () => ({ role: 'facteur', tournees: [{ id: 'T1', nom: 'Tournée 21' }, { id: 'T2', nom: 'Tournée 22' }] })),
   plateforme: vi.fn(),
   installee: vi.fn(),
 }));

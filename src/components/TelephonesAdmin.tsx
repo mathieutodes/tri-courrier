@@ -1,10 +1,17 @@
 import { useEffect, useState } from 'react';
-import { ErreurServeur, type AlerteServeur, type AppareilServeur, type CodeErreurServeur } from '../sync/contrats';
+import {
+  ErreurServeur,
+  type AlerteServeur,
+  type AppareilServeur,
+  type CodeErreurServeur,
+  type RoleTelephone,
+} from '../sync/contrats';
 import { useTourneesState } from '../db/tourneeStore';
 import {
   affecterTournee,
   alertesActivite,
   creerLienInscription,
+  definirRoleTelephone,
   listerAppareils,
   revoquerAppareil,
   revoquerTousLesAutres,
@@ -26,8 +33,11 @@ function dateHeure(iso: string): string {
 function statut(a: AppareilServeur): string {
   if (a.admin) return 'Session ADMIN';
   if (a.inactif) return 'Accès expiré (inactif)';
+  if (a.role === 'rouleur') return 'Actif';
   return a.tournee_nom ? 'Actif' : 'En attente de tournée';
 }
+
+const LIBELLE_ROLE: Record<RoleTelephone, string> = { facteur: 'FACTEUR', rouleur: 'ROULEUR' };
 
 const MESSAGES: Partial<Record<CodeErreurServeur, string>> = {
   reseau: 'Serveur injoignable : vérifiez la connexion Internet, puis réessayez.',
@@ -38,6 +48,14 @@ const MESSAGES: Partial<Record<CodeErreurServeur, string>> = {
   'appareil-introuvable': 'Ce téléphone n’existe plus dans la liste du serveur.',
   'tournee-introuvable': 'Cette tournée n’existe plus sur le serveur : choisissez-en une autre.',
 };
+
+/** Message d'un refus non typé (ex. fonction absente : serveur pas encore mis à jour). */
+function messageRole(e: unknown): string {
+  if (e instanceof ErreurServeur && /admin_definir_role|admin_creer_invitation_role|schema cache|not find/i.test(e.message)) {
+    return 'Le serveur ne connaît pas encore le rôle ROULEUR (migration 0016 à appliquer).';
+  }
+  return messageDe(e);
+}
 
 function messageDe(e: unknown): string {
   if (e instanceof ErreurServeur) return MESSAGES[e.code] ?? `Le serveur a refusé l’action : ${e.message}`;
@@ -52,6 +70,10 @@ function messageDe(e: unknown): string {
 export default function TelephonesAdmin({ onBack }: Props) {
   const sync = useEtatControleur();
   const [libelle, setLibelle] = useState('');
+  const [roleInvitation, setRoleInvitation] = useState<RoleTelephone>('facteur');
+  const [aChangerRole, setAChangerRole] = useState<{ appareil: AppareilServeur; role: RoleTelephone; tourneeId: string } | null>(
+    null,
+  );
   const [lien, setLien] = useState<Invitation | null>(null);
   const [fenetre, setFenetre] = useState(false);
   const [appareils, setAppareils] = useState<AppareilServeur[] | null>(null);
@@ -104,17 +126,37 @@ export default function TelephonesAdmin({ onBack }: Props) {
     );
   }
 
-  async function creer(nom: string) {
+  async function creer(nom: string, role: RoleTelephone) {
     setBusy(true);
     setErreur(null);
     setMessage(null);
     try {
-      setLien({ ...(await creerLienInscription(nom)), nom });
+      setLien({ ...(await creerLienInscription(nom, role)), nom, role });
       setFenetre(true);
       setLibelle('');
       charger();
     } catch (e) {
-      setErreur(messageDe(e));
+      setErreur(messageRole(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changerRole() {
+    if (!aChangerRole) return;
+    const { appareil, role, tourneeId } = aChangerRole;
+    setBusy(true);
+    setErreur(null);
+    try {
+      await definirRoleTelephone(appareil.user_id, role, role === 'facteur' ? tourneeId : null);
+      setAChangerRole(null);
+      setMessage(
+        `« ${appareil.libelle ?? 'Téléphone sans nom'} » est maintenant ${LIBELLE_ROLE[role]}. ` +
+          'Le téléphone l’appliquera à sa prochaine synchronisation.',
+      );
+      charger();
+    } catch (e) {
+      setErreur(messageRole(e));
     } finally {
       setBusy(false);
     }
@@ -219,6 +261,25 @@ export default function TelephonesAdmin({ onBack }: Props) {
             Créez un lien individuel, valable 15 minutes et utilisable une seule fois, puis ouvrez-le
             sur le téléphone du facteur. Aucun identifiant ni mot de passe à saisir.
           </p>
+          <div className="mode-toggle role-choix" role="radiogroup" aria-label="Type d’accès">
+            {(['facteur', 'rouleur'] as RoleTelephone[]).map((r) => (
+              <button
+                key={r}
+                type="button"
+                role="radio"
+                aria-checked={roleInvitation === r}
+                className={`mode-toggle-btn${roleInvitation === r ? ' active' : ''}`}
+                onClick={() => setRoleInvitation(r)}
+              >
+                {LIBELLE_ROLE[r]}
+              </button>
+            ))}
+          </div>
+          <span className="hint">
+            {roleInvitation === 'rouleur'
+              ? 'Rouleur : toutes les tournées, mêmes fonctions qu’un facteur, aucun droit ADMIN.'
+              : 'Facteur : une seule tournée, choisie lors de l’inscription.'}
+          </span>
           <input
             className="input"
             aria-label="Nom du téléphone"
@@ -227,7 +288,7 @@ export default function TelephonesAdmin({ onBack }: Props) {
             value={libelle}
             onChange={(e) => setLibelle(e.target.value)}
           />
-          <button type="button" className="btn btn-primary btn-block" disabled={busy} onClick={() => void creer(libelle.trim())}>
+          <button type="button" className="btn btn-primary btn-block" disabled={busy} onClick={() => void creer(libelle.trim(), roleInvitation)}>
             CRÉER UN LIEN D’INSCRIPTION
           </button>
           {lien && (
@@ -270,19 +331,38 @@ export default function TelephonesAdmin({ onBack }: Props) {
                       {a.libelle ?? 'Téléphone sans nom'}
                       {a.actuel ? ' (ce téléphone)' : ''}
                     </span>
+                    <span className="card-sub">Rôle : {LIBELLE_ROLE[a.role ?? 'facteur']}</span>
                     <span className="card-sub">
-                      Tournée : {a.tournee_nom ?? (a.tournee_supprimee ? 'supprimée, à choisir' : 'non choisie')}
+                      {a.role === 'rouleur'
+                        ? 'Tournées : toutes'
+                        : `Tournée : ${a.tournee_nom ?? (a.tournee_supprimee ? 'supprimée, à choisir' : 'non choisie')}`}
                     </span>
                     <span className="card-sub">Statut : {statut(a)}</span>
                     <span className="card-sub">Dernière activité : {dateHeure(a.dernier_acces)}</span>
                   </div>
                   <div className="row-actions">
+                    {a.role !== 'rouleur' && (
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => setAAffecter({ appareil: a, tourneeId: a.tournee_nom ? (a.tournee_id ?? '') : '' })}
+                      >
+                        CHANGER DE TOURNÉE
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="link-btn"
-                      onClick={() => setAAffecter({ appareil: a, tourneeId: a.tournee_nom ? (a.tournee_id ?? '') : '' })}
+                      onClick={() => {
+                        setErreur(null);
+                        setAChangerRole({
+                          appareil: a,
+                          role: a.role === 'rouleur' ? 'facteur' : 'rouleur',
+                          tourneeId: a.tournee_nom ? (a.tournee_id ?? '') : '',
+                        });
+                      }}
                     >
-                      CHANGER DE TOURNÉE
+                      {a.role === 'rouleur' ? 'PASSER EN FACTEUR' : 'PASSER EN ROULEUR'}
                     </button>
                     {!a.actuel && (
                       <button type="button" className="link-btn danger" onClick={() => {
@@ -315,7 +395,7 @@ export default function TelephonesAdmin({ onBack }: Props) {
           message={message}
           onCopier={() => void copier()}
           onPartager={partageDisponible ? () => void partager() : undefined}
-          onRegenerer={() => void creer(lien.nom)}
+          onRegenerer={() => void creer(lien.nom, lien.role ?? 'facteur')}
           onInscrit={charger}
           onFermer={(inscrit) => {
             setFenetre(false);
@@ -366,6 +446,65 @@ export default function TelephonesAdmin({ onBack }: Props) {
                 onClick={() => void affecter()}
               >
                 CHANGER DE TOURNÉE
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {aChangerRole && (
+        <div className="modal-backdrop" onClick={() => !busy && setAChangerRole(null)}>
+          <div className="modal" role="dialog" aria-label="Changer de rôle" onClick={(e) => e.stopPropagation()}>
+            <p className="modal-text">
+              Passer « {aChangerRole.appareil.libelle ?? 'Téléphone sans nom'} » en {LIBELLE_ROLE[aChangerRole.role]} ?
+            </p>
+            {aChangerRole.role === 'rouleur' ? (
+              <p className="hint">
+                Il aura accès à toutes les tournées, avec les mêmes fonctions qu’un facteur et aucun droit ADMIN. Nom et
+                inscription conservés : aucune réinstallation.
+              </p>
+            ) : (
+              <>
+                <select
+                  className="input"
+                  aria-label="Tournée du facteur"
+                  value={aChangerRole.tourneeId}
+                  onChange={(e) => setAChangerRole({ ...aChangerRole, tourneeId: e.target.value })}
+                >
+                  <option value="" disabled>
+                    Choisir sa tournée…
+                  </option>
+                  {tournees
+                    .filter((t) => !sync.donneesNonEnvoyees.includes(t.id))
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.nom}
+                      </option>
+                    ))}
+                </select>
+                <p className="hint">
+                  L’accès aux autres tournées cesse immédiatement sur le serveur ; leurs données quittent le téléphone à
+                  sa prochaine connexion. Ses modifications non envoyées pour ces tournées arrivent dans ADMIN →
+                  Anomalies. Nom et inscription conservés.
+                </p>
+              </>
+            )}
+            {erreur && (
+              <p className="field-error" role="alert">
+                {erreur}
+              </p>
+            )}
+            <div className="form-actions">
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setAChangerRole(null)}>
+                ANNULER
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || (aChangerRole.role === 'facteur' && aChangerRole.tourneeId === '')}
+                onClick={() => void changerRole()}
+              >
+                CONFIRMER
               </button>
             </div>
           </div>

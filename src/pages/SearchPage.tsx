@@ -10,6 +10,8 @@ import { getTourneeActiveSnapshot, useTourneeActive } from '../db/tourneeStore';
 import { messageErreur } from '../db/messages';
 import TourneeSelector from '../components/TourneeSelector';
 import IndicateurSync from '../components/IndicateurSync';
+import AvisTelechargement from '../components/AvisTelechargement';
+import { useTourneeTelechargee } from '../sync/controleur';
 import { useEtatControleur } from '../sync/controleur';
 import type { Person } from '../types/person';
 import { effacerConfirmation, lireConfirmation } from '../utils/confirmation';
@@ -54,7 +56,10 @@ export default function SearchPage() {
   // Incrémenté par l'effacement : une recherche encore en cours est ignorée.
   const numeroRecherche = useRef(0);
   // Indicateur de synchronisation (hook appelé AVANT tout retour conditionnel).
-  const synchronisation = useEtatControleur().mode !== 'local';
+  const controleur = useEtatControleur();
+  const synchronisation = controleur.mode !== 'local';
+  // Tournée pas encore téléchargée : jamais « aucun destinataire ».
+  const telechargee = useTourneeTelechargee(tourneeActive?.id);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -166,7 +171,11 @@ export default function SearchPage() {
   if (phase.kind === 'none') {
     return (
       <div className="screen center-screen">
-        <p className="big-note">Aucun destinataire trouvé</p>
+        {telechargee ? (
+          <p className="big-note">Aucun destinataire trouvé</p>
+        ) : (
+          <AvisTelechargement tourneeId={tourneeActive?.id} nom={tourneeActive?.nom} className="big-note" />
+        )}
         <button type="button" className="btn btn-primary btn-lg btn-block" onClick={newSearch}>
           NOUVELLE RECHERCHE
         </button>
@@ -180,6 +189,7 @@ export default function SearchPage() {
     <div className={`screen home${synchronisation ? ' avec-sync' : ''}`}>
       <div className="home-tournee">
         <TourneeSelector onAvantChangement={avantChangementTournee} onErreur={setNotice} />
+        {controleur.rouleur && <span className="mode-rouleur">MODE ROULEUR</span>}
       </div>
 
       {/* Indicateur discret (absent en mode local), à gauche du bouton Base de données. */}
@@ -288,7 +298,9 @@ export default function SearchPage() {
           </p>
         )}
 
-        {!hasQuery && pret && allPersons.length === 0 && (
+        <AvisTelechargement tourneeId={tourneeActive?.id} nom={tourneeActive?.nom} />
+
+        {!hasQuery && pret && telechargee && allPersons.length === 0 && (
           <p className="empty-note">
             Aucun destinataire dans « {tourneeActive?.nom} » pour le moment.
           </p>
@@ -303,7 +315,7 @@ export default function SearchPage() {
         {hasQuery && pret && (
           <div className="suggestions" role="listbox" aria-label="Suggestions">
             {suggestions.length === 0 ? (
-              <p className="empty-note">Aucun nom ou prénom ne commence par « {query.trim()} »</p>
+              telechargee && <p className="empty-note">Aucun nom ou prénom ne commence par « {query.trim()} »</p>
             ) : (
               suggestions.map((p) => (
                 <button

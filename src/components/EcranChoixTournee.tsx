@@ -61,7 +61,7 @@ export default function EcranChoixTournee() {
         Ce téléphone n’a pas de tournée. Vos modifications en attente sont conservées
         {s.sync.enAttente > 0 ? ` (${s.sync.enAttente})` : ''}.
       </p>
-      {tournees && tournees.length > 0 && <ChoixTournee tournees={tournees} busy={busy} onValider={(id) => void valider(id)} />}
+      {tournees && tournees.length > 0 && <ChoixTournee tournees={tournees} busy={busy} onValider={(id) => id && void valider(id)} />}
       {tournees?.length === 0 && <p className="hint">Aucune tournée disponible. Contactez l’administrateur.</p>}
       {erreur && (
         <p className="field-error" role="alert">

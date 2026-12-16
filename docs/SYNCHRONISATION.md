@@ -161,6 +161,41 @@ update tri.config set duree_inactivite_max = '90 days';
   prochaine synchronisation. Les copies de sécurité locales et les tournées
   jamais envoyées ne sont pas effacées (accessibles seulement par ADMIN).
 
+### Rôle ROULEUR (migration 0016)
+
+- **Trois rôles**, décidés par le serveur : FACTEUR (une tournée, inchangé),
+  ROULEUR (toutes les tournées existantes et futures, **droits d'un facteur**)
+  et ADMIN (session par mot de passe, inchangée). Le rouleur a son propre
+  périmètre `rouleur`, jamais `tout` : toutes les fonctions ADMIN le refusent
+  (`admin-requis`) et ses suppressions, tournées et renommages de rue sont
+  refusés comme pour un facteur.
+- **Écritures :** toute tournée existante et non supprimée
+  (`tri.dans_perimetre`) ; tournée en corbeille ou inconnue :
+  `tournee-non-autorisee`, saisie conservée pour l'ADMIN.
+- **Inscription :** ADMIN › Téléphones, type d'accès FACTEUR ou ROULEUR
+  (`admin_creer_invitation_role`). Même lien, même QR code, même usage unique
+  et même durée. Le rôle vient de l'invitation (`tri.invitations.role`), jamais
+  du téléphone ; un rouleur n'a aucune tournée à choisir.
+- **Changement de rôle** (`admin_definir_role`, ADMIN seul, confirmé) : nom et
+  inscription conservés, aucune réinstallation, effet immédiat côté serveur,
+  appliqué par le téléphone à sa synchronisation suivante. Rouleur → facteur :
+  tournée obligatoire ; les saisies non envoyées pour les autres tournées sont
+  refusées par le serveur et rangées dans les anomalies ADMIN (rien n'est
+  appliqué ni perdu), puis ces tournées quittent le téléphone.
+- **Téléphone :** sélecteur de tournée de l'accueil, mention « MODE ROULEUR »,
+  dernière tournée mémorisée. La tournée active fixe le périmètre de toutes
+  les fonctions (recherche, base, vérification, plans, ajout rapide, exports,
+  nouvelles fiches).
+- **Hors connexion et premier téléchargement :** toutes les tournées sont
+  reçues comme pour l'ADMIN (pages de 500 lignes). Une tournée n'est déclarée
+  téléchargée qu'après une lecture complète (`tourneesTelechargees`) : avant,
+  l'application affiche « pas encore téléchargée » (jamais « aucun
+  destinataire ») et n'exporte rien.
+- **Migration additive :** deux colonnes `role` (défaut `facteur`) : tous les
+  téléphones et invitations existants gardent leurs droits ; aucune donnée de
+  tournée lue ni modifiée. Les versions 1 et 2 de l'application lisent tout ;
+  la version 3 reçoit `mise-a-jour-requise` (rien n'est effacé).
+
 ## 4. Moteur de synchronisation (`src/sync`)
 
 - **Détection automatique :** comparaison de la base locale avec la dernière

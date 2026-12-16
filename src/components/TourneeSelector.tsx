@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { changerTournee, useTourneesState } from '../db/tourneeStore';
 import { messageErreur } from '../db/messages';
-import { useEtatControleur } from '../sync/controleur';
+import { estTelechargee, useEtatControleur } from '../sync/controleur';
 import { ChevronDownIcon } from './icons';
 
 interface Props {
@@ -16,11 +16,13 @@ interface Props {
  * Pastille affichant le nom de la tournée active ; un `<select>` NATIF
  * transparent la recouvre : toucher ouvre la roue de sélection iOS.
  * Le choix est mémorisé sur l'appareil (voir tourneeStore).
- * Téléphone de facteur : simple affichage de SA tournée.
+ * Téléphone de facteur : simple affichage de SA tournée. ROULEUR et ADMIN :
+ * toutes les tournées ; celles pas encore téléchargées sont signalées.
  */
 export default function TourneeSelector({ onAvantChangement, onErreur }: Props) {
   const { tournees, activeId } = useTourneesState();
-  const { tourneeFixe } = useEtatControleur();
+  const sync = useEtatControleur();
+  const { tourneeFixe } = sync;
   const [enCours, setEnCours] = useState(false);
   const active = tournees.find((t) => t.id === activeId);
   if (!active) return null;
@@ -61,7 +63,7 @@ export default function TourneeSelector({ onAvantChangement, onErreur }: Props) 
       >
         {tournees.map((t) => (
           <option key={t.id} value={t.id}>
-            {t.nom}
+            {estTelechargee(sync, t.id) ? t.nom : `${t.nom} (pas encore téléchargée)`}
           </option>
         ))}
       </select>

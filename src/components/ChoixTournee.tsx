@@ -1,15 +1,35 @@
 import { useState } from 'react';
-import type { TourneeProposee } from '../sync/contrats';
+import type { RoleTelephone, TourneeProposee } from '../sync/contrats';
 
 interface Props {
   tournees: TourneeProposee[];
   busy: boolean;
-  onValider: (tourneeId: string) => void;
+  /** Rôle de l'invitation, décidé par l'ADMIN (défaut : facteur). */
+  role?: RoleTelephone;
+  /** `null` : rouleur, aucune tournée à choisir. */
+  onValider: (tourneeId: string | null) => void;
 }
 
-/** « Choisissez votre tournée » : une seule, jamais présélectionnée. */
-export default function ChoixTournee({ tournees, busy, onValider }: Props) {
+/**
+ * FACTEUR : « Choisissez votre tournée » (une seule, jamais présélectionnée).
+ * ROULEUR : aucune tournée à choisir, simple validation.
+ */
+export default function ChoixTournee({ tournees, busy, role = 'facteur', onValider }: Props) {
   const [id, setId] = useState('');
+  if (role === 'rouleur') {
+    return (
+      <div className="field">
+        <span className="form-card-title">Accès ROULEUR</span>
+        <span className="field-hint">
+          Ce téléphone aura accès à toutes les tournées, avec les mêmes fonctions qu’un facteur. La tournée se choisit
+          ensuite en haut à gauche de l’accueil.
+        </span>
+        <button type="button" className="btn btn-primary btn-block" disabled={busy} onClick={() => onValider(null)}>
+          VALIDER L’INSCRIPTION
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="field">
       <span className="form-card-title">Choisissez votre tournée</span>

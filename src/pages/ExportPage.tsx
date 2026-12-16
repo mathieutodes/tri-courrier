@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import AvisTelechargement from '../components/AvisTelechargement';
+import { useTourneeTelechargee } from '../sync/controleur';
 import { ensurePersonsLoaded, usePersonsState } from '../db/personStore';
 import { ensureRuesLoaded, useRues } from '../db/rueStore';
 import { useBoites } from '../db/boiteStore';
@@ -30,7 +32,9 @@ export default function ExportPage({ cleInitiale }: { cleInitiale: string | null
     ensureRuesLoaded();
   }, []);
 
-  const pret = personsState.statut === 'pret' && personsState.tourneeId === tid;
+  // Tournée pas encore entièrement reçue : aucun export (liste incomplète).
+  const telechargee = useTourneeTelechargee(tid);
+  const pret = personsState.statut === 'pret' && personsState.tourneeId === tid && telechargee;
   const persons = useMemo(() => (pret ? personsState.persons : []), [pret, personsState.persons]);
   const boites = useMemo(() => toutesBoites.filter((b) => b.tourneeId === tid), [toutesBoites, tid]);
   const adresses = useMemo(() => adressesDeLaTournee(persons, boites, rues), [persons, boites, rues]);
@@ -77,6 +81,7 @@ export default function ExportPage({ cleInitiale }: { cleInitiale: string | null
         <p className="db-tournee-ligne">
           Tournée <strong className="db-tournee-nom">{tournee?.nom ?? ''}</strong>
         </p>
+        <AvisTelechargement tourneeId={tid} nom={tournee?.nom} className="hint" />
         <div className="mode-toggle" role="radiogroup" aria-label="Périmètre">
           {(
             [
@@ -139,7 +144,7 @@ export default function ExportPage({ cleInitiale }: { cleInitiale: string | null
                   </span>
                 </label>
               ))}
-              {visibles.length === 0 && <p className="hint">Aucune adresse.</p>}
+              {telechargee && visibles.length === 0 && <p className="hint">Aucune adresse.</p>}
             </div>
           </>
         )}
