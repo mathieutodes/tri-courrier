@@ -5143,9 +5143,17 @@ input[type='range'] {
   display: block;
   margin: 4px 0 0 16px;
   font-size: 10px;
+  line-height: 14px;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--text-2);
+}
+
+/* La mention ajoute 4 + 14 px sous le sélecteur (44 px) : la hauteur
+   réservée en haut de l'accueil en tient compte, sinon le titre remonte
+   sous la mention pendant la saisie (contenu calé en haut). */
+.home.avec-rouleur .home-inner::before {
+  min-height: calc(64px + 18px - var(--s-5));
 }
 
 /* Tournée pas encore téléchargée : information, jamais une liste vide. */

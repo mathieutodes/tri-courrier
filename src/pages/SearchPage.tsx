@@ -186,7 +186,7 @@ export default function SearchPage() {
   const hasQuery = query.trim() !== '';
 
   return (
-    <div className={`screen home${synchronisation ? ' avec-sync' : ''}`}>
+    <div className={`screen home${synchronisation ? ' avec-sync' : ''}${controleur.rouleur ? ' avec-rouleur' : ''}`}>
       <div className="home-tournee">
         <TourneeSelector onAvantChangement={avantChangementTournee} onErreur={setNotice} />
         {controleur.rouleur && <span className="mode-rouleur">MODE ROULEUR</span>}
